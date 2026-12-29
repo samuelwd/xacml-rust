@@ -1,0 +1,602 @@
+//! A second evaluator, written from the text of the core specification alone,
+//! and the engine held to it over generated policies.
+//!
+//! The other tests over generated policies (`differential.rs`) hold the
+//! engine's ways to one another, so none of them would notice a meaning that is
+//! wrong in all. This one is as plain as the text is: it evaluates everything,
+//! in order, and keeps nothing. Section numbers are the core specification's.
+//! It has what is easy to get wrong together: targets and conditions that an
+//! index looks up, functions and types of a program's own that fail, integers
+//! of any size, obligations, the clock, and combined decisions.
+//!
+//! `XACML_SPECIFICATION` is the number of policies and
+//! `XACML_SPECIFICATION_FROM` the first one.
+
+mod written;
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use xacml_rust::{
+    Arguments, Attribute, Attributes, CurrentTime, CustomDataType, CustomFunction, DataType, Decision, ExpressionType,
+    ExpressionValue, FunctionError, Integer, InvalidValue, Pdp, Request, Value, category,
+};
+
+use crate::differential::{Random, number};
+
+/// The categories of the designators.
+const CATEGORIES: [&str; 2] = [category::RESOURCE, "urn:example:other"];
+const CURRENT_TIME: &str = "urn:oasis:names:tc:xacml:1.0:environment:current-time";
+/// The time that a policy compares with, and that a request may give. No test
+/// runs in just this millisecond.
+const NOON: &str = "12:34:56.789Z";
+
+/// A name whose case means nothing.
+struct Nick(String);
+
+impl PartialEq for Nick {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+
+impl fmt::Display for Nick {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl CustomDataType for Nick {
+    const IDENTIFIER: &'static str = "urn:example:data-type:short-name";
+    const FUNCTION_PREFIX: &'static str = "urn:example:function:short-name";
+
+    fn parse(text: &str) -> Result<Self, InvalidValue> {
+        Ok(Nick(text.into()))
+    }
+}
+
+/// Whether any of the integers is even. It fails for one over 64 bits.
+const ANY_EVEN: &str = "urn:example:function:any-even";
+/// Whether a name has more letters than the integer. It fails for 2.
+const LONGER: &str = "urn:example:function:longer-than";
+/// A name for each integer: `A` for one of an even length, `bb` for any other.
+const NAMES_OF: &str = "urn:example:function:names-of";
+
+struct Own(&'static str);
+
+impl CustomFunction for Own {
+    fn identifier(&self) -> &str {
+        self.0
+    }
+
+    fn parameters(&self) -> Vec<ExpressionType> {
+        match self.0 {
+            LONGER => vec![DataType::of::<Nick>().into(), DataType::Integer.into()],
+            _ => vec![ExpressionType::Bag(DataType::Integer)],
+        }
+    }
+
+    fn result(&self) -> ExpressionType {
+        match self.0 {
+            NAMES_OF => ExpressionType::Bag(DataType::of::<Nick>()),
+            _ => DataType::Boolean.into(),
+        }
+    }
+
+    fn call(&self, arguments: &Arguments<'_>) -> Result<ExpressionValue, FunctionError> {
+        match self.0 {
+            LONGER => {
+                let (name, than) = (arguments.custom::<Nick>(0)?, arguments.integer(1)?);
+                if than.to_i64() == Some(2) {
+                    return Err("two".into());
+                }
+                Ok((Integer::from(name.0.len() as i64) > *than).into())
+            }
+            NAMES_OF => {
+                let name = |value: &Value| if value.to_string().len().is_multiple_of(2) { "A" } else { "bb" };
+                let names = arguments.bag(0)?.iter().map(|value| Value::custom(Nick(name(value).into())));
+                Ok(names.collect::<Vec<_>>().into())
+            }
+            _ => {
+                let mut any = false;
+                for value in arguments.bag(0)? {
+                    let Value::Integer(one) = value else { return Err("another type".into()) };
+                    any |= one.to_i64().ok_or("too large")? % 2 == 0;
+                }
+                Ok(any.into())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Integer,
+    Nick,
+    String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Known {
+    Integer(i128),
+    Nick(&'static str),
+    String(&'static str),
+}
+
+impl Known {
+    /// The type's `equal` (A.3.1).
+    fn equals(self, other: Known) -> bool {
+        match (self, other) {
+            (Known::Nick(one), Known::Nick(other)) => one.to_lowercase() == other.to_lowercase(),
+            _ => self == other,
+        }
+    }
+
+    fn integer(self) -> i128 {
+        let Known::Integer(value) = self else { panic!("{self:?} is no integer") };
+        value
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Designator {
+    category: usize,
+    id: usize,
+    kind: Kind,
+    must_be_present: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Expression {
+    IsIn(Known, Designator),
+    /// With `one-and-only`; and whether the designator comes first.
+    Equal(Known, Designator, bool),
+    /// By its place in [`written::COMPARISONS`].
+    Compare(usize, Designator, Known),
+    /// `integer-add` of the two is the third.
+    Sum(Designator, Known, Known),
+    Size(Designator, i128),
+    AnyEven(Designator),
+    /// `any-of` and `all-of` with [`LONGER`].
+    AnyLonger(Known, Designator),
+    AllLonger(Known, Designator),
+    NamesOf(Known, Designator),
+    AtLeastOne(Vec<Known>, Designator),
+    Subset(Vec<Known>, Designator),
+    IsNoon,
+    And(Vec<Expression>),
+    Or(Vec<Expression>),
+    Not(Box<Expression>),
+    NOf(i128, Vec<Expression>),
+}
+
+/// The value, and then the values of the request.
+#[derive(Debug, Clone, Copy)]
+enum Match {
+    Equal(Known, Designator),
+    Greater(Known, Designator),
+    Longer(Known, Designator),
+}
+
+/// `<AnyOf>`, `<AllOf>` and `<Match>` (5.6 to 5.9).
+type Target = Vec<Vec<Vec<Match>>>;
+
+/// The effect that an obligation is for, and what it assigns.
+type Duty = (bool, Designator);
+
+#[derive(Debug, Clone)]
+enum Policy {
+    /// Whether it permits.
+    Rule(bool, Target, Option<Expression>, Vec<Duty>),
+    Group {
+        is_set: bool,
+        algorithm: Algorithm,
+        target: Target,
+        children: Vec<Policy>,
+        duties: Vec<Duty>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Algorithm {
+    DenyOverrides,
+    PermitOverrides,
+    DenyUnlessPermit,
+    PermitUnlessDeny,
+    FirstApplicable,
+    /// Of sets alone.
+    OnlyOneApplicable,
+}
+
+struct Given {
+    category: usize,
+    id: usize,
+    kind: Kind,
+    values: Vec<Known>,
+}
+
+/// What one decision is about.
+struct Asked<'r> {
+    attributes: Vec<&'r Given>,
+    /// How often the request says that it is noon.
+    noons: usize,
+    current_time: CurrentTime,
+}
+
+/// `None` is "Indeterminate".
+type Truth = Option<bool>;
+
+/// Table 1 of 7.7, 7.9 and 7.10, and the functions `or` and `any-of`: one that
+/// is "True" decides, and else one that is unknown leaves it open.
+fn any(all: impl IntoIterator<Item = Truth>) -> Truth {
+    let all: Vec<Truth> = all.into_iter().collect();
+    if all.contains(&Some(true)) {
+        Some(true)
+    } else if all.contains(&None) {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+fn every(all: impl IntoIterator<Item = Truth>) -> Truth {
+    any(all.into_iter().map(|one| one.map(|truth| !truth))).map(|truth| !truth)
+}
+
+/// [`LONGER`].
+fn is_longer(name: Known, than: Known) -> Truth {
+    let Known::Nick(name) = name else { panic!("{name:?} is no name") };
+    (than != Known::Integer(2)).then(|| name.len() as i128 > than.integer())
+}
+
+impl Asked<'_> {
+    /// 5.29 and 7.3.5.
+    fn bag(&self, wanted: &Designator) -> Option<Vec<Known>> {
+        let fits = |one: &&&Given| one.category == wanted.category && one.id == wanted.id && one.kind == wanted.kind;
+        let values: Vec<Known> = self.attributes.iter().filter(fits).flat_map(|one| one.values.clone()).collect();
+        (!values.is_empty() || !wanted.must_be_present).then_some(values)
+    }
+
+    /// `one-and-only` (A.3.10).
+    fn one(&self, wanted: &Designator) -> Option<Known> {
+        match self.bag(wanted)?[..] {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+
+    fn integers(&self, wanted: &Designator) -> Option<Vec<i128>> {
+        Some(self.bag(wanted)?.into_iter().map(Known::integer).collect())
+    }
+}
+
+impl Expression {
+    /// A.3.
+    fn value(&self, asked: &Asked<'_>) -> Truth {
+        let has = |bag: &[Known], wanted: Known| bag.iter().any(|one| wanted.equals(*one));
+        match self {
+            Expression::IsIn(value, source) => Some(has(&asked.bag(source)?, *value)),
+            Expression::Equal(value, source, _) => Some(value.equals(asked.one(source)?)),
+            Expression::Compare(comparison, source, value) => {
+                let (one, other) = (asked.one(source)?.integer(), value.integer());
+                Some([one > other, one >= other, one < other, one <= other][*comparison])
+            }
+            Expression::Sum(source, more, sum) => Some(asked.one(source)?.integer() + more.integer() == sum.integer()),
+            Expression::Size(source, size) => Some(asked.bag(source)?.len() as i128 == *size),
+            Expression::AnyEven(source) => {
+                let all = asked.integers(source)?;
+                let fits = all.iter().all(|one| i64::try_from(*one).is_ok());
+                fits.then(|| all.iter().any(|one| one % 2 == 0))
+            }
+            Expression::AnyLonger(name, source) => any(asked.bag(source)?.iter().map(|one| is_longer(*name, *one))),
+            Expression::AllLonger(name, source) => every(asked.bag(source)?.iter().map(|one| is_longer(*name, *one))),
+            Expression::NamesOf(name, source) => {
+                let name_of = |one: &i128| if one.to_string().len().is_multiple_of(2) { "A" } else { "bb" };
+                Some(asked.integers(source)?.iter().any(|one| name.equals(Known::Nick(name_of(one)))))
+            }
+            Expression::AtLeastOne(values, source) => {
+                let bag = asked.bag(source)?;
+                Some(values.iter().any(|value| has(&bag, *value)))
+            }
+            Expression::Subset(values, source) => {
+                let bag = asked.bag(source)?;
+                Some(values.iter().all(|value| has(&bag, *value)))
+            }
+            // 10.2.5. The server's own clock says another time.
+            Expression::IsNoon if asked.current_time == CurrentTime::System => Some(false),
+            Expression::IsNoon => match asked.noons {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            },
+            Expression::And(all) => every(all.iter().map(|one| one.value(asked))),
+            Expression::Or(all) => any(all.iter().map(|one| one.value(asked))),
+            Expression::Not(one) => one.value(asked).map(|truth| !truth),
+            // A.3.5: more than there are is an error.
+            Expression::NOf(least, all) if *least > all.len() as i128 => None,
+            Expression::NOf(least, all) => {
+                let all: Vec<Truth> = all.iter().map(|one| one.value(asked)).collect();
+                let count = |truth: Truth| all.iter().filter(|one| **one == truth).count() as i128;
+                if count(Some(true)) >= *least {
+                    Some(true)
+                } else if count(Some(true)) + count(None) >= *least {
+                    None
+                } else {
+                    Some(false)
+                }
+            }
+        }
+    }
+}
+
+/// 7.6 and 7.7.
+fn matches(target: &Target, asked: &Asked<'_>) -> Truth {
+    let one = |one: &Match| match one {
+        Match::Equal(value, source) => any(asked.bag(source)?.iter().map(|other| Some(value.equals(*other)))),
+        Match::Greater(value, source) => {
+            any(asked.integers(source)?.iter().map(|other| Some(value.integer() > *other)))
+        }
+        Match::Longer(name, source) => any(asked.bag(source)?.iter().map(|other| is_longer(*name, *other))),
+    };
+    every(target.iter().map(|any_of| any(any_of.iter().map(|all_of| every(all_of.iter().map(one))))))
+}
+
+/// The value of a rule, a policy or a set, with the "Indeterminate" of 7.10.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Verdict {
+    NotApplicable,
+    /// Whether it permits, and the number of its obligations.
+    Decided(bool, usize),
+    /// What it could have been: "D", "P" or "DP".
+    Indeterminate {
+        deny: bool,
+        permit: bool,
+    },
+}
+
+const EITHER: Verdict = Verdict::Indeterminate { deny: true, permit: true };
+
+fn unknown(permit: bool) -> Verdict {
+    Verdict::Indeterminate { deny: !permit, permit }
+}
+
+/// 7.18: with those obligations that are for this effect. One that cannot be
+/// evaluated leaves the decision unknown.
+fn fulfil(verdict: Verdict, duties: &[Duty], asked: &Asked<'_>) -> Verdict {
+    let Verdict::Decided(permit, others) = verdict else { return verdict };
+    let mine: Vec<&Duty> = duties.iter().filter(|duty| duty.0 == permit).collect();
+    match mine.iter().all(|duty| asked.bag(&duty.1).is_some()) {
+        true => Verdict::Decided(permit, others + mine.len()),
+        false => unknown(permit),
+    }
+}
+
+impl Policy {
+    fn target(&self) -> &Target {
+        match self {
+            Policy::Rule(_, target, ..) | Policy::Group { target, .. } => target,
+        }
+    }
+
+    fn verdict(&self, asked: &Asked<'_>) -> Verdict {
+        match self {
+            // 7.11, table 4.
+            Policy::Rule(permit, target, condition, duties) => match matches(target, asked) {
+                Some(false) => Verdict::NotApplicable,
+                None => unknown(*permit),
+                Some(true) => match condition.as_ref().map_or(Some(true), |one| one.value(asked)) {
+                    Some(true) => fulfil(Verdict::Decided(*permit, 0), duties, asked),
+                    Some(false) => Verdict::NotApplicable,
+                    None => unknown(*permit),
+                },
+            },
+            // 7.12 to 7.14.
+            Policy::Group { algorithm, target, children, duties, .. } => match matches(target, asked) {
+                Some(false) => Verdict::NotApplicable,
+                Some(true) => fulfil(combined(*algorithm, children, asked), duties, asked),
+                None => match combined(*algorithm, children, asked) {
+                    Verdict::Decided(permit, _) => unknown(permit),
+                    verdict => verdict,
+                },
+            },
+        }
+    }
+}
+
+/// Appendix C.
+fn combined(algorithm: Algorithm, children: &[Policy], asked: &Asked<'_>) -> Verdict {
+    match algorithm {
+        Algorithm::DenyOverrides => overrides(false, children, asked),
+        Algorithm::PermitOverrides => overrides(true, children, asked),
+        Algorithm::DenyUnlessPermit => unless(true, children, asked),
+        Algorithm::PermitUnlessDeny => unless(false, children, asked),
+        // C.8. An algorithm that says nothing of the kinds of "Indeterminate"
+        // gives "DP" (C.1).
+        Algorithm::FirstApplicable => {
+            let mut verdicts = children.iter().map(|child| child.verdict(asked));
+            match verdicts.find(|verdict| *verdict != Verdict::NotApplicable) {
+                None => Verdict::NotApplicable,
+                Some(Verdict::Indeterminate { .. }) => EITHER,
+                Some(verdict) => verdict,
+            }
+        }
+        // C.9.
+        Algorithm::OnlyOneApplicable => {
+            let mut only = None;
+            for child in children {
+                match matches(child.target(), asked) {
+                    Some(false) => {}
+                    Some(true) if only.is_none() => only = Some(child),
+                    _ => return EITHER,
+                }
+            }
+            match only.map(|child| child.verdict(asked)) {
+                None => Verdict::NotApplicable,
+                Some(Verdict::Indeterminate { .. }) => EITHER,
+                Some(verdict) => verdict,
+            }
+        }
+    }
+}
+
+/// C.2 to C.5: the overriding effect is Permit, or else Deny.
+fn overrides(winning: bool, children: &[Policy], asked: &Asked<'_>) -> Verdict {
+    let (mut wins, mut loses, mut either) = (false, false, false);
+    let mut decided = None;
+    for child in children {
+        match child.verdict(asked) {
+            Verdict::NotApplicable => {}
+            Verdict::Decided(permit, duties) if permit == winning => return Verdict::Decided(permit, duties),
+            Verdict::Decided(_, duties) => decided = Some(decided.unwrap_or(0) + duties),
+            Verdict::Indeterminate { deny: true, permit: true } => either = true,
+            Verdict::Indeterminate { permit, .. } if permit == winning => wins = true,
+            Verdict::Indeterminate { .. } => loses = true,
+        }
+    }
+    match decided {
+        _ if either || (wins && (loses || decided.is_some())) => EITHER,
+        _ if wins => unknown(winning),
+        Some(duties) => Verdict::Decided(!winning, duties),
+        None if loses => unknown(!winning),
+        None => Verdict::NotApplicable,
+    }
+}
+
+/// C.6 and C.7.
+fn unless(winning: bool, children: &[Policy], asked: &Asked<'_>) -> Verdict {
+    let mut others = 0;
+    for child in children {
+        match child.verdict(asked) {
+            Verdict::Decided(permit, duties) if permit == winning => return Verdict::Decided(permit, duties),
+            Verdict::Decided(_, duties) => others += duties,
+            _ => {}
+        }
+    }
+    Verdict::Decided(!winning, others)
+}
+
+/// The decision, and the number of obligations.
+type Answer = (Decision, usize);
+
+fn answer(verdict: Verdict) -> Answer {
+    match verdict {
+        Verdict::NotApplicable => (Decision::NotApplicable, 0),
+        Verdict::Decided(true, duties) => (Decision::Permit, duties),
+        Verdict::Decided(false, duties) => (Decision::Deny, duties),
+        Verdict::Indeterminate { .. } => (Decision::Indeterminate, 0),
+    }
+}
+
+/// The Multiple Decision Profile, 4.
+fn one_for_all(answers: &[Answer]) -> Answer {
+    let is_one = answers.iter().all(|one| *one == (answers[0].0, 0));
+    if is_one { answers[0] } else { (Decision::Indeterminate, 0) }
+}
+
+impl Given {
+    fn attribute(&self) -> Attribute {
+        let values = self.values.iter().map(|value| Value::parse(self.kind.data_type(), &value.to_string()).unwrap());
+        Attribute::new(format!("id{}", self.id), values.collect()).unwrap()
+    }
+}
+
+/// A request for a decision on each of the `resources`.
+fn request(resources: &[Vec<Given>], other: &[Given], noons: usize) -> Request {
+    let mut request = Request::new();
+    for (category, given) in resources.iter().map(|one| (CATEGORIES[0], &one[..])).chain([(CATEGORIES[1], other)]) {
+        let mut group = Attributes::new(category);
+        group.attributes = given.iter().map(Given::attribute).collect();
+        request.groups.push(group);
+    }
+    request.with(category::ENVIRONMENT, CURRENT_TIME, vec![Value::parse(DataType::Time, NOON).unwrap(); noons])
+}
+
+/// Each way to look things up: those of a `Pdp` with its defaults, an index
+/// over the fewest children, and none.
+fn ways(xml: &str, current_time: CurrentTime) -> [Pdp; 3] {
+    [(None, false), (Some(1), false), (Some(usize::MAX), true)].map(|(index_from, plain_bags)| {
+        let mut builder =
+            Pdp::builder().root(xml).data_type::<Nick>().current_time(current_time).plain_bags(plain_bags);
+        for name in [ANY_EVEN, LONGER, NAMES_OF] {
+            builder = builder.function(Own(name));
+        }
+        if let Some(children) = index_from {
+            builder = builder.index_from(children);
+        }
+        builder.build().unwrap_or_else(|error| panic!("{error}\n{xml}"))
+    })
+}
+
+#[test]
+fn the_engine_decides_as_the_specification_says() {
+    let (from, count) = (number("XACML_SPECIFICATION_FROM", 0), number("XACML_SPECIFICATION", 1500));
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for case in from..from + count {
+        // Each case has numbers of its own, so that it can be run alone.
+        let mut random = Random { state: case.wrapping_mul(0x5851_f42d_4c95_7f2d), tidy: false };
+        let depth = random.below(3);
+        let root = written::group(&mut random, depth);
+        let xml = root.xml(&mut 0);
+        let current_time = if random.chance(50) { CurrentTime::System } else { CurrentTime::RequestOrSystem };
+        let pdps = ways(&xml, current_time);
+        for _ in 0..6 {
+            let several = if random.chance(40) { 2 + random.below(2) } else { 1 };
+            let resources: Vec<Vec<Given>> = (0..several).map(|_| written::given(&mut random, 0)).collect();
+            let other = written::given(&mut random, 1);
+            let noons = if random.chance(50) { 0 } else { 1 + random.below(5) / 4 };
+            let verdict = |resource: &Vec<Given>| {
+                let attributes = resource.iter().chain(&other).collect();
+                answer(root.verdict(&Asked { attributes, noons, current_time }))
+            };
+            let mut expected: Vec<Answer> = resources.iter().map(verdict).collect();
+            let mut request = request(&resources, &other, noons);
+            request.combined_decision = random.chance(40);
+            if request.combined_decision {
+                expected = vec![one_for_all(&expected)];
+            }
+            for (way, pdp) in pdps.iter().enumerate() {
+                let response = pdp.respond(&request).unwrap();
+                let found: Vec<Answer> =
+                    response.results.iter().map(|one| (one.decision, one.obligations.len())).collect();
+                let what = || format!("case {case}, way {way}, {current_time:?}\n{xml}\n{request:#?}");
+                assert!(found == expected, "found {found:?}, not {expected:?}: {}", what());
+                if several == 1 {
+                    let one = pdp.decide(&request).unwrap();
+                    assert_eq!((one.decision, one.obligations.len()), expected[0], "{}", what());
+                }
+            }
+            for (decision, duties) in expected {
+                let combined = if request.combined_decision { ", combined" } else { "" };
+                *seen.entry(format!("{decision:?}{combined}")).or_default() += 1;
+                *seen.entry("with obligations".into()).or_default() += usize::from(duties > 0);
+            }
+        }
+    }
+    println!("{seen:?}");
+    if count >= 1000 {
+        assert_eq!(seen.len(), 9, "{seen:?}");
+        assert!(seen.values().all(|times| *times as u64 > count / 10), "{seen:?}");
+    }
+}
+
+/// A rule that an index could pass over for its condition, with a target that
+/// cannot be evaluated: it is "Indeterminate" whatever its condition is (7.11,
+/// table 4).
+#[test]
+fn a_function_that_fails_in_a_target_is_not_hidden_by_an_index() {
+    let source = |id| Designator { category: 0, id, kind: Kind::Integer, must_be_present: false };
+    let is = |value| Some(Expression::IsIn(Known::Integer(value), source(1)));
+    let fails = vec![vec![vec![Match::Longer(Known::Nick("a"), source(0))]]];
+    let mut children = vec![Policy::Rule(false, fails, is(7), vec![])];
+    children.extend((0..7).map(|value| Policy::Rule(true, vec![], is(value), vec![])));
+    let algorithm = Algorithm::DenyOverrides;
+    let policy = Policy::Group { is_set: false, algorithm, target: vec![], children, duties: vec![] };
+    let given = |id, value| Given { category: 0, id, kind: Kind::Integer, values: vec![Known::Integer(value)] };
+    for (longer_than, expected) in [(2, Decision::Indeterminate), (3, Decision::Permit)] {
+        let request = request(&[vec![given(0, longer_than), given(1, 3)]], &[], 0);
+        for pdp in ways(&policy.xml(&mut 0), CurrentTime::System) {
+            let outcome = pdp.decide(&request).unwrap();
+            assert_eq!(outcome.decision, expected, "{:?}", outcome.status);
+        }
+    }
+}

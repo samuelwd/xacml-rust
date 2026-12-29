@@ -1,0 +1,57 @@
+[package]
+name = "xacml-rust"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+repository = "https://github.com/samuelwd/xacml-rust"
+readme = "../../README.md"
+keywords = ["xacml", "policy", "authorization", "abac", "pdp"]
+categories = ["authentication"]
+rust-version.workspace = true
+description = "XACML 3.0 PDP (Policy Decision Point) engine"
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+features = ["json"]
+
+[features]
+# Requests and responses as the JSON Profile of XACML 3.0 writes them.
+json = ["dep:serde_core", "dep:serde_json"]
+# The program `xacml-rust`.
+cli = []
+# The plain ways that the tests of this repository hold the quick ones to. No
+# part of the API: anything under it may change or go in any release.
+testing = []
+
+[dependencies]
+base64 = { workspace = true }
+num-bigint = { workspace = true }
+num-traits = { workspace = true }
+regex-automata = { workspace = true }
+roxmltree = { workspace = true }
+serde_core = { workspace = true, optional = true }
+# With the text of a number as it was written, whatever other features a build has.
+serde_json = { workspace = true, optional = true, features = ["raw_value"] }
+unicode-normalization = { workspace = true }
+
+# For the numbers of two flags, which differ between systems: a policy file is
+# opened without following a link, and without waiting for the writer of a pipe.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+xacml-rust = { path = ".", features = ["cli", "testing"] }
+
+[[bin]]
+name = "xacml-rust"
+path = "src/bin/xacml-rust/main.rs"
+required-features = ["cli"]
+# It has the name of the library, whose pages these are.
+doc = false
+test = false
+
+[[bench]]
+name = "evaluate"
+harness = false

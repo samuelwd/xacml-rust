@@ -1,0 +1,77 @@
+[package]
+name = "xacml-rust-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[features]
+default = ["json"]
+# Which options the arguments of the program have, whose source `arguments` reads.
+json = []
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+roxmltree = "0.21.2"
+serde_json = "1.0.157"
+xacml-rust = { path = "../crates/xacml-rust", features = ["json", "testing"] }
+
+# As in the workspace beside this one, whose `clippy.toml` holds here too.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+disallowed_methods = "deny"
+
+[[bin]]
+name = "arguments"
+path = "fuzz_targets/arguments.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decide"
+path = "fuzz_targets/decide.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extension"
+path = "fuzz_targets/extension.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json"
+path = "fuzz_targets/json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proportion"
+path = "fuzz_targets/proportion.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provider"
+path = "fuzz_targets/provider.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xpath"
+path = "fuzz_targets/xpath.rs"
+test = false
+doc = false
+bench = false

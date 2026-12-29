@@ -1,0 +1,162 @@
+//! A PDP whose policies can be replaced while it is asked.
+
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::thread;
+
+use crate::error::LoadError;
+use crate::pdp::{Pdp, PdpBuilder};
+
+/// More threads than these at once share places.
+const MOST_PLACES: usize = 64;
+
+/// One of the places that a thread takes the PDP from. Each has an `Arc` of its
+/// own, and is alone in its lines of the processor's cache, so that threads that
+/// count their uses of the PDP don't wait for each other.
+#[repr(align(128))]
+struct Place(RwLock<Arc<Pdp>>);
+
+/// A [`Pdp`] whose policies can be reloaded while other threads evaluate requests.
+///
+/// It keeps the [`PdpBuilder`], and each [`reload`](ReloadablePdp::reload) builds a
+/// new `Pdp` from it, with the same settings, providers, and custom functions and data
+/// types. The [`PolicyProvider`](crate::PolicyProvider) is asked for all policies again.
+/// Documents added with [`PdpBuilder::root`] and [`PdpBuilder::reference`] stay the
+/// same, so return the ones that change from the provider.
+///
+/// # Examples
+///
+/// ```
+/// use xacml_rust::{Pdp, PolicyFolder, ReloadablePdp, Request};
+///
+/// # let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/policies");
+/// let policies = ReloadablePdp::new(Pdp::builder().policy_provider(PolicyFolder::new(folder)))?;
+///
+/// let outcome = policies.current().decide(&Request::new())?;
+///
+/// // After the files change:
+/// if let Err(error) = policies.reload() {
+///     eprintln!("the policies in use stay: {error}");
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct ReloadablePdp {
+    /// Locked for the whole of a reload. Nothing changes it, so one that a
+    /// provider's panic left behind is as good as before.
+    builder: Mutex<PdpBuilder>,
+    places: Box<[Place]>,
+}
+
+impl ReloadablePdp {
+    /// Builds the first [`Pdp`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`LoadError`] of [`PdpBuilder::build`].
+    pub fn new(builder: PdpBuilder) -> Result<Self, LoadError> {
+        let pdp = builder.load()?;
+        let count = thread::available_parallelism().map_or(1, usize::from).min(MOST_PLACES);
+        let places = (0..count).map(|_| Place(RwLock::new(Arc::new(pdp.share())))).collect();
+        Ok(ReloadablePdp { builder: Mutex::new(builder), places })
+    }
+
+    /// Returns the current [`Pdp`].
+    ///
+    /// Call it for each request. The returned `Pdp` doesn't change, so use one for
+    /// all steps of a request. After a reload, the memory of the old policies is
+    /// freed when nothing uses them anymore, so don't store the `Arc`.
+    #[inline]
+    pub fn current(&self) -> Arc<Pdp> {
+        let place = &self.places[own_number() % self.places.len()];
+        Arc::clone(&place.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Loads the policies again, and replaces the current [`Pdp`] if there's no
+    /// error.
+    ///
+    /// All policies are replaced at the same time. An evaluation that has already
+    /// started finishes with the old ones. Each call to
+    /// [`current`](ReloadablePdp::current) after `reload` returns has the new ones.
+    ///
+    /// The call blocks until the new policies are loaded and checked, but doesn't
+    /// block evaluations. If several threads call `reload`, they run one after the
+    /// other, and each one loads the policies again. Both the old and the new
+    /// policies are in memory during a reload.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`LoadError`] of [`PdpBuilder::build`]. The current `Pdp` stays
+    /// in use.
+    ///
+    /// # Deadlocks
+    ///
+    /// Don't call it from a [`PolicyProvider`](crate::PolicyProvider): it would
+    /// wait for itself.
+    pub fn reload(&self) -> Result<(), LoadError> {
+        let builder = self.builder.lock().unwrap_or_else(PoisonError::into_inner);
+        let pdp = builder.load()?;
+        let new: Vec<_> = self.places.iter().map(|_| Arc::new(pdp.share())).collect();
+        // Every place is held before the first changes, so that no thread has the
+        // new policies while another still gets the old ones.
+        let held: Vec<_> =
+            self.places.iter().map(|place| place.0.write().unwrap_or_else(PoisonError::into_inner)).collect();
+        let old: Vec<_> = held.into_iter().zip(new).map(|(mut held, new)| std::mem::replace(&mut *held, new)).collect();
+        // To free them may take long, and nothing waits for it here.
+        drop(old);
+        drop(builder);
+        Ok(())
+    }
+}
+
+/// A number of the thread. Those that come after each other have places of their
+/// own.
+#[inline]
+fn own_number() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static NUMBER: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+    NUMBER.with(|number| {
+        if number.get() == usize::MAX {
+            number.set(NEXT.fetch_add(1, Ordering::Relaxed) % usize::MAX);
+        }
+        number.get()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use super::*;
+    use crate::model::{AttributeTable, PolicyNode};
+
+    /// Whatever threads have asked for them, and also when they are idle.
+    #[test]
+    fn the_old_policies_are_freed_by_a_reload() {
+        let builder = PdpBuilder::default().root(include_str!("../tests/data/team.xml"));
+        let pdp = ReloadablePdp::new(builder).unwrap();
+        let held = || {
+            let current = pdp.current();
+            let PolicyNode::Policy(policy) = &current.root else { panic!("a policy") };
+            (Arc::downgrade(policy), Arc::downgrade(&current.table), current)
+        };
+        let is_freed = |old: &(Weak<_>, Weak<AttributeTable>)| old.0.strong_count() + old.1.strong_count() == 0;
+        let (policy, table, first) = held();
+        let old = (policy, table);
+        thread::scope(|scope| {
+            for _ in 0..2 * pdp.places.len() {
+                scope.spawn(|| drop(pdp.current()));
+            }
+        });
+        pdp.reload().unwrap();
+        assert!(!is_freed(&old), "one use of them goes on");
+        drop(first);
+        assert!(is_freed(&old));
+        // Of all the places, none has another.
+        let (_, table, current) = held();
+        assert_eq!(table.strong_count(), pdp.places.len());
+        drop(current);
+    }
+}

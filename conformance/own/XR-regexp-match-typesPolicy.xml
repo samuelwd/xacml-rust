@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NOT an OASIS case. Written for xacml-rust, in the format of the OASIS
+  XACML 3.0 conformance suite, and counted apart from it.
+  Case: XR-regexp-match-types
+  Rests on: XACML 3.0 core specification, A.3.13
+  Needed because: the OASIS cases match regular expressions with strings alone.
+-->
+<Policy xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" PolicyId="urn:xacml-rust:conformance:XR-regexp-match-types:policy" Version="1.0"
+    RuleCombiningAlgId="urn:oasis:names:tc:xacml:3.0:rule-combining-algorithm:deny-overrides">
+  <Description>Permit if each expression matches the text of its value, anywhere in it, and a second one does not.</Description>
+  <Target/>
+  <Rule RuleId="urn:xacml-rust:conformance:XR-regexp-match-types:rule" Effect="Permit">
+    <Condition>
+      <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:and">
+        <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:anyURI-regexp-match">
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">^http://example\.com/record/[0-9]+$</AttributeValue>
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#anyURI">http://example.com/record/7</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:not">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:anyURI-regexp-match">
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">^/record</AttributeValue>
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#anyURI">http://example.com/record/7</AttributeValue>
+          </Apply>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:ipAddress-regexp-match">
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">^192\.0\.2\.</AttributeValue>
+          <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:ipAddress">192.0.2.7</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:not">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:ipAddress-regexp-match">
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">^10\.</AttributeValue>
+            <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:ipAddress">192.0.2.7</AttributeValue>
+          </Apply>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:dnsName-regexp-match">
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">example\.com$</AttributeValue>
+          <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:dnsName">www.example.com</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:not">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:dnsName-regexp-match">
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">example\.org$</AttributeValue>
+            <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:dnsName">www.example.com</AttributeValue>
+          </Apply>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:rfc822Name-regexp-match">
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">@medico\.example$</AttributeValue>
+          <AttributeValue DataType="urn:oasis:names:tc:xacml:1.0:data-type:rfc822Name">j_hibbert@medico.example</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:not">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:rfc822Name-regexp-match">
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">@example$</AttributeValue>
+            <AttributeValue DataType="urn:oasis:names:tc:xacml:1.0:data-type:rfc822Name">j_hibbert@medico.example</AttributeValue>
+          </Apply>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:x500Name-regexp-match">
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">o=Medico Corp</AttributeValue>
+          <AttributeValue DataType="urn:oasis:names:tc:xacml:1.0:data-type:x500Name">cn=Julius Hibbert, o=Medico Corp, c=US</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:not">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:x500Name-regexp-match">
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">o=Medico$</AttributeValue>
+            <AttributeValue DataType="urn:oasis:names:tc:xacml:1.0:data-type:x500Name">cn=Julius Hibbert, o=Medico Corp, c=US</AttributeValue>
+          </Apply>
+        </Apply>
+      </Apply>
+    </Condition>
+  </Rule>
+</Policy>

@@ -1,0 +1,9 @@
+# The values that xacml-rust-server.yaml is rendered with, by deploy/render.sh.
+image:
+  repository: registry.example.com/xacml-rust-server
+policies:
+  configMap: xacml-policies
+tls:
+  secret: xacml-tls
+tokens:
+  secret: xacml-tokens

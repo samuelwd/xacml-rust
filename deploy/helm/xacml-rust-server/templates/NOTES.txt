@@ -1,0 +1,9 @@
+Decisions: {{ if .Values.tls.secret }}https{{ else }}http{{ end }}://{{ include "server.name" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/pdp
+{{- if not .Values.tls.secret }}
+
+WARNING: Requests and decisions aren't encrypted. Set tls.secret.
+{{- end }}
+{{- if not (or .Values.tokens.secret .Values.tls.clientCASecret) }}
+
+WARNING: Clients aren't authenticated. Set tokens.secret or tls.clientCASecret.
+{{- end }}

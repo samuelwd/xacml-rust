@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NOT an OASIS case. Written for xacml-rust, in the format of the OASIS
+  XACML 3.0 conformance suite, and counted apart from it.
+  Case: XR-string-join-and-compare
+  Rests on: XACML 3.0 core specification, A.3.1 (string-equal-ignore-case), A.3.9 (string-concatenate)
+  Needed because: no OASIS case calls either function.
+-->
+<Request xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" ReturnPolicyIdList="false" CombinedDecision="false">
+  <Attributes Category="urn:oasis:names:tc:xacml:1.0:subject-category:access-subject">
+    <Attribute AttributeId="urn:oasis:names:tc:xacml:1.0:subject:subject-id" IncludeInResult="false">
+      <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">Julius Hibbert</AttributeValue>
+    </Attribute>
+  </Attributes>
+  <Attributes Category="urn:oasis:names:tc:xacml:3.0:attribute-category:resource"/>
+  <Attributes Category="urn:oasis:names:tc:xacml:3.0:attribute-category:action"/>
+  <Attributes Category="urn:oasis:names:tc:xacml:3.0:attribute-category:environment"/>
+</Request>

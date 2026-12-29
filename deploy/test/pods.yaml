@@ -1,0 +1,29 @@
+# The client of kubernetes.sh, which "restricted" allows too.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: client
+      image: python:3.14-slim-trixie
+      imagePullPolicy: Never
+      command: [sleep, infinity]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      volumeMounts:
+        - { name: script, mountPath: /script }
+        - { name: keys, mountPath: /keys }
+        - { name: tmp, mountPath: /tmp }
+  volumes:
+    - { name: script, configMap: { name: client } }
+    - { name: keys, secret: { secretName: client } }
+    - { name: tmp, emptyDir: {} }

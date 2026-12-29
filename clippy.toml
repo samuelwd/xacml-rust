@@ -1,0 +1,12 @@
+# The XML parser goes by the local name alone in these, so an attribute
+# `u:Effect` of any other namespace would be taken for XACML's own `Effect`.
+# `src/xml.rs` has the ways to use instead: `attribute`, `xml_id`,
+# `only_attributes`, `name` and, for messages, `label`.
+disallowed-methods = [
+  { path = "roxmltree::Node::attribute", reason = "it takes an attribute of any namespace" },
+  { path = "roxmltree::Node::attribute_node", reason = "it takes an attribute of any namespace" },
+  { path = "roxmltree::Node::attributes", reason = "it gives the attributes of every namespace" },
+  { path = "roxmltree::Node::has_attribute", reason = "it takes an attribute of any namespace" },
+  { path = "roxmltree::Node::has_tag_name", reason = "it takes an element of any namespace" },
+  { path = "roxmltree::Node::tag_name", reason = "its name does not say of which namespace it is" },
+]

@@ -1,0 +1,14 @@
+# For pods with 4 GiB of memory (docs/deployment.md, "Sizes"):
+#   helm install ... --values deploy/helm/xacml-rust-server/sizes/4g.yaml
+settings:
+  threads: 4
+  connections: 512
+  queue: 512
+  request-limits: document_bytes=2097152
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: "4"
+    memory: 4Gi

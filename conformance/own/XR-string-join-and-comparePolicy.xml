@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NOT an OASIS case. Written for xacml-rust, in the format of the OASIS
+  XACML 3.0 conformance suite, and counted apart from it.
+  Case: XR-string-join-and-compare
+  Rests on: XACML 3.0 core specification, A.3.1 (string-equal-ignore-case), A.3.9 (string-concatenate)
+  Needed because: no OASIS case calls either function.
+-->
+<Policy xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" PolicyId="urn:xacml-rust:conformance:XR-string-join-and-compare:policy" Version="1.0"
+    RuleCombiningAlgId="urn:oasis:names:tc:xacml:3.0:rule-combining-algorithm:deny-overrides">
+  <Description>Permit if the strings join in order, and compare without case but not without anything else.</Description>
+  <Target/>
+  <Rule RuleId="urn:xacml-rust:conformance:XR-string-join-and-compare:rule" Effect="Permit">
+    <Condition>
+      <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:and">
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:string-concatenate">
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">Julius</AttributeValue>
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string"> </AttributeValue>
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">Hibbert</AttributeValue>
+          </Apply>
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">Julius Hibbert</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:3.0:function:string-equal-ignore-case">
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">JULIUS hibbert</AttributeValue>
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">Julius Hibbert</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:not">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:3.0:function:string-equal-ignore-case">
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">Julius Hibbert</AttributeValue>
+            <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">Julius  Hibbert</AttributeValue>
+          </Apply>
+        </Apply>
+      </Apply>
+    </Condition>
+  </Rule>
+</Policy>

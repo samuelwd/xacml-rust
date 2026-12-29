@@ -1,0 +1,26 @@
+# A patch for sidecar.yaml: the application connects to a Unix socket in a folder that both containers mount.
+#   kubectl patch --local -f sidecar.yaml --patch-file sidecar-socket.yaml -o yaml
+spec:
+  securityContext:
+    # The group of the socket, so that the application can connect with --socket-mode 660.
+    fsGroup: 65532
+  initContainers:
+    - name: pdp
+      env:
+        - name: XACML_SERVER_LISTEN
+          value: unix:/run/xacml/pdp.sock
+        - name: XACML_SERVER_SOCKET_MODE
+          value: "660"
+      volumeMounts:
+        - name: socket
+          mountPath: /run/xacml
+  containers:
+    - name: app
+      volumeMounts:
+        - name: socket
+          mountPath: /run/xacml
+          # Lets it connect, but not replace the socket.
+          readOnly: true
+  volumes:
+    - name: socket
+      emptyDir: {}

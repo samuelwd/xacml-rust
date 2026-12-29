@@ -1,0 +1,184 @@
+//! A `<Response>` as something to compare: every part in a canonical text,
+//! with what has no order in XACML sorted.
+
+use std::fmt::Write;
+
+use roxmltree::{Document, Node};
+use xacml_rust::{DataType, Value};
+
+/// One `<Result>`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Single {
+    pub decision: String,
+    pub status: String,
+    pub attributes: Vec<String>,
+    pub obligations: Vec<String>,
+    pub advice: Vec<String>,
+    pub policies: Vec<String>,
+}
+
+/// The parts of a response that the runner compares. The order of the results
+/// doesn't matter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    results: Vec<Single>,
+}
+
+type Part = (&'static str, fn(&Single) -> String);
+
+const PARTS: [Part; 6] = [
+    ("decision", |result| result.decision.clone()),
+    ("status", |result| result.status.clone()),
+    ("obligations", |result| result.obligations.join("; ")),
+    ("advice", |result| result.advice.join("; ")),
+    ("attributes", |result| result.attributes.join("; ")),
+    ("policy list", |result| result.policies.join("; ")),
+];
+
+/// The namespace of every element of XACML 3.0.
+const XACML: &str = "urn:oasis:names:tc:xacml:3.0:core:schema:wd-17";
+
+impl Answer {
+    /// Reads a `<Response>` document.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the document isn't a valid response.
+    pub fn read(xml: &str) -> Result<Self, String> {
+        let document = Document::parse(xml).map_err(|error| format!("the response is not XML: {error}"))?;
+        let root = document.root_element();
+        if !is_xacml(root, "Response") {
+            return Err("not a <Response>".into());
+        }
+        Ok(Answer::of(named(root, "Result").map(single).collect::<Result<_, _>>()?))
+    }
+
+    pub(crate) fn of(mut results: Vec<Single>) -> Self {
+        results.sort();
+        Answer { results }
+    }
+
+    /// Returns whether every result is `Indeterminate`.
+    pub fn is_indeterminate(&self) -> bool {
+        self.results.iter().all(|result| result.decision == "Indeterminate")
+    }
+
+    /// Returns the decisions as text to print.
+    pub fn decisions(&self) -> String {
+        self.join(PARTS[0].1)
+    }
+
+    fn join(&self, part: fn(&Single) -> String) -> String {
+        self.results.iter().map(part).collect::<Vec<_>>().join(" / ")
+    }
+
+    /// Returns the names of the parts that differ. Several results are sorted
+    /// first, and then compared in pairs.
+    pub fn differences(&self, other: &Self) -> Vec<&'static str> {
+        if self.results.len() != other.results.len() {
+            return vec!["decision"];
+        }
+        PARTS.iter().filter(|part| self.join(part.1) != other.join(part.1)).map(|part| part.0).collect()
+    }
+
+    /// Returns the named parts as text to print.
+    pub fn describe(&self, parts: &[&str]) -> String {
+        let mut out = String::new();
+        for (name, part) in PARTS.iter().filter(|part| parts.contains(&part.0)) {
+            let _ = write!(out, "{name} [{}] ", self.join(*part));
+        }
+        out.trim_end().to_owned()
+    }
+
+    /// Returns whether this answer has more `Permit` decisions than the other.
+    pub fn over_permits(&self, other: &Self) -> bool {
+        let permits = |answer: &Self| answer.results.iter().filter(|result| result.decision == "Permit").count();
+        permits(self) > permits(other)
+    }
+}
+
+fn named<'a, 'i>(node: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
+    node.children().filter(move |child| is_xacml(*child, name))
+}
+
+/// Whether this is an element of XACML's with this name.
+#[expect(clippy::disallowed_methods, reason = "it names the namespace")]
+pub(crate) fn is_xacml(node: Node<'_, '_>, name: &str) -> bool {
+    node.has_tag_name((XACML, name))
+}
+
+/// The attribute of this name that is in no namespace, as XACML's all are.
+#[expect(clippy::disallowed_methods, reason = "it looks at the namespace")]
+pub(crate) fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+    node.attributes().find(|one| one.namespace().is_none() && one.name() == name).map(|one| one.value())
+}
+
+fn text(node: Node<'_, '_>) -> String {
+    node.children().filter_map(|child| child.text()).collect()
+}
+
+/// A value as its type and canonical text, so that `5` and `+5` are equal.
+/// An XPath has no canonical text here, and is compared as it is written.
+fn value(node: Node<'_, '_>) -> Result<String, String> {
+    let uri = attribute(node, "DataType").ok_or("a value with no DataType")?;
+    let data_type = DataType::from_uri(uri).ok_or_else(|| format!("the data type {uri}"))?;
+    let text = text(node);
+    if data_type == DataType::XPathExpression {
+        let category = attribute(node, "XPathCategory").unwrap_or_default();
+        return Ok(format!("xpath({category}):{}", text.trim()));
+    }
+    // The suite expects back a few values that their type does not allow
+    // (IIA023's time zones): those are compared as they are written.
+    let canonical = Value::parse(data_type, &text).map_or_else(|_| text.trim().to_owned(), |value| value.to_string());
+    Ok(format!("{data_type:?}:{canonical}"))
+}
+
+fn duties(result: Node<'_, '_>, list: &'static str, item: &'static str, id: &str) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for duty in named(result, list).flat_map(|list| named(list, item)) {
+        let mut assignments = Vec::new();
+        for assignment in named(duty, "AttributeAssignment") {
+            let names =
+                ["AttributeId", "Category", "Issuer"].map(|name| attribute(assignment, name).unwrap_or("-")).join(" ");
+            assignments.push(format!("{names} = {}", value(assignment)?));
+        }
+        assignments.sort();
+        found.push(format!("{} {{{}}}", attribute(duty, id).unwrap_or("-"), assignments.join(", ")));
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn single(result: Node<'_, '_>) -> Result<Single, String> {
+    let decision = named(result, "Decision").next().map(text).ok_or("a <Result> with no <Decision>")?;
+    let status = named(result, "Status").flat_map(|status| named(status, "StatusCode")).next();
+    let mut attributes = Vec::new();
+    for group in named(result, "Attributes") {
+        let category = attribute(group, "Category").unwrap_or("-");
+        for given in named(group, "Attribute") {
+            let id = attribute(given, "AttributeId").unwrap_or("-");
+            let issuer = attribute(given, "Issuer").unwrap_or("-");
+            for one in named(given, "AttributeValue") {
+                attributes.push(format!("{category} {id} {issuer} = {}", value(one)?));
+            }
+        }
+    }
+    attributes.sort();
+    let mut policies: Vec<String> = named(result, "PolicyIdentifierList")
+        .flat_map(|list| ["PolicyIdReference", "PolicySetIdReference"].map(|name| (list, name)))
+        .flat_map(|(list, name)| named(list, name).map(move |policy| (name, policy)))
+        .map(|(name, policy)| {
+            let version = attribute(policy, "Version").unwrap_or("-");
+            format!("{name} {} {version}", text(policy).trim())
+        })
+        .collect();
+    policies.sort();
+    Ok(Single {
+        decision: decision.trim().to_owned(),
+        status: status.and_then(|code| attribute(code, "Value")).unwrap_or("-").to_owned(),
+        attributes,
+        obligations: duties(result, "Obligations", "Obligation", "ObligationId")?,
+        advice: duties(result, "AssociatedAdvice", "Advice", "AdviceId")?,
+        policies,
+    })
+}

@@ -1,0 +1,179 @@
+[
+ {
+  "path": "/base/logs",
+  "headers": {
+   "user-agent": "Open-Policy-Agent/1.22.2 (linux, amd64)",
+   "content-encoding": "gzip",
+   "content-type": "application/json",
+   "accept-encoding": "gzip"
+  },
+  "events": [
+   {
+    "labels": {
+     "app": "example",
+     "id": "3e3396ee-4aff-4197-adc4-2d6ba43e4c38",
+     "version": "1.22.2"
+    },
+    "decision_id": "89100896-8529-438e-b436-2502ee5860b7",
+    "path": "app/authz/allow",
+    "input": {
+     "action": "read",
+     "user": "alice"
+    },
+    "result": true,
+    "requested_by": "127.0.0.1:39062",
+    "timestamp": "2026-12-24T20:46:56.978221507Z",
+    "metrics": {
+     "counter_server_query_cache_hit": 0,
+     "timer_rego_input_parse_ns": 218592,
+     "timer_rego_query_compile_ns": 91920,
+     "timer_rego_query_eval_ns": 80570,
+     "timer_server_handler_ns": 533864
+    },
+    "req_id": 1
+   },
+   {
+    "labels": {
+     "app": "example",
+     "id": "3e3396ee-4aff-4197-adc4-2d6ba43e4c38",
+     "version": "1.22.2"
+    },
+    "decision_id": "4b03271f-f9ee-4ae5-9cd0-b31166997c9f",
+    "path": "app/authz/allow",
+    "input": {
+     "action": "read",
+     "user": "bob"
+    },
+    "result": false,
+    "requested_by": "127.0.0.1:39072",
+    "timestamp": "2026-12-24T20:46:56.981611031Z",
+    "metrics": {
+     "counter_server_query_cache_hit": 1,
+     "timer_rego_input_parse_ns": 54140,
+     "timer_rego_query_eval_ns": 29521,
+     "timer_server_handler_ns": 103771
+    },
+    "req_id": 2
+   },
+   {
+    "labels": {
+     "app": "example",
+     "id": "3e3396ee-4aff-4197-adc4-2d6ba43e4c38",
+     "version": "1.22.2"
+    },
+    "decision_id": "07f05cff-89b5-448a-b3d3-b6de2ec372f6",
+    "path": "app/authz/roles",
+    "input": {
+     "user": "alice"
+    },
+    "result": [
+     "reader",
+     "writer"
+    ],
+    "requested_by": "127.0.0.1:39078",
+    "timestamp": "2026-12-24T20:46:56.982293045Z",
+    "metrics": {
+     "counter_server_query_cache_hit": 0,
+     "timer_rego_input_parse_ns": 30700,
+     "timer_rego_query_compile_ns": 66590,
+     "timer_rego_query_eval_ns": 19160,
+     "timer_server_handler_ns": 187651
+    },
+    "req_id": 3
+   },
+   {
+    "labels": {
+     "app": "example",
+     "id": "3e3396ee-4aff-4197-adc4-2d6ba43e4c38",
+     "version": "1.22.2"
+    },
+    "decision_id": "8f784442-b181-44f7-b7ca-ada3f5972fea",
+    "path": "app/authz/missing",
+    "input": {
+     "user": "alice"
+    },
+    "requested_by": "127.0.0.1:39082",
+    "timestamp": "2026-12-24T20:46:56.98292191Z",
+    "metrics": {
+     "counter_server_query_cache_hit": 0,
+     "timer_rego_external_resolve_ns": 130,
+     "timer_rego_input_parse_ns": 25320,
+     "timer_rego_query_compile_ns": 52311,
+     "timer_rego_query_eval_ns": 4070,
+     "timer_server_handler_ns": 126091
+    },
+    "req_id": 4
+   },
+   {
+    "labels": {
+     "app": "example",
+     "id": "3e3396ee-4aff-4197-adc4-2d6ba43e4c38",
+     "version": "1.22.2"
+    },
+    "decision_id": "65b21089-2a5e-4dc4-9430-2a7df207cfae",
+    "path": "app/authz/allow",
+    "input": {
+     "email": "[masked]",
+     "user": "alice"
+    },
+    "result": false,
+    "erased": [
+     "/input/password"
+    ],
+    "masked": [
+     "/input/email"
+    ],
+    "requested_by": "127.0.0.1:39096",
+    "timestamp": "2026-12-24T20:46:56.983824036Z",
+    "metrics": {
+     "counter_server_query_cache_hit": 1,
+     "timer_rego_input_parse_ns": 28591,
+     "timer_rego_query_eval_ns": 16200,
+     "timer_server_handler_ns": 55981
+    },
+    "req_id": 5
+   },
+   {
+    "labels": {
+     "app": "example",
+     "id": "3e3396ee-4aff-4197-adc4-2d6ba43e4c38",
+     "version": "1.22.2"
+    },
+    "decision_id": "fa4d9fe1-8f64-4a72-88e7-03e4b97f42a3",
+    "path": "app/authz/allow",
+    "result": false,
+    "erased": [
+     "/input"
+    ],
+    "requested_by": "127.0.0.1:39100",
+    "timestamp": "2026-12-24T20:46:56.984269739Z",
+    "metrics": {
+     "counter_server_query_cache_hit": 1,
+     "timer_rego_input_parse_ns": 22020,
+     "timer_rego_query_eval_ns": 10900,
+     "timer_server_handler_ns": 46000
+    },
+    "req_id": 6
+   },
+   {
+    "labels": {
+     "app": "example",
+     "id": "3e3396ee-4aff-4197-adc4-2d6ba43e4c38",
+     "version": "1.22.2"
+    },
+    "decision_id": "c698e75d-7444-4a0e-9a83-4e7e1957aa83",
+    "path": "app/authz/allow",
+    "result": false,
+    "requested_by": "127.0.0.1:39116",
+    "timestamp": "2026-12-24T20:46:56.985750459Z",
+    "metrics": {
+     "counter_server_query_cache_hit": 1,
+     "timer_rego_input_parse_ns": 39210,
+     "timer_rego_query_eval_ns": 36640,
+     "timer_server_handler_ns": 89060
+    },
+    "req_id": 7
+   }
+  ]
+ }
+]

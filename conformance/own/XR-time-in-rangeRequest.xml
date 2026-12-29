@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NOT an OASIS case. Written for xacml-rust, in the format of the OASIS
+  XACML 3.0 conformance suite, and counted apart from it.
+  Case: XR-time-in-range
+  Rests on: XACML 3.0 core specification, A.3.8 (time-in-range)
+  Needed because: no OASIS case calls time-in-range, whose range may pass midnight and whose ends lend their zone.
+-->
+<Request xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" ReturnPolicyIdList="false" CombinedDecision="false">
+  <Attributes Category="urn:oasis:names:tc:xacml:1.0:subject-category:access-subject">
+    <Attribute AttributeId="urn:oasis:names:tc:xacml:1.0:subject:subject-id" IncludeInResult="false">
+      <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">Julius Hibbert</AttributeValue>
+    </Attribute>
+  </Attributes>
+  <Attributes Category="urn:oasis:names:tc:xacml:3.0:attribute-category:resource"/>
+  <Attributes Category="urn:oasis:names:tc:xacml:3.0:attribute-category:action"/>
+  <Attributes Category="urn:oasis:names:tc:xacml:3.0:attribute-category:environment"/>
+</Request>

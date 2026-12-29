@@ -1,0 +1,55 @@
+# Changelog
+
+This project uses [Semantic Versioning](https://semver.org). Before version 1.0, a minor version can break the API.
+
+## 0.1.0
+
+First release.
+
+### Policies
+
+- XACML 3.0 `Policy` and `PolicySet` documents, policy references, and type checking at load
+- All functions in section 10.2.8 of the core specification except `access-permitted`, and all combining algorithms in appendix C
+- The deprecated identifiers in section A.4, except the XACML 1.0 XPath functions
+- XPath 1.0, and part of XPath 2.0, in `AttributeSelector` and `xpathExpression`
+- `integer` values of up to 4,096 digits
+- `CustomFunction` and `CustomDataType` for functions and data types that XACML doesn't have
+- `PolicyProvider` for policies from a database or another source, and `PolicyFolder` for a folder
+- `ReloadablePdp` to replace the policies at runtime
+- `LoadError` with the document and line of the error
+
+### Requests and results
+
+- Requests built in Rust (`Request`) or parsed from XML
+- Requests and responses of the [JSON Profile 1.1](https://docs.oasis-open.org/xacml/xacml-json-http/v1.1/os/xacml-json-http-v1.1-os.html), with the Cargo feature `json`
+- `Outcome` with the decision, status, obligations, advice, and the list of applicable policies
+- Multiple decisions for one request, and combined decisions (`CombinedDecision="true"`)
+- `Pdp::respond_with` to see what each result was about, such as for an audit log
+- `CurrentTime::System` to take the current time only from the system clock
+- `AttributeProvider` for attributes that aren't in the request
+- String comparison in Unicode Normalization Form C, as defined in section 7.1.1
+
+### Command line
+
+- `xacml-rust check` and `xacml-rust decide`, with the Cargo feature `cli`, and `--json` with the feature `json`
+
+### HTTP server
+
+- `xacml-rust-server`, a separate program with the PDP and entry point of the REST Profile of XACML 3.0 Version 1.1, for XML and JSON
+- Policies from a folder, and reload on `SIGHUP`, from an admin listener, or when the files change. Tokens, certificates, and policies are reloaded separately.
+- OpenID AuthZEN Authorization API 1.0 with `--authzen`: evaluations, batches, and metadata, on the same policies
+- [Audit log](docs/audit-log.md) of decisions, refused callers, and loads, to standard output, files, syslog, Splunk, Elasticsearch, OpenTelemetry collectors, OPA's decision log API, and other HTTP services, in JSON, OCSF, ECS, CEF, LEEF, and OPA's format. Failed deliveries are retried, and can wait in a folder.
+- TLS, client certificates, bearer tokens, and Unix sockets
+- Limits on connections, also for each client address, and on the share of the connections and the queue that a client can use. Clients take turns at the threads.
+- Rejects requests from web pages by `Host`, `Origin`, and `Sec-Fetch-Site`
+- Health checks, Prometheus metrics, and logs as text or JSON
+- `Dockerfile` for x86_64 and arm64, a Docker Compose example, a Helm chart, and Kubernetes manifests
+
+### Limits and performance
+
+- Step limit for each call, and size limits for each document, with lower defaults for requests than for policies
+- Index that skips rules and policies that can't affect the decision
+
+### Tests and tools
+
+- Runner for the OASIS conformance suite, seven fuzz targets, and a benchmark against AuthzForce Core

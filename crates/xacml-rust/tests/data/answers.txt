@@ -1,0 +1,321 @@
+# What each function answers, from the text of the XACML 3.0 core
+# specification (the sections named), XPath functions 2.0 (XF) and XML Schema
+# part 2 (XSD). Never add an answer because the library gives it.
+#
+#   version:function | argument | argument ... -> answer
+#
+# A value is a type and a text, in quotes where white space at its ends
+# matters. `bag <type> a; b` is a bag. `fn` names a function. An answer is a
+# value, a bag in any order, or `error` with the end of its status code where
+# the specification sets one. `true` and `false` are of the type boolean.
+#
+# `functions.rs` asks what every type has alike: equality, bags and sets.
+
+# A.3.1
+3.0:string-equal-ignore-case | string Ab | string aB -> true
+3.0:string-equal-ignore-case | string ab | string ac -> false
+# 7.1.1: a J with a caron is two characters, and the same in lower case is one.
+3.0:string-equal-ignore-case | string J̌ | string ǰ -> true
+
+# A.3.2: the second is taken from the first, and the first is divided.
+1.0:integer-add | integer 1 | integer 2 -> integer 3
+1.0:integer-add | integer 1 | integer 2 | integer -4 -> integer -1
+1.0:double-add | double 1.5 | double 2.25 | double -0.5 -> double 3.25
+1.0:integer-subtract | integer 7 | integer 10 -> integer -3
+1.0:double-subtract | double 1.5 | double 2.25 -> double -0.75
+1.0:integer-multiply | integer 3 | integer -4 | integer 5 -> integer -60
+1.0:double-multiply | double 1.5 | double 0.5 | double -2 -> double -1.5
+1.0:integer-divide | integer 7 | integer 2 -> integer 3
+1.0:integer-divide | integer 2 | integer 7 -> integer 0
+1.0:integer-divide | integer 1 | integer 0 -> error
+1.0:double-divide | double 1 | double 4 -> double 0.25
+1.0:double-divide | double -9 | double 2 -> double -4.5
+1.0:double-divide | double 1 | double 0 -> error
+1.0:integer-mod | integer 7 | integer 3 -> integer 1
+1.0:integer-abs | integer -5 -> integer 5
+1.0:integer-abs | integer 5 -> integer 5
+1.0:double-abs | double -2.5 -> double 2.5
+1.0:double-abs | double 2.5 -> double 2.5
+# 7.5: a half goes to the even neighbour.
+1.0:round | double 2.4 -> double 2
+1.0:round | double 2.6 -> double 3
+1.0:round | double 2.5 -> double 2
+1.0:round | double 3.5 -> double 4
+1.0:floor | double 2.9 -> double 2
+1.0:floor | double -2.1 -> double -3
+
+# A.3.3: white space goes from both ends, and stays within.
+1.0:string-normalize-space | string '  a  b ' -> string 'a  b'
+1.0:string-normalize-to-lower-case | string AbC -> string abc
+
+# A.3.4: a double is cut to a whole number.
+1.0:double-to-integer | double 2.9 -> integer 2
+1.0:double-to-integer | double -2.9 -> integer -2
+1.0:integer-to-double | integer -3 -> double -3
+
+# A.3.5
+1.0:or | false | true -> true
+1.0:or | false | false -> false
+1.0:or -> false
+1.0:and | true | true -> true
+1.0:and | true | false -> false
+1.0:and -> true
+1.0:not | true -> false
+1.0:not | false -> true
+1.0:n-of | integer 2 | true | false | true -> true
+1.0:n-of | integer 2 | true | false | false -> false
+1.0:n-of | integer 0 -> true
+1.0:n-of | integer 0 | false -> true
+1.0:n-of | integer 2 | true -> error
+
+# A.3.6: less, equal and more, for each.
+1.0:integer-greater-than | integer 3 | integer 2 -> true
+1.0:integer-greater-than | integer 3 | integer 3 -> false
+1.0:integer-greater-than | integer 2 | integer 3 -> false
+1.0:integer-greater-than-or-equal | integer 3 | integer 2 -> true
+1.0:integer-greater-than-or-equal | integer 3 | integer 3 -> true
+1.0:integer-greater-than-or-equal | integer 2 | integer 3 -> false
+1.0:integer-less-than | integer 3 | integer 2 -> false
+1.0:integer-less-than | integer 3 | integer 3 -> false
+1.0:integer-less-than | integer 2 | integer 3 -> true
+1.0:integer-less-than-or-equal | integer 3 | integer 2 -> false
+1.0:integer-less-than-or-equal | integer 3 | integer 3 -> true
+1.0:integer-less-than-or-equal | integer 2 | integer 3 -> true
+1.0:double-greater-than | double 2.5 | double 2.25 -> true
+1.0:double-greater-than | double 2.5 | double 2.5 -> false
+1.0:double-greater-than | double 2.25 | double 2.5 -> false
+1.0:double-greater-than-or-equal | double 2.5 | double 2.25 -> true
+1.0:double-greater-than-or-equal | double 2.5 | double 2.5 -> true
+1.0:double-greater-than-or-equal | double 2.25 | double 2.5 -> false
+1.0:double-less-than | double 2.5 | double 2.25 -> false
+1.0:double-less-than | double 2.5 | double 2.5 -> false
+1.0:double-less-than | double 2.25 | double 2.5 -> true
+1.0:double-less-than-or-equal | double 2.5 | double 2.25 -> false
+1.0:double-less-than-or-equal | double 2.5 | double 2.5 -> true
+1.0:double-less-than-or-equal | double 2.25 | double 2.5 -> true
+
+# A.3.7. The first two are the halves of XSD's own example of adding
+# P1Y3M5DT7H10M3.3S to 2000-01-12T12:13:14Z (appendix E).
+3.0:dateTime-add-yearMonthDuration | dateTime 2000-01-12T12:13:14Z | yearMonthDuration P1Y3M -> dateTime 2001-04-12T12:13:14Z
+3.0:dateTime-add-dayTimeDuration | dateTime 2001-04-12T12:13:14Z | dayTimeDuration P5DT7H10M3.3S -> dateTime 2001-04-17T19:23:17.3Z
+3.0:dateTime-add-dayTimeDuration | dateTime 2026-12-31T23:59:59.6Z | dayTimeDuration PT0.6S -> dateTime 2027-01-01T00:00:00.2Z
+3.0:dateTime-add-dayTimeDuration | dateTime 2026-03-01T00:00:00Z | dayTimeDuration -P1D -> dateTime 2026-02-28T00:00:00Z
+3.0:dateTime-subtract-dayTimeDuration | dateTime 2026-03-01T00:00:00Z | dayTimeDuration P1D -> dateTime 2026-02-28T00:00:00Z
+3.0:dateTime-subtract-dayTimeDuration | dateTime 2027-01-01T00:00:00.2Z | dayTimeDuration PT0.6S -> dateTime 2026-12-31T23:59:59.6Z
+# To subtract a negative duration is to add the positive one.
+3.0:dateTime-subtract-dayTimeDuration | dateTime 2026-02-28T00:00:00Z | dayTimeDuration -P1D -> dateTime 2026-03-01T00:00:00Z
+3.0:dateTime-subtract-yearMonthDuration | dateTime 2025-11-15T10:00:00Z | yearMonthDuration -P2M -> dateTime 2026-01-15T10:00:00Z
+3.0:date-subtract-yearMonthDuration | date 2026-10-31 | yearMonthDuration -P1M -> date 2026-11-30
+# A day that the month does not have becomes its last (XSD, appendix E).
+3.0:dateTime-add-yearMonthDuration | dateTime 2026-01-31T10:00:00Z | yearMonthDuration P1M -> dateTime 2026-02-28T10:00:00Z
+3.0:dateTime-subtract-yearMonthDuration | dateTime 2024-02-29T10:00:00Z | yearMonthDuration P1Y -> dateTime 2023-02-28T10:00:00Z
+3.0:dateTime-subtract-yearMonthDuration | dateTime 2026-01-15T10:00:00Z | yearMonthDuration P2M -> dateTime 2025-11-15T10:00:00Z
+3.0:date-add-yearMonthDuration | date 2026-10-31 | yearMonthDuration P1M -> date 2026-11-30
+3.0:date-add-yearMonthDuration | date 2026-10-31 | yearMonthDuration P2M -> date 2026-12-31
+3.0:date-subtract-yearMonthDuration | date 2026-12-31 | yearMonthDuration P1M -> date 2026-11-30
+3.0:date-subtract-yearMonthDuration | date 2026-01-31 | yearMonthDuration P1Y -> date 2025-01-31
+
+# A.3.8: strings by their code points, times in UTC.
+1.0:string-greater-than | string a | string Z -> true
+1.0:string-greater-than | string a | string a -> false
+1.0:string-greater-than | string a | string ab -> false
+1.0:string-greater-than-or-equal | string b | string ab -> true
+1.0:string-greater-than-or-equal | string a | string a -> true
+1.0:string-greater-than-or-equal | string Z | string a -> false
+1.0:string-less-than | string b | string ab -> false
+1.0:string-less-than | string a | string a -> false
+1.0:string-less-than | string Z | string a -> true
+1.0:string-less-than-or-equal | string b | string ab -> false
+1.0:string-less-than-or-equal | string a | string a -> true
+1.0:string-less-than-or-equal | string a | string ab -> true
+1.0:time-greater-than | time 08:00:00Z | time 09:00:00+02:00 -> true
+1.0:time-greater-than | time 08:00:00Z | time 10:00:00+02:00 -> false
+1.0:time-greater-than | time 08:00:00Z | time 08:00:00.5Z -> false
+1.0:time-greater-than-or-equal | time 08:00:00Z | time 09:00:00+02:00 -> true
+1.0:time-greater-than-or-equal | time 08:00:00Z | time 10:00:00+02:00 -> true
+1.0:time-greater-than-or-equal | time 08:00:00Z | time 08:00:00.5Z -> false
+1.0:time-less-than | time 08:00:00Z | time 09:00:00+02:00 -> false
+1.0:time-less-than | time 08:00:00Z | time 10:00:00+02:00 -> false
+1.0:time-less-than | time 08:00:00Z | time 08:00:00.5Z -> true
+1.0:time-less-than-or-equal | time 08:00:00Z | time 09:00:00+02:00 -> false
+1.0:time-less-than-or-equal | time 08:00:00Z | time 10:00:00+02:00 -> true
+1.0:time-less-than-or-equal | time 08:00:00Z | time 08:00:00.5Z -> true
+# "It is illegal to compare a time that includes a time zone value with one
+# that does not."
+1.0:time-less-than | time 08:00:00 | time 09:00:00Z -> error
+# Both ends are in the range, which goes on past midnight if it must.
+2.0:time-in-range | time 09:00:00Z | time 09:00:00Z | time 17:00:00Z -> true
+2.0:time-in-range | time 17:00:00Z | time 09:00:00Z | time 17:00:00Z -> true
+2.0:time-in-range | time 17:00:01Z | time 09:00:00Z | time 17:00:00Z -> false
+2.0:time-in-range | time 23:00:00Z | time 22:00:00Z | time 02:00:00Z -> true
+2.0:time-in-range | time 12:00:00Z | time 22:00:00Z | time 02:00:00Z -> false
+# The second and the third without a zone have that of the first.
+2.0:time-in-range | time 01:00:00+05:00 | time 00:30:00 | time 02:00:00 -> true
+2.0:time-in-range | time 20:00:00+05:00 | time 00:30:00 | time 15:00:00 -> false
+1.0:dateTime-greater-than | dateTime 2026-01-02T00:00:00Z | dateTime 2026-01-01T00:00:00Z -> true
+1.0:dateTime-greater-than | dateTime 2026-01-01T00:00:00Z | dateTime 2026-01-01T01:00:00+01:00 -> false
+1.0:dateTime-greater-than | dateTime 2026-01-01T00:00:00+01:00 | dateTime 2026-01-01T00:00:00Z -> false
+1.0:dateTime-greater-than-or-equal | dateTime 2026-01-02T00:00:00Z | dateTime 2026-01-01T00:00:00Z -> true
+1.0:dateTime-greater-than-or-equal | dateTime 2026-01-01T00:00:00Z | dateTime 2026-01-01T01:00:00+01:00 -> true
+1.0:dateTime-greater-than-or-equal | dateTime 2026-01-01T00:00:00+01:00 | dateTime 2026-01-01T00:00:00Z -> false
+1.0:dateTime-less-than | dateTime 2026-01-02T00:00:00Z | dateTime 2026-01-01T00:00:00Z -> false
+1.0:dateTime-less-than | dateTime 2026-01-01T00:00:00Z | dateTime 2026-01-01T01:00:00+01:00 -> false
+1.0:dateTime-less-than | dateTime 2026-01-01T00:00:00+01:00 | dateTime 2026-01-01T00:00:00Z -> true
+1.0:dateTime-less-than-or-equal | dateTime 2026-01-02T00:00:00Z | dateTime 2026-01-01T00:00:00Z -> false
+1.0:dateTime-less-than-or-equal | dateTime 2026-01-01T00:00:00Z | dateTime 2026-01-01T01:00:00+01:00 -> true
+1.0:dateTime-less-than-or-equal | dateTime 2026-01-01T00:00:00+01:00 | dateTime 2026-01-01T00:00:00Z -> true
+1.0:date-greater-than | date 2026-02-01 | date 2026-01-31 -> true
+1.0:date-greater-than | date 2026-02-01 | date 2026-02-01 -> false
+1.0:date-greater-than | date 2026-01-31 | date 2026-02-01 -> false
+1.0:date-greater-than-or-equal | date 2026-02-01 | date 2026-01-31 -> true
+1.0:date-greater-than-or-equal | date 2026-02-01 | date 2026-02-01 -> true
+1.0:date-greater-than-or-equal | date 2026-01-31 | date 2026-02-01 -> false
+1.0:date-less-than | date 2026-02-01 | date 2026-01-31 -> false
+1.0:date-less-than | date 2026-02-01 | date 2026-02-01 -> false
+1.0:date-less-than | date 2026-01-31 | date 2026-02-01 -> true
+1.0:date-less-than-or-equal | date 2026-02-01 | date 2026-01-31 -> false
+1.0:date-less-than-or-equal | date 2026-02-01 | date 2026-02-01 -> true
+1.0:date-less-than-or-equal | date 2026-01-31 | date 2026-02-01 -> true
+
+# A.3.9
+2.0:string-concatenate | string a | string b -> string ab
+2.0:string-concatenate | string a | string ' b' | string c -> string 'a bc'
+3.0:boolean-from-string | string true -> true
+3.0:boolean-from-string | string 0 -> false
+3.0:boolean-from-string | string yes -> error syntax-error
+3.0:string-from-boolean | false -> string false
+3.0:integer-from-string | string -12 -> integer -12
+3.0:integer-from-string | string 1.5 -> error syntax-error
+3.0:string-from-integer | integer +012 -> string 12
+3.0:double-from-string | string 1.5E1 -> double 15
+3.0:double-from-string | string one -> error syntax-error
+3.0:string-from-double | double 15 -> string 1.5E1
+3.0:time-from-string | string 10:00:00Z -> time 10:00:00Z
+3.0:time-from-string | string 25:00:00Z -> error syntax-error
+3.0:string-from-time | time 10:00:00Z -> string 10:00:00Z
+3.0:date-from-string | string 2024-02-29 -> date 2024-02-29
+3.0:date-from-string | string 2026-02-29 -> error syntax-error
+3.0:string-from-date | date 2026-01-31 -> string 2026-01-31
+3.0:dateTime-from-string | string 2026-01-31T10:00:00Z -> dateTime 2026-01-31T10:00:00Z
+3.0:dateTime-from-string | string 2026-01-31 -> error syntax-error
+3.0:string-from-dateTime | dateTime 2026-01-31T12:00:00+02:00 -> string 2026-01-31T10:00:00Z
+3.0:anyURI-from-string | string http://a.example/b -> anyURI http://a.example/b
+3.0:anyURI-from-string | string 'http://a.example/ b' -> error syntax-error
+3.0:string-from-anyURI | anyURI http://a.example/b -> string http://a.example/b
+3.0:dayTimeDuration-from-string | string PT36H -> dayTimeDuration P1DT12H
+3.0:dayTimeDuration-from-string | string P1Y -> error syntax-error
+3.0:string-from-dayTimeDuration | dayTimeDuration P1DT12H -> string P1DT12H
+3.0:yearMonthDuration-from-string | string P14M -> yearMonthDuration P1Y2M
+3.0:yearMonthDuration-from-string | string P1D -> error syntax-error
+3.0:string-from-yearMonthDuration | yearMonthDuration P1Y2M -> string P1Y2M
+3.0:x500Name-from-string | string CN=Ada,C=US -> x500Name CN=Ada,C=US
+3.0:x500Name-from-string | string Ada -> error syntax-error
+3.0:string-from-x500Name | x500Name CN=Ada,C=US -> string CN=Ada,C=US
+3.0:rfc822Name-from-string | string ada@example.com -> rfc822Name ada@example.com
+3.0:rfc822Name-from-string | string example.com -> error syntax-error
+3.0:string-from-rfc822Name | rfc822Name ada@example.com -> string ada@example.com
+3.0:ipAddress-from-string | string 192.0.2.1 -> ipAddress 192.0.2.1
+3.0:ipAddress-from-string | string '192.0.2.1 x' -> error syntax-error
+3.0:string-from-ipAddress | ipAddress 192.0.2.1 -> string 192.0.2.1
+3.0:dnsName-from-string | string www.example.com -> dnsName www.example.com
+3.0:dnsName-from-string | string 'www example' -> error syntax-error
+3.0:string-from-dnsName | dnsName www.example.com -> string www.example.com
+# Whether the second begins with the first, ends with it, or holds it.
+3.0:string-starts-with | string pay | string payments -> true
+3.0:string-starts-with | string men | string payments -> false
+3.0:string-starts-with | string payments | string pay -> false
+3.0:string-ends-with | string ments | string payments -> true
+3.0:string-ends-with | string men | string payments -> false
+3.0:string-ends-with | string payments | string ments -> false
+3.0:string-contains | string men | string payments -> true
+3.0:string-contains | string man | string payments -> false
+3.0:string-contains | string payments | string men -> false
+3.0:anyURI-starts-with | string http: | anyURI http://a.example/b -> true
+3.0:anyURI-starts-with | string a.example | anyURI http://a.example/b -> false
+3.0:anyURI-starts-with | string http://a.example/b | anyURI http: -> false
+3.0:anyURI-ends-with | string /b | anyURI http://a.example/b -> true
+3.0:anyURI-ends-with | string a.example | anyURI http://a.example/b -> false
+3.0:anyURI-ends-with | string http://a.example/b | anyURI /b -> false
+3.0:anyURI-contains | string a.example | anyURI http://a.example/b -> true
+3.0:anyURI-contains | string b.example | anyURI http://a.example/b -> false
+3.0:anyURI-contains | string http://a.example/b | anyURI a.example -> false
+# The first character is at 0, the end is not in it, and -1 is the end.
+3.0:string-substring | string payments | integer 0 | integer 3 -> string pay
+3.0:string-substring | string payments | integer 3 | integer -1 -> string ments
+3.0:string-substring | string payments | integer 3 | integer 9 -> error processing-error
+3.0:string-substring | string payments | integer -1 | integer 3 -> error processing-error
+3.0:anyURI-substring | anyURI http://a.example/b | integer 7 | integer 16 -> string a.example
+3.0:anyURI-substring | anyURI http://a.example/b | integer 0 | integer 19 -> error processing-error
+# "If the resulting substring is not syntactically a valid URI".
+3.0:anyURI-substring | anyURI http://a.example/%20 | integer 0 | integer 19 -> error processing-error
+
+# A.3.12. The first of each is the specification's own example, as are those
+# of the regular expressions and names below where there is one.
+3.0:any-of | fn 1.0:string-equal | string Paul | bag string John; Paul; George; Ringo -> true
+3.0:any-of | fn 1.0:string-equal | string Paul | bag string John; George -> false
+3.0:any-of | fn 1.0:string-equal | string Paul | bag string -> false
+3.0:any-of | fn 1.0:integer-greater-than | integer 5 | bag integer 6; 7 -> false
+3.0:all-of | fn 1.0:integer-greater-than | integer 10 | bag integer 9; 3; 4; 2 -> true
+3.0:all-of | fn 1.0:integer-greater-than | integer 10 | bag integer 9; 10 -> false
+3.0:all-of | fn 1.0:integer-greater-than | integer 10 | bag integer -> true
+3.0:any-of-any | fn 1.0:string-equal | bag string Ringo; Mary | bag string John; Paul; George; Ringo -> true
+3.0:any-of-any | fn 1.0:string-equal | bag string Mary | bag string John; Paul -> false
+3.0:any-of-any | fn 1.0:integer-greater-than | bag integer 3; 5 | bag integer 6; 7 -> false
+3.0:any-of-any | fn 1.0:integer-greater-than | bag integer 3; 5 | bag integer 4; 7 -> true
+1.0:all-of-any | fn 1.0:integer-greater-than | bag integer 10; 20 | bag integer 1; 3; 5; 19 -> true
+1.0:all-of-any | fn 1.0:integer-greater-than | bag integer 2; 10 | bag integer 5 -> false
+1.0:all-of-any | fn 1.0:integer-greater-than | bag integer 3 | bag integer 1; 5 -> true
+1.0:all-of-any | fn 1.0:integer-greater-than | bag integer 3 | bag integer -> false
+1.0:any-of-all | fn 1.0:integer-greater-than | bag integer 3; 5 | bag integer 1; 2; 3; 4 -> true
+1.0:any-of-all | fn 1.0:integer-greater-than | bag integer 2; 10 | bag integer 5 -> true
+1.0:any-of-all | fn 1.0:integer-greater-than | bag integer 3 | bag integer 1; 5 -> false
+1.0:any-of-all | fn 1.0:integer-greater-than | bag integer | bag integer 1 -> false
+1.0:all-of-all | fn 1.0:integer-greater-than | bag integer 6; 5 | bag integer 1; 2; 3; 4 -> true
+1.0:all-of-all | fn 1.0:integer-greater-than | bag integer 3 | bag integer 1; 5 -> false
+1.0:all-of-all | fn 1.0:integer-greater-than | bag integer 2; 10 | bag integer 5 -> false
+1.0:all-of-all | fn 1.0:integer-greater-than | bag integer | bag integer 1 -> true
+3.0:map | fn 1.0:string-normalize-to-lower-case | bag string Hello; World! -> bag string hello; world!
+3.0:map | fn 1.0:integer-subtract | integer 10 | bag integer 1; 2 -> bag integer 9; 8
+# The function given may be a logical one: n-of is true if so many are (A.3.5).
+3.0:any-of | fn 1.0:n-of | integer 1 | bag boolean false; true -> true
+3.0:any-of | fn 1.0:n-of | integer 1 | bag boolean false -> false
+3.0:all-of | fn 1.0:n-of | integer 1 | bag boolean false; true -> false
+3.0:all-of | fn 1.0:n-of | integer 2 | true | bag boolean true; true -> true
+
+# A.3.13: anywhere in the text unless `^` or `$` says where (XF 7.6). The
+# first three are the examples of XF 7.6.2.
+1.0:string-regexp-match | string bra | string abracadabra -> true
+1.0:string-regexp-match | string ^a.*a$ | string abracadabra -> true
+1.0:string-regexp-match | string ^bra | string abracadabra -> false
+1.0:string-regexp-match | string men | string payments -> true
+1.0:string-regexp-match | string ^men | string payments -> false
+1.0:string-regexp-match | string ^p.*s$ | string payments -> true
+# A class is the characters that it lists (XSD, appendix F).
+1.0:string-regexp-match | string ^[:digit:]$ | string 7 -> false
+1.0:string-regexp-match | string ^[:digit:]$ | string d -> true
+2.0:anyURI-regexp-match | string ^http:.*b$ | anyURI http://a.example/b -> true
+2.0:anyURI-regexp-match | string ^a | anyURI http://a.example/b -> false
+2.0:ipAddress-regexp-match | string ^192\.0\. | ipAddress 192.0.2.1 -> true
+2.0:ipAddress-regexp-match | string ^0 | ipAddress 192.0.2.1 -> false
+2.0:dnsName-regexp-match | string \.com$ | dnsName www.example.com -> true
+2.0:dnsName-regexp-match | string ^com | dnsName www.example.com -> false
+2.0:rfc822Name-regexp-match | string ^ada@ | rfc822Name ada@example.com -> true
+2.0:rfc822Name-regexp-match | string ^example | rfc822Name ada@example.com -> false
+2.0:x500Name-regexp-match | string C=US$ | x500Name CN=Ada,C=US -> true
+2.0:x500Name-regexp-match | string ^C=US | x500Name CN=Ada,C=US -> false
+
+# A.3.14: every pair that the specification names.
+1.0:x500Name-match | x500Name O=Medico Corp,C=US | x500Name cn=John Smith,o=Medico Corp, c=US -> true
+1.0:x500Name-match | x500Name cn=John Smith,o=Medico Corp, c=US | x500Name O=Medico Corp,C=US -> false
+1.0:x500Name-match | x500Name cn=John Smith | x500Name cn=John Smith,o=Medico Corp, c=US -> false
+1.0:rfc822Name-match | string Anderson@sun.com | rfc822Name Anderson@sun.com -> true
+1.0:rfc822Name-match | string Anderson@sun.com | rfc822Name Anderson@SUN.COM -> true
+1.0:rfc822Name-match | string Anderson@sun.com | rfc822Name Anne.Anderson@sun.com -> false
+1.0:rfc822Name-match | string Anderson@sun.com | rfc822Name anderson@sun.com -> false
+1.0:rfc822Name-match | string Anderson@sun.com | rfc822Name Anderson@east.sun.com -> false
+1.0:rfc822Name-match | string sun.com | rfc822Name Anderson@sun.com -> true
+1.0:rfc822Name-match | string sun.com | rfc822Name Baxter@SUN.COM -> true
+1.0:rfc822Name-match | string sun.com | rfc822Name Anderson@east.sun.com -> false
+1.0:rfc822Name-match | string .east.sun.com | rfc822Name Anderson@east.sun.com -> true
+1.0:rfc822Name-match | string .east.sun.com | rfc822Name anne.anderson@ISRG.EAST.SUN.COM -> true
+1.0:rfc822Name-match | string .east.sun.com | rfc822Name Anderson@sun.com -> false

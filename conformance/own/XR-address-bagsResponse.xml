@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NOT an OASIS case. Written for xacml-rust, in the format of the OASIS
+  XACML 3.0 conformance suite, and counted apart from it.
+  Case: XR-address-bags
+  Rests on: XACML 3.0 core specification, A.3.10
+  Needed because: no OASIS case calls a bag function of ipAddress or dnsName.
+-->
+<Response xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17">
+  <Result>
+    <Decision>Permit</Decision>
+    <Status>
+      <StatusCode Value="urn:oasis:names:tc:xacml:1.0:status:ok"/>
+    </Status>
+  </Result>
+</Response>

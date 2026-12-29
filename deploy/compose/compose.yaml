@@ -1,0 +1,82 @@
+# An application that asks xacml-rust-server for decisions, over TLS and with a token.
+#   docker compose -f deploy/compose/compose.yaml up --build --detach --wait
+#   curl 'http://127.0.0.1:8000/report?user=alice'    the report
+#   curl 'http://127.0.0.1:8000/report?user=bob'      forbidden
+# For a container of another size than 2 GiB: docker compose --env-file deploy/sizes/1g.env -f ... up
+name: xacml-example
+
+x-restricted: &restricted
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  pdp:
+    <<: *restricted
+    image: xacml-rust-server
+    build:
+      context: ../..
+      dockerfile: crates/xacml-rust-server/Dockerfile
+    environment:
+      XACML_SERVER_TLS_CERT: /keys/tls.crt
+      XACML_SERVER_TLS_KEY: /keys/tls.key
+      XACML_SERVER_TOKENS: /keys/tokens
+      XACML_SERVER_WATCH_INTERVAL: 2
+      # Those of a file in deploy/sizes. Without a value here, they aren't set unless Compose has them.
+      XACML_SERVER_THREADS:
+      XACML_SERVER_CONNECTIONS:
+      XACML_SERVER_QUEUE:
+      XACML_SERVER_REQUEST_LIMITS:
+      MALLOC_ARENA_MAX:
+    volumes:
+      - ./policies:/policies:ro
+      - pdp-keys:/keys:ro
+    networks: [decisions]
+    mem_limit: ${SERVER_MEMORY:-2g}
+    # The server has a thread for each, at most 4 by default. More threads need more memory.
+    cpus: ${SERVER_CPUS:-2}
+    # Longer than --shutdown-timeout for requests and at least 5 seconds for an audit log.
+    stop_grace_period: 15s
+    depends_on:
+      keys:
+        condition: service_completed_successfully
+
+  app:
+    <<: *restricted
+    image: &python python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
+    command: [python, /app.py]
+    user: "1000:1000"
+    init: true
+    volumes:
+      - ./app.py:/app.py:ro
+      - app-keys:/keys:ro
+    networks: [decisions, published]
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 8000), 2)"]
+      interval: 2s
+    depends_on:
+      pdp:
+        condition: service_healthy
+
+  # Makes a certificate and a token at the first start. In production, mount your own.
+  keys:
+    <<: *restricted
+    image: *python
+    command: [sh, /keys.sh, /pdp, /app, pdp]
+    network_mode: none
+    tmpfs: [/tmp]
+    volumes:
+      - ./keys.sh:/keys.sh:ro
+      - pdp-keys:/pdp
+      - app-keys:/app
+
+# The PDP can't be reached from outside, and reaches nothing itself.
+networks:
+  decisions:
+    internal: true
+  published:
+
+volumes:
+  pdp-keys:
+  app-keys:

@@ -1,0 +1,39 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "server.name" . }}
+  labels:
+    {{- include "server.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "server.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- /* A rule without "from" would let everyone in, so there's none for an empty list. */}}
+  {{- $metrics := and .Values.metrics.enabled .Values.networkPolicy.metrics }}
+  {{- if or .Values.networkPolicy.clients $metrics }}
+  ingress:
+    {{- with .Values.networkPolicy.clients }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: decisions
+    {{- end }}
+    {{- with $metrics }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: admin
+    {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+  # Only the audit log opens connections.
+  {{- with .Values.networkPolicy.egress }}
+  egress:
+    {{- toYaml . | nindent 4 }}
+  {{- else }}
+  egress: []
+  {{- end }}
+{{- end }}

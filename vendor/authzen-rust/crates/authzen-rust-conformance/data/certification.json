@@ -1,0 +1,24 @@
+{
+  "about": "The fixture of the AuthZEN working group's certification scenario (its Section 4), as a decision table. README.md says how to read it.",
+  "subjects": [
+    {"type": "user", "id": "alice"},
+    {"type": "user", "id": "bob", "properties": {"role": "admin"}}
+  ],
+  "resources": [
+    {"type": "record", "id": "record-1", "properties": {"status": "active"}},
+    {"type": "record", "id": "record-2", "properties": {"status": "archived"}}
+  ],
+  "actions": [
+    {"name": "read"},
+    {"name": "write"},
+    {"name": "delete"}
+  ],
+  "rules": [
+    {"name": "alice reads any record", "when": {"subject.type": "user", "subject.id": "alice", "action.name": "read", "resource.type": "record"}, "answer": "permit"},
+    {"name": "bob reads any record", "when": {"subject.type": "user", "subject.id": "bob", "action.name": "read", "resource.type": "record"}, "answer": "permit"},
+    {"name": "an admin writes an archived record", "when": {"subject.properties.role": "admin", "action.name": "write", "resource.type": "record", "resource.properties.status": "archived"}, "answer": "permit"},
+    {"name": "nobody else writes an archived record", "when": {"action.name": "write", "resource.type": "record", "resource.properties.status": "archived"}, "answer": "deny"},
+    {"name": "alice writes a record that is not archived", "when": {"subject.type": "user", "subject.id": "alice", "action.name": "write", "resource.type": "record"}, "answer": "permit"},
+    {"name": "alice deletes record-1 softly", "when": {"subject.type": "user", "subject.id": "alice", "action.name": "delete", "action.properties.soft": true, "resource.type": "record", "resource.id": "record-1"}, "answer": "permit"}
+  ]
+}

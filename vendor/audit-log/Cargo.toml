@@ -1,0 +1,81 @@
+[package]
+name = "audit-log"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Audit records and decision logs for Rust services: files with a hash chain, syslog, OPA's decision log protocol, and forwarding to SIEMs"
+repository = "https://github.com/samuelwd/audit-log-rust"
+readme = "README.md"
+keywords = ["audit", "siem", "syslog", "ocsf", "opa"]
+categories = ["authentication", "development-tools::debugging"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+# Written out, as this crate moves to a repository of its own.
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+[features]
+default = []
+# The record of an authorization decision, and OPA's decision log event.
+decision = []
+# Formats.
+ocsf = []
+ecs = []
+cef = []
+leef = []
+# Destinations.
+forward = []
+http = ["forward", "dep:flate2", "dep:httpdate", "dep:rustls", "dep:rustls-platform-verifier", "dep:ureq"]
+splunk = ["http"]
+elasticsearch = ["http", "ecs"]
+otlp = ["http"]
+syslog = ["forward", "dep:socket2"]
+syslog-tls = ["syslog", "dep:rustls", "dep:rustls-platform-verifier"]
+
+[dependencies]
+flate2 = { version = "1.1", optional = true }
+hmac = "0.13"
+httpdate = { version = "1.0.3", optional = true }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+rustls-platform-verifier = { version = "0.7.1", optional = true }
+serde_json = "1.0.150"
+sha2 = "0.11"
+# To find out that a syslog receiver is gone: the standard library has no TCP_USER_TIMEOUT.
+socket2 = { version = "0.6", features = ["all"], optional = true }
+# ~: the address rule and the hiding of credentials use its `unversioned` module, which a
+# minor release may change.
+ureq = { version = "~3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider"], optional = true }
+
+# Cases of other projects' tests, apart from our own.
+[[test]]
+name = "ported"
+required-features = ["cef", "decision", "ecs", "elasticsearch", "leef", "ocsf", "otlp", "splunk", "syslog-tls"]
+
+[[bench]]
+name = "cost"
+harness = false
+required-features = ["decision", "ocsf"]
+
+# Real receivers in containers.
+[[test]]
+name = "live"
+path = "tests/live/main.rs"
+required-features = ["decision", "ecs", "cef", "leef", "elasticsearch", "ocsf", "otlp", "syslog-tls"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+jsonschema = { version = "0.60", default-features = false }
+log = "0.4"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }

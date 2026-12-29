@@ -1,0 +1,67 @@
+# The server beside an application in its pod. Only the containers of the pod can reach it, so it
+# needs neither TLS nor tokens. Put this into your own Deployment.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: app-with-pdp
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    # An init container with restartPolicy Always starts before the application and stops after it.
+    - name: pdp
+      image: registry.example.com/xacml-rust-server:0.1.0
+      restartPolicy: Always
+      env:
+        - name: XACML_SERVER_LISTEN
+          value: 127.0.0.1:8080
+        - name: XACML_SERVER_WATCH_INTERVAL
+          value: "10"
+      startupProbe:
+        exec:
+          command: [/xacml-rust-server, --health-check, live]
+        periodSeconds: 2
+        timeoutSeconds: 5
+        failureThreshold: 60
+      livenessProbe:
+        exec:
+          command: [/xacml-rust-server, --health-check, live]
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 6
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: "1"
+          memory: 2Gi
+      volumeMounts:
+        - name: policies
+          mountPath: /policies
+          readOnly: true
+  containers:
+    - name: app
+      # Your application. It requests decisions from http://127.0.0.1:8080/pdp.
+      image: registry.example.com/app:1.0
+      securityContext:
+        runAsUser: 1000
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+  volumes:
+    - name: policies
+      configMap:
+        name: xacml-policies

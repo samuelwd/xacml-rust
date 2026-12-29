@@ -1,0 +1,421 @@
+//! What is refused when a policy or a request is read.
+
+use xacml_rust::{Combining, Decision, Limits, LoadErrorKind, Pdp, PolicyDocument, Request, StatusCode, category};
+
+use crate::support::{STRING, XACML, apply, load, policy, rule, set, string, subject, typed};
+
+fn kind(xml: &str) -> LoadErrorKind {
+    match load(xml) {
+        Ok(_) => panic!("loaded, and should not have:\n{xml}"),
+        Err(error) => error.kind,
+    }
+}
+
+fn condition(condition: &str) -> String {
+    policy("p", "deny-overrides", &rule("Permit", condition))
+}
+
+#[test]
+fn a_document_type_is_refused() {
+    let bomb = r#"<!DOCTYPE p [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;">]>"#;
+    assert_eq!(
+        kind(&(bomb.to_owned() + &condition("").replace("<Target/>", "<Description>&b;</Description><Target/>"))),
+        LoadErrorKind::Xml
+    );
+    let external = r#"<!DOCTYPE p SYSTEM "file:///etc/passwd">"#;
+    assert_eq!(kind(&(external.to_owned() + &condition(""))), LoadErrorKind::Xml);
+    let request = Request::from_xml(&(external.to_owned() + "<Request/>"), &Limits::requests());
+    assert_eq!(request.unwrap_err().code, StatusCode::SyntaxError);
+}
+
+#[test]
+fn what_is_not_known_is_refused() {
+    let good = condition("");
+    assert!(load(&good).is_ok());
+    for (from, to, expected) in [
+        ("deny-overrides", "deny-sometimes", LoadErrorKind::Unsupported),
+        ("schema:wd-17", "schema:wd-16", LoadErrorKind::Syntax),
+        (r#"Effect="Permit""#, r#"Effect="permit""#, LoadErrorKind::Syntax),
+        (r#"Effect="Permit""#, r#"Effect="Permit" Unless="friday""#, LoadErrorKind::Syntax),
+        ("<Target/>", "", LoadErrorKind::Syntax),
+        ("<Target/>", "<Target/><Exception/>", LoadErrorKind::Syntax),
+        ("<Target/>", "<PolicyIssuer/><Target/>", LoadErrorKind::Unsupported),
+        ("<Target/>", "<Target><AnyOf/></Target>", LoadErrorKind::Syntax),
+        ("<Target/>", "<Target/><Description/>", LoadErrorKind::Syntax),
+        ("<Target/>", "<Target/><Target/>", LoadErrorKind::Syntax),
+        ("<Target/>", "<PolicyDefaults><Other/></PolicyDefaults><Target/>", LoadErrorKind::Syntax),
+        (
+            "<Target/>",
+            "<PolicyDefaults><XPathVersion>http://www.w3.org/TR/xpath-31</XPathVersion></PolicyDefaults><Target/>",
+            LoadErrorKind::Unsupported,
+        ),
+        // What an engine should read is lost in a description.
+        ("<Target/>", "<Description><Target/></Description><Target/>", LoadErrorKind::Syntax),
+        ("</Rule>", "<Description><Condition/></Description></Rule>", LoadErrorKind::Syntax),
+        ("</Rule>", "<Description Effect=\"Deny\"/></Rule>", LoadErrorKind::Syntax),
+        (
+            "</Rule>",
+            "<Condition><Apply FunctionId=\"urn:oasis:names:tc:xacml:1.0:function:and\"><Description><Apply/></Description></Apply></Condition></Rule>",
+            LoadErrorKind::Syntax,
+        ),
+        ("</Rule>", "<Target/><Target/></Rule>", LoadErrorKind::Syntax),
+        ("</Rule>", "<Condition/></Rule>", LoadErrorKind::Syntax),
+        ("</Rule>", "<Other/></Rule>", LoadErrorKind::Syntax),
+        (r#"Version="1.0""#, r#"Version="one""#, LoadErrorKind::Syntax),
+        (r#"Version="1.0""#, r#"Version="1.0" MaxDelegationDepth="-1""#, LoadErrorKind::Syntax),
+    ] {
+        assert!(good.contains(from));
+        assert_eq!(kind(&good.replace(from, to)), expected, "{to}");
+    }
+}
+
+const EQUAL: &str = r#"<Function FunctionId="urn:oasis:names:tc:xacml:1.0:function:string-equal"/>"#;
+const CONCATENATE: &str = r#"<Function FunctionId="urn:oasis:names:tc:xacml:2.0:function:string-concatenate"/>"#;
+
+#[test]
+fn a_type_error_is_found_before_any_request() {
+    let bag = subject("team", false);
+    for wrong in [
+        string("true"),
+        bag.clone(),
+        apply("string-equal", &[&string("a"), &bag]),
+        apply("string-equal", &[&string("a")]),
+        apply("string-equal", &[&string("a"), &typed("integer", "1")]),
+        apply("not", &[&string("a")]),
+        apply("urn:oasis:names:tc:xacml:3.0:function:any-of", &[&string("a"), &bag]),
+        r#"<Function FunctionId="urn:oasis:names:tc:xacml:1.0:function:not"/>"#.to_owned(),
+        apply("any-of", &[EQUAL, &bag, &string("a")]),
+        apply("any-of", &[EQUAL, &bag]),
+        apply("any-of-any", &[EQUAL, &bag, &string("a")]),
+        apply("all-of-all", &[EQUAL, &bag, &string("a")]),
+        apply("urn:oasis:names:tc:xacml:3.0:function:any-of", &[CONCATENATE, &string("a"), &bag]),
+    ] {
+        assert_eq!(kind(&condition(&wrong)), LoadErrorKind::Type, "{wrong}");
+    }
+    assert_eq!(kind(&condition(&typed("boolean", "maybe"))), LoadErrorKind::Syntax);
+    // The older names of the higher-order functions load with what they took.
+    assert!(load(&condition(&apply("any-of", &[EQUAL, &string("a"), &bag]))).is_ok());
+    assert!(load(&condition(&apply("any-of-any", &[EQUAL, &bag, &bag]))).is_ok());
+    assert_eq!(kind(&condition(&apply("string-guess", &[]))), LoadErrorKind::Unsupported);
+}
+
+#[test]
+fn a_fault_in_a_part_nothing_uses_is_found_too() {
+    let variable = |body: &str| format!(r#"<VariableDefinition VariableId="v">{body}</VariableDefinition>"#);
+    let xml = |body: &str| policy("p", "deny-overrides", &(variable(body) + &rule("Permit", "")));
+    assert!(load(&xml(&string("a"))).is_ok());
+    assert_eq!(kind(&xml(&apply("not", &[&string("a")]))), LoadErrorKind::Type);
+    assert_eq!(kind(&xml(r#"<VariableReference VariableId="v"/>"#)), LoadErrorKind::Syntax, "a circle");
+    assert_eq!(kind(&xml(r#"<VariableReference VariableId="w"/>"#)), LoadErrorKind::Syntax);
+    assert_eq!(
+        kind(&policy("p", "deny-overrides", &(variable(&string("a")) + &variable(&string("b"))))),
+        LoadErrorKind::Syntax
+    );
+    let same = policy("same", "deny-overrides", "");
+    assert!(Pdp::builder().root(condition("")).reference(&*same).build().is_ok());
+    assert!(Pdp::builder().root(condition("")).reference(&*same).reference(&*same).build().is_err());
+    let library = Pdp::builder().root(condition("")).reference("<Policy/>").build();
+    assert!(library.is_err());
+}
+
+#[test]
+fn references_that_go_round_are_refused() {
+    let refers =
+        |id: &str, to: &str| set(id, "deny-overrides", &format!("<PolicySetIdReference>{to}</PolicySetIdReference>"));
+    let error = Pdp::builder().root(refers("a", "b")).reference(refers("b", "c")).reference(refers("c", "b")).build();
+    assert_eq!(error.err().map(|error| error.kind), Some(LoadErrorKind::Reference));
+    let missing = load(&refers("a", "b"));
+    assert_eq!(missing.err().map(|error| error.kind), Some(LoadErrorKind::Reference));
+}
+
+#[test]
+fn limits_hold() {
+    let limited = |change: fn(&mut Limits)| {
+        let mut limits = Limits::policies();
+        change(&mut limits);
+        limits
+    };
+    let small = limited(|limits| limits.document_bytes = 100);
+    let load_with =
+        |xml: &str, limits: Limits| Pdp::builder().root(xml).limits(limits).build().err().map(|error| error.kind);
+    assert_eq!(load_with(&condition(""), small), Some(LoadErrorKind::Limit));
+
+    let mut nested = policy("p", "deny-overrides", "");
+    for index in 0..40 {
+        nested = set(&format!("s{index}"), "deny-overrides", &nested);
+    }
+    assert!(load(&nested).is_ok());
+    let shallow = limited(|limits| limits.expression_depth = 30);
+    assert_eq!(load_with(&nested, shallow), Some(LoadErrorKind::Limit));
+
+    let mut deep = typed("boolean", "true");
+    for _ in 0..200 {
+        deep = apply("not", &[&deep]);
+    }
+    assert_eq!(kind(&condition(&deep)), LoadErrorKind::Limit);
+
+    // Deep by way of variables, though each expression is flat.
+    let mut variables =
+        format!(r#"<VariableDefinition VariableId="v0">{}</VariableDefinition>"#, typed("boolean", "true"));
+    for index in 1..300 {
+        let previous = format!(r#"<VariableReference VariableId="v{}"/>"#, index - 1);
+        let body = apply("not", &[&previous]);
+        variables = format!(r#"<VariableDefinition VariableId="v{index}">{body}</VariableDefinition>"#) + &variables;
+    }
+    assert_eq!(kind(&policy("p", "deny-overrides", &(variables + &rule("Permit", "")))), LoadErrorKind::Limit);
+
+    let many_nodes = limited(|limits| limits.nodes = 5);
+    assert_eq!(load_with(&condition(&string("a")), many_nodes), Some(LoadErrorKind::Limit));
+}
+
+/// The parts of X.500 names and the steps and predicates of XPaths take far
+/// more memory than their text, so each counts as a node, in each document
+/// apart.
+#[test]
+fn the_parts_of_values_count_as_nodes() {
+    const NAME: &str = "urn:oasis:names:tc:xacml:1.0:data-type:x500Name";
+    const PATH: &str = "urn:oasis:names:tc:xacml:3.0:data-type:xpathExpression";
+    let subject = category::SUBJECT;
+    let name = |parts: usize| {
+        format!(r#"<AttributeValue DataType="{NAME}">{}</AttributeValue>"#, ["a=b"; 40][..parts].join(","))
+    };
+    // Of one part, and twice of three: a step, a predicate and the step in
+    // it, and three steps.
+    let step = |count: usize| ["a", "a[b]", ".//a"].map(|step| (step, [step; 40][..count].join("/")));
+    let path =
+        |path: &str| format!(r#"<AttributeValue DataType="{PATH}" XPathCategory="{subject}">{path}</AttributeValue>"#);
+    let selector = |path: &str| {
+        format!(r#"<AttributeSelector Category="{subject}" Path="{path}" DataType="{STRING}" MustBePresent="false"/>"#)
+    };
+    // The least limit with which it is read.
+    let least = |read: &dyn Fn(Limits) -> Result<(), bool>| {
+        let limited = |nodes| {
+            let mut limits = Limits::policies();
+            limits.nodes = nodes;
+            read(limits)
+        };
+        let nodes = (1..1000).find(|&nodes| limited(nodes).is_ok()).unwrap();
+        assert_eq!(limited(nodes - 1), Err(true), "another refusal");
+        nodes
+    };
+    let of_request = |value: &str| {
+        let xml = format!(
+            r#"<Request xmlns="{XACML}" ReturnPolicyIdList="false" CombinedDecision="false"><Attributes Category="{subject}"><Attribute AttributeId="a" IncludeInResult="false">{value}</Attribute></Attributes></Request>"#
+        );
+        least(&|limits| {
+            Request::from_xml(&xml, &limits).map(drop).map_err(|status| status.message.contains("Limit error"))
+        })
+    };
+    let of_policies = |conditions: &[&str]| {
+        let xml = |at: usize| {
+            let defaults = "<PolicyDefaults><XPathVersion>http://www.w3.org/TR/1999/REC-xpath-19991116</XPathVersion></PolicyDefaults><Target/>";
+            policy(&format!("p{at}"), "deny-overrides", &rule("Permit", conditions[at])).replacen(
+                "<Target/>",
+                defaults,
+                1,
+            )
+        };
+        least(&|limits| {
+            let mut builder = Pdp::builder().limits(limits).combine_roots(Combining::DenyOverrides);
+            for at in 0..conditions.len() {
+                builder = builder.root(xml(at));
+            }
+            builder.build().map(drop).map_err(|error| error.kind == LoadErrorKind::Limit)
+        })
+    };
+    let bag = |value: &str| {
+        let size = apply("x500Name-bag-size", &[&apply("x500Name-bag", &[value])]);
+        apply("integer-equal", &[&size, &typed("integer", "1")])
+    };
+    assert_eq!(of_request(&name(31)), of_request(&name(1)) + 30);
+    assert_eq!(of_policies(&[&bag(&name(31))]), of_policies(&[&bag(&name(1))]) + 30);
+    assert_eq!(of_request(&(name(11) + &name(21))), of_request(&(name(1) + &name(1))) + 30);
+    // Two documents with as many as one.
+    assert_eq!(of_policies(&[&bag(&name(31)), &bag(&name(31))]), of_policies(&[&bag(&name(31))]));
+    // One goes on with its own after a policy that it refers to.
+    let after_a_reference = |parts: usize| {
+        let refers = "<PolicyIdReference>other</PolicyIdReference>";
+        let own = policy("own", "deny-overrides", &rule("Permit", &bag(&name(parts))));
+        let root = set("s", "deny-overrides", &(refers.to_owned() + &own));
+        let other = policy("other", "deny-overrides", &rule("Permit", &bag(&name(5))));
+        least(&|limits| {
+            let pdp = Pdp::builder().limits(limits).root(&*root).reference(&*other).build();
+            pdp.map(drop).map_err(|error| error.kind == LoadErrorKind::Limit)
+        })
+    };
+    assert_eq!(after_a_reference(31), after_a_reference(1) + 30);
+    for (at, (kind, _)) in step(1).into_iter().enumerate() {
+        let [one, many] = [1, 11].map(|count| step(count)[at].1.clone());
+        let more = [10, 30, 30][at];
+        assert_eq!(of_request(&path(&many)), of_request(&path(&one)) + more, "{kind}");
+        let found = |path: &str| apply("string-is-in", &[&string("x"), &selector(path)]);
+        assert_eq!(of_policies(&[&found(&many)]), of_policies(&[&found(&one)]) + more, "{kind}");
+    }
+}
+
+#[test]
+fn a_request_that_cannot_be_read_is_indeterminate() {
+    let pdp = load(&condition("")).unwrap();
+    let request = |attributes: &str| {
+        format!(
+            r#"<Request xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" ReturnPolicyIdList="false"
+                CombinedDecision="false"><Attributes Category="c">{attributes}</Attributes></Request>"#
+        )
+    };
+    let decide = |xml: &str| pdp.respond_to_xml(xml).unwrap().results[0].decision;
+    assert_eq!(decide(&request("")), Decision::Permit);
+    for bad in [
+        "",
+        "<Request/>",
+        &request("<Attribute/>"),
+        &request("<Extra/>"),
+        &request("").replace("\"c\"", "\"c\" X=\"\""),
+    ] {
+        assert_eq!(decide(bad), Decision::Indeterminate, "{bad}");
+    }
+}
+
+/// Core spec 5.12 and 5.13: the newest version that fits, by number.
+#[test]
+fn a_reference_finds_the_newest_version_that_fits() {
+    let version = |version: &str, effect: &str| {
+        policy("p", "deny-overrides", &rule(effect, "")).replace(r#"Version="1.0""#, &format!(r#"Version="{version}""#))
+    };
+    let decide = |attributes: &str, versions: &[(&str, &str)]| {
+        let reference = format!("<PolicyIdReference{attributes}>p</PolicyIdReference>");
+        let mut builder = Pdp::builder().root(set("s", "deny-overrides", &reference));
+        for (number, effect) in versions {
+            builder = builder.reference(version(number, effect));
+        }
+        builder.build().map(|pdp| pdp.decide(&Request::new()).unwrap().decision).map_err(|error| error.kind)
+    };
+    let both = [("1.10", "Permit"), ("1.9", "Deny")];
+    assert_eq!(decide("", &both), Ok(Decision::Permit), "10 is more than 9");
+    assert_eq!(decide(r#" LatestVersion="1.9""#, &both), Ok(Decision::Deny));
+    assert_eq!(decide(r#" Version="1.9.+""#, &both), Err(LoadErrorKind::Reference));
+    assert_eq!(decide(r#" EarliestVersion="1.+" LatestVersion="1.09""#, &both), Ok(Decision::Deny));
+    assert_eq!(decide(r#" Version="01.9""#, &both), Ok(Decision::Deny));
+    for wrong in ["+1.9", "1.+.x", "1.+.9", "", "1.", "1.9 "] {
+        assert_eq!(decide(&format!(" Version=\"{wrong}\""), &both), Err(LoadErrorKind::Syntax), "{wrong:?}");
+    }
+    // Each reference may compare them all.
+    let numbers = |count: usize| ["1"].repeat(count).join(".");
+    assert_eq!(decide("", &[(&numbers(16), "Permit")]), Ok(Decision::Permit));
+    assert_eq!(decide("", &[(&numbers(17), "Permit")]), Err(LoadErrorKind::Limit));
+    // Which of these two is meant cannot be told.
+    for same in ["1.0", "01.0", "1.00", "001.0"] {
+        assert_eq!(decide("", &[("1.0", "Permit"), (same, "Deny")]), Err(LoadErrorKind::Syntax), "{same}");
+    }
+    assert_eq!(decide("", &[("1.0", "Permit"), ("1", "Deny")]), Ok(Decision::Permit), "1.0 is newer than 1");
+    for wrong in ["+1", "1.+", "1..0", "", "99999999999999999999"] {
+        assert_eq!(decide("", &[(wrong, "Permit")]), Err(LoadErrorKind::Syntax), "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_request_has_nothing_that_is_passed_over() {
+    let pdp = load(&condition("")).unwrap();
+    let version = "<XPathVersion>http://www.w3.org/TR/1999/REC-xpath-19991116</XPathVersion>";
+    let read = |body: &str| {
+        let xml = format!(
+            r#"<Request xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" ReturnPolicyIdList="false" CombinedDecision="false">{body}</Request>"#
+        );
+        pdp.respond_to_xml(&xml).unwrap().results[0].decision
+    };
+    let group = r#"<Attributes Category="c" xml:id="c"/>"#;
+    let one = r#"<RequestReference><AttributesReference ReferenceId="c"/></RequestReference>"#;
+    let good = format!("<RequestDefaults>{version}</RequestDefaults>{group}<MultiRequests>{one}</MultiRequests>");
+    assert_eq!(read(&good), Decision::Permit);
+    assert_eq!(read(&format!("<RequestDefaults/>{group}")), Decision::Permit);
+    for wrong in [
+        format!("<RequestDefaults><Attributes Category=\"c\"/></RequestDefaults>{group}"),
+        format!("<RequestDefaults>{version}{version}</RequestDefaults>{group}"),
+        format!("<RequestDefaults><XPathVersion>3.1</XPathVersion></RequestDefaults>{group}"),
+        format!("<RequestDefaults X=\"\"/>{group}"),
+        format!("<RequestDefaults/><RequestDefaults/>{group}"),
+        format!("{group}<RequestDefaults/>"),
+        format!("<MultiRequests>{one}</MultiRequests>{group}"),
+        format!("{group}<MultiRequests>{one}</MultiRequests><MultiRequests>{one}</MultiRequests>"),
+        format!("{group}<MultiRequests X=\"\">{one}</MultiRequests>"),
+        good.replace("ReferenceId", "Extra=\"\" ReferenceId"),
+        good.replace("<RequestReference>", "<RequestReference X=\"\">"),
+    ] {
+        assert_eq!(read(&wrong), Decision::Indeterminate, "{wrong}");
+    }
+}
+
+/// A fault that quotes a long text is kept for each reference to it.
+#[test]
+fn a_message_is_never_long() {
+    let long = "x".repeat(100_000);
+    let error = load(&condition(&apply(&format!("urn:{long}"), &[]))).err().unwrap();
+    assert!(error.to_string().len() < 1000, "{}", error.to_string().len());
+    let request = crate::support::request("n", &[&long]);
+    let convert = apply(
+        "urn:oasis:names:tc:xacml:3.0:function:integer-from-string",
+        &[&apply("string-one-and-only", &[&subject("n", false)])],
+    );
+    let xml = condition(&apply("integer-equal", &[&convert, &typed("integer", "1")]));
+    let message = load(&xml).unwrap().decide(&request).unwrap().status.message;
+    assert!(message.len() < 1000 && message.contains("xxx"), "{message}");
+}
+
+/// An error says which of the documents it is in, also when another refers to
+/// that one.
+#[test]
+fn an_error_names_its_document() {
+    let good = |id: &str| policy(id, "deny-overrides", &rule("Permit", ""));
+    let wrong = policy("wrong", "deny-overrides", "\n<Rule/>");
+    let referring = set("s", "deny-overrides", "<PolicyIdReference>wrong</PolicyIdReference>");
+    let combining = Combining::DenyOverrides;
+    let builder = |roots: &[&str], library: &[&str]| {
+        let builder = roots.iter().fold(Pdp::builder().combine_roots(combining), |builder, xml| builder.root(*xml));
+        library.iter().fold(builder, |builder, xml| builder.reference(*xml)).build().map(drop).unwrap_err()
+    };
+    let error = builder(&[&good("a"), &wrong], &[]);
+    assert_eq!((&error.document, error.line), (&Some(PolicyDocument::Root(2)), Some(4)));
+    assert!(error.to_string().ends_with(" (line 4 of root 2)"), "{error}");
+    for root in [&good("a"), &referring] {
+        let error = builder(&[root], &[&good("b"), &good("c"), &wrong]);
+        assert_eq!((&error.document, error.line), (&Some(PolicyDocument::Reference(3)), Some(4)), "{error}");
+    }
+    assert_eq!(builder(&[&good("a")], &["<a/>", &good("b")]).document, Some(PolicyDocument::Reference(1)));
+    assert_eq!(builder(&[&good("a"), "<a"], &[]).document, Some(PolicyDocument::Root(2)), "it is no XML");
+    let error = builder(&[&good("a")], &[&good("b"), &good("b")]);
+    assert_eq!((error.kind, error.document), (LoadErrorKind::Syntax, Some(PolicyDocument::Reference(2))));
+    assert_eq!(builder(&[&referring], &[]).document, Some(PolicyDocument::Root(1)));
+    assert_eq!(builder(&[], &[]).document, None);
+    assert!(builder(&["<a/>"], &[]).to_string().contains("<a> in no namespace"));
+}
+
+/// XML has four characters of white space (2.3), and the schema's types take
+/// no other from the ends of a value.
+#[test]
+fn a_space_that_is_not_of_xml_is_text() {
+    let load = |xml: &str| load(xml).map(drop).map_err(|error| error.kind);
+    let whole = |space: &str| policy("p", "deny-overrides", &format!("{space}{}", rule("Permit", "")));
+    let path = |space: &str| {
+        let selector = format!(
+            r#"<AttributeSelector MustBePresent="{space}false{space}" Category="c" Path="{space}a{space}/{space}b" DataType="{}"/>"#,
+            crate::support::STRING
+        );
+        let defaults = format!(
+            "<PolicyDefaults><XPathVersion>{space}http://www.w3.org/TR/1999/REC-xpath-19991116{space}</XPathVersion></PolicyDefaults><Target/>"
+        );
+        let condition = apply("string-is-in", &[&string("x"), &selector]);
+        policy("p", "deny-overrides", &rule("Permit", &condition)).replace("<Target/>", &defaults)
+    };
+    for space in [" ", "\t", "\r\n", "&#13;"] {
+        assert_eq!(load(&whole(space)), Ok(()), "{space:?}");
+        assert_eq!(load(&path(space)), Ok(()), "{space:?}");
+    }
+    for space in ["\u{a0}", "\u{2003}", "\u{85}", "&#xA0;"] {
+        assert_eq!(load(&whole(space)), Err(LoadErrorKind::Syntax), "{space:?}");
+        for (at, _) in path(space).match_indices(space) {
+            let one = path("");
+            let at = path(space)[..at].replace(space, "").len();
+            let one = format!("{}{space}{}", &one[..at], &one[at..]);
+            assert!(load(&one).is_err(), "{one}");
+        }
+    }
+}

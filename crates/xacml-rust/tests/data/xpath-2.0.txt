@@ -1,0 +1,1270 @@
+# Expressions and the answers of Saxon-HE 12.10 as XPath 2.0. tools/xpath made them,
+# and says what a line is. Left out are the cases in which one of the two reports a
+# type error and the other never gets to the operand that has it.
+D	<!--x--><b xmlns:p="urn:p" n="é" xml:lang="en-GB" xml:id="i4"><p:a p:n="1e2"><p:a p:n="yx" xml:id="i1"><!--x--></p:a><b><b xml:lang="de"><c p:n=""/><!--A--></b><b n="yx" m="A" p:n="é" xml:lang="de"><b/><p:a xml:id="i2"/><c p:n="1"/><c m="true"/></b><c m="-4"><b/><p:b m="abc" p:n="3" xml:id="i3"/><p:b p:n="1" xml:lang="EN"/></c><!--1--></b></p:a><!--2-->x y  z</b>
+2	15	*:a	x
+2	0	substring(substring(parent::a, .5), count((1.5, 2e0, 3)), max((1, 2, 3)))	s 
+2	16	(every $v0 in (.5, preceding-sibling::b) satisfies exists(parent::comment()))	b false
+2	34	if (/.. = 1) then descendant::b/descendant-or-self::a/p:* else @p:n//..	x
+2	31	not((1.5, 2e0, 3))	!
+2	0	(for $v0 in /descendant::comment() return $v0)[position() > 1]	x 11 17 40 41
+2	7	@p:*/ancestor-or-self::a = ' x '	b false
+2	2	processing-instruction('t')/ancestor::text() <= //comment()	b false
+2	0	child::p:*[1] lt 'true'	x
+2	40	(//../ancestor-or-self::p:*/descendant::b)[position() != 2]	x 12 18 23 32
+2	0	(substring((1 to 3), 0.5, .5)) > ((0.5) idiv (10))	!
+2	0	id('i1 i3')	x 8 33
+2	0	id(p:a)	x
+2	12	@p:n < 'NaN'	b false
+2	33	if (true()) then /comment() else parent::p:*	x 1
+2	29	10 != following-sibling::p:*//parent::processing-instruction()	b false
+2	0	if (false()) then descendant-or-self::a/parent::q:a else preceding-sibling::p:*	x
+2	26	/node()//following-sibling::processing-instruction('t') <= 10	b false
+2	0	((1, 2, 3)) != (2.)	b true
+2	6	ends-with('1e2', 'NaN')	b false
+2	16	reverse(../ancestor::c/ancestor::q:a)	x
+D	<p:a xmlns:p="urn:p" xml:lang="en" xml:id="i3"><p:b m="xy">abc<b><c n="" m="true"><b/><!-- 7\n--><b/></c><a n="x y  z"><c xmlns="urn:q" n=" x " m="1" xml:id="i1"/><c xmlns="" m="-4" p:n="10"/><p:b/><p:b n=" x " p:n="2" xml:id="i2"/></a></b></p:b>2</p:a>
+2	0	reverse(((../ancestor::b//following-sibling::comment())/@xml:id/b, substring('x', 0)))	s x
+2	20	(*:a) != (node()/ancestor::q:a)	b false
+2	25	boolean('-4')	b true
+2	13	//..	x 0 1 4 7 8 14
+2	18	normalize-space()	s 1
+2	0	ends-with(translate(preceding-sibling::p:*, 'yx', 'é'), '3')	b false
+2	7	(sum((/q:a)/string())) idiv ((count(distinct-values((1.5, 2e0, 3)))) idiv (1e1))	!
+2	13	/.//.[1] le 'abc'	!
+2	0	subsequence((), 3, 2) <= (1.5, 2e0, 3)[last()]	b false
+2	6	if (ancestor::*/child::comment() = '0.5') then attribute::q:a/a else //c	x 8 20
+2	1	processing-instruction('t')/. < 2.	b false
+2	0	//b | /@m/p:a/following::processing-instruction('t')	x 7 11 13
+2	13	(//comment() = 'NaN') = (following::b/following::processing-instruction()[1] ne '10')	b false
+2	26	'it''s'	s it's
+2	16	ends-with('2', 'é')	b false
+2	0	id(string-join((//../c/.)/string(), '-'))	x
+2	0	exists(subsequence((1, 2, 3), 10, 0))	b false
+2	0	(every $v0 in (.)/string() satisfies (parent::comment()) != ($v0))	b false
+2	23	exists(string-length('yx'))	b true
+2	24	/p:*/(//a/.)	x 14
+2	28	..//.	x 1 4 6 7 8 11 12 13 14 16 20 23 24 28
+2	17	//descendant-or-self::node()/p:a[string()]	x 1
+2	10	string()	s true
+2	2	b/../attribute::text() = '1'	b false
+2	1	lang('en')	b true
+2	0	starts-with(normalize-space(), string())	b true
+2	11	(q:a)/comment()	x
+2	0	/descendant::text() >= ' x '	b true
+D	<p:a xmlns:p="urn:p" p:n="x y  z"><p:a n="">yx<a m="x"/></p:a><a xml:id="i1">abc</a></p:a>
+2	2	(every $v0 in //.. satisfies true())	b true
+2	0	data((p:*/following-sibling::b)[//a]) <= lang('EN')	b false
+2	4	abs(2) div (.5) div (0.5)	d 8
+2	0	count(distinct-values(('a', 'b')))	i 2
+2	0	boolean(//..)	b true
+2	7	starts-with(substring-before('true', ''), substring-after('-4', ''))	b false
+2	0	p:*/preceding::p:a	x
+2	0	b != 2.	b false
+2	7	(//@xml:id/ancestor-or-self::a | /a//preceding::processing-instruction('t'), reverse(q:a/p:*))	x 8
+2	8	not('x')	b false
+2	0	(every $v0 in (1 to 3) satisfies false())	b false
+2	0	(//c) != (max((1, 'x', 2.5)))	!
+2	4	following-sibling::b | ..	x 3
+2	9	(false()) ne (true())	b true
+2	1	text() < 0	b false
+2	0	namespace-uri()	s 
+2	0	(//parent::processing-instruction()/c/self::q:a)[true()]	x
+2	4	ends-with('it''s', string(text()/text()/text()))	b true
+2	0	descendant::a	x 6 8
+2	2	not((//ancestor::p:a/child::node()//self::p:*)[position() > 1] < '')	b true
+2	2	boolean(/./p:a)	b true
+2	0	starts-with(substring-before('2', 'true'), 'it''s')	b false
+2	0	local-name()	s 
+D	<c xmlns:p="urn:p" xml:id="i4"><!--xy--><p:b><p:a n="" m="en" xml:lang="" xml:id="i2">true<c n="A" xml:lang="EN" xml:id="i1"><!--0.5--><!--10--><!--yx--></c><p:a m="10" p:n="en"><!--x y  z--></p:a></p:a><a m="yx"> 7\n<a m="x" xml:id="i3"/></a></p:b></c>
+2	17	abs(round(2))	i 2
+2	6	/descendant-or-self::*/(id('i1 i3'))	x 11 25
+2	17	starts-with(substring('it''s', (2) - (0.5)), string())	b false
+2	18	(self::c[1]) union (id('i1 i3'))	x 11 25
+2	18	(/p:*[3]/following-sibling::p:a, subsequence(text(), .5))	x
+2	17	(id('1e2')) union (@p:*/following-sibling::p:a/p:* | ..)	x 11
+2	27	position()	i 1
+2	24	/.	x 0
+2	4	@p:n//node() = 2	b false
+2	0	not(substring(1e1, count(distinct-values((1, 'x', 2.5))), sum(/@xml:id/following::q:a/c)))	!
+2	0	not(abs(3 - 10))	b false
+2	0	last()	i 1
+2	9	reverse(//.)	x 25 24 22 21 18 17 16 15 11 10 5 4 3 1 0
+2	13	exists(data(reverse(comment()/following-sibling::p:a)))	b false
+2	0	(id('NaN'))[count(distinct-values((1 to 3)))]	x
+2	9	subsequence(if (q:a[1] gt '0.5') then a/.. | processing-instruction() else //.., sum(id('i1 i3')))	!
+2	0	/descendant-or-self::comment()[position() != 1]	x 15 16 17 21
+2	8	exists((every $v0 in /text() satisfies false()))	b true
+2	14	string-length()	i 2
+D	<a xmlns:p="urn:p" m="A">yx<p:a n=" x " m="x y  z"><c n="en" m=""><!--x--><p:a n="abc" p:n="en">3<p:b/>yx</p:a>x<!--yx--></c><b m="A" p:n="3" xml:id="i2"><!--NaN--><c xmlns="" m="2" p:n="true" xml:id="i1"/>10</b></p:a>abc</a>
+2	27	preceding-sibling::p:a/./.. > 2	b false
+2	0	ceiling(3)	i 3
+2	0	lang('en-gb')	b false
+2	0	upper-case(substring(upper-case('xy'), string-length(), avg(('a', 'b'))))	!
+2	11	concat(0, '2')	s 02
+2	0	descendant-or-self::a	x 1
+2	0	(text()) union (b) | subsequence(//q:a/self::node(), .5)	x
+2	2	//following-sibling::text()/. != '2'	b true
+2	0	if (.. < 2) then id(preceding-sibling::*[//attribute::b/a]) else //node()	x 1 3 4 7 10 11 14 15 16 17 18 19 23 24 28 29
+2	9	node() >= 3	b false
+2	3	//c//ancestor-or-self::node()/q:a[/text()//ancestor::node()//q:a >= '']	x
+2	22	subsequence((/*, (//*//.)[last()]), 1.5)	x 29
+2	0	boolean((position()) idiv (1.5))	b false
+2	0	b//following-sibling::processing-instruction('t') = 1 or //preceding-sibling::*//a = '0.5'	b false
+2	15	id(substring-after(3, 'x y  z'))	!
+2	0	substring-after(string-join((@p:n/a//node())/string(), '-'), string(//a = 1))	!
+2	8	subsequence(id(p:a/child::a), 0.5)	x
+2	27	'-4'	s -4
+2	0	(node())[last()]	x 1
+2	5	(subsequence(following::node(), 2.))/following-sibling::c	x 24
+2	19	boolean(1.5)	b true
+2	0	(//preceding-sibling::*)['1']	x 4 7 11 15 24
+2	0	count(preceding::q:a[//preceding-sibling::* = 'A']/processing-instruction('t')[position() <= 2])	i 0
+2	11	(c, '0.5')	s 0.5
+2	0	substring(name(*:a), +0.5)	s a
+2	13	(some $v0 in (1, 2, 3) satisfies */text() = 'true')	b false
+2	0	id(normalize-space('x'))	x
+D	<!--x--><p:b xmlns:p="urn:p"><p:b n="1e2" p:n="x"><c n="true" m=" x "/><b p:n="-4" xml:id="i1">2</b></p:b><a p:n="é" xml:id="i4"><!-- 7\n--><p:b><p:a n="en" m="yx" p:n="A"><?t x?><?t NaN?><a n="1e2" m="xy"/></p:a></p:b><c>true<p:a n="2" p:n="2" xml:lang="EN" xml:id="i3"><a n="x y  z" m="abc" xml:id="i2"/><c/></p:a></c></a><?t 1?><!--2--></p:b>
+2	33	(local-name()) ge (lower-case(translate('en', 'é', ' x ')))	b true
+2	40	(c[lang('de')]/processing-instruction()//node()) union (reverse(//@*))	x 4 5 7 8 10 11 14 15 19 20 21 25 26 30 31 32 33 35 36 37
+2	0	(self::p:a) intersect ((for $v0 in (1.5, 2e0, 3) return preceding-sibling::node()))	x
+2	38	substring-after(string-join((a/@*)/string(), '-'), normalize-space(normalize-space()))	s 
+2	7	(not(/@*//parent::processing-instruction()), reverse(text()//..))	b true
+2	35	//parent::node()/. | /preceding-sibling::c//processing-instruction('t')	x 0 2 3 9 13 17 18 27 29
+2	0	subsequence(descendant::a//descendant-or-self::processing-instruction('t')['10'], 1e1)	x
+2	37	//processing-instruction()/descendant-or-self::node()//preceding::b	x 9
+2	0	not((//a/q:a) except (p:a/@n/.))	b true
+2	7	(every $v0 in /child::b | p:*/p:*//self::q:a satisfies /p:* < 0.5)	b true
+2	0	processing-instruction('t') > attribute::b//preceding::processing-instruction('t')	b false
+2	0	q:a/.	x
+2	13	data(//ancestor-or-self::b//attribute::p:*) > data(self::c/parent::c/ancestor::p:*)	b false
+2	24	(((for $v0 in (1, 2, 3) return @xml:id)) union (id('i1 i3')), /b/(id('i1 i3')))	x 9 29
+2	18	//. + 1	!
+2	13	(subsequence(//ancestor::node()/ancestor::text()//preceding::node(), 3))/node()	x
+2	12	number('true')	n NaN
+2	20	if (true()) then //./following-sibling::processing-instruction() else node()	x 23 39
+2	26	(id('i1 i3'), //processing-instruction('t')/q:a | //ancestor-or-self::*/parent::text())	x 9 29
+2	0	p:* | node()/b	x 2
+D	<!--x--><p:a xmlns:p="urn:p"><c xml:id="i1"/><c n="x y  z" m="0.5" xml:lang="de" xml:id="i2"><p:b><c m="1"><p:b n="" p:n=""/><p:b/></c>-4<?u 10?></p:b></c></p:a>
+2	18	p:* > 1.5	b false
+2	5	lang('de')	b true
+2	0	(id(substring-before('NaN', 'true')), child::node())	x 1 2
+2	11	reverse(reverse(('a', 'b')))	(s a)(s b)
+2	0	preceding-sibling::processing-instruction()/. <= 2	b false
+2	13	subsequence(/following::*, 0.5)	x
+2	12	index-of((1 to 3), 'NaN') <= data(@p:*)	b false
+2	0	//text()//..	x 10
+2	5	(id('i1 i3')) union ((//*, preceding-sibling::a//b/comment()))	x 2 3 5 10 11 13 16
+2	18	.	x 18
+2	5	count(distinct-values((1, 2, 3)[last()]))	i 1
+2	0	(some $v0 in reverse((1, 2, 3)) satisfies comment() >= ancestor::c)	b false
+2	15	p:*/ancestor-or-self::c != 'en'	b false
+2	2	(id('i1 i3')) except ((..)[(.5) - (2.)])	x 3
+2	0	0.5	d 0.5
+2	0	ends-with(lower-case('1e2'), 'it''s')	b false
+2	12	reverse(((following::processing-instruction()//comment()) union (/node()//.), text()))	x 18 17 16 13 11 10 5 3 2 1
+2	3	((//.., a), id('i1 i3'))	x 0 2 5 10 11 3
+2	0	boolean(//@xml:id)	b true
+2	8	/./. | //preceding::c/attribute::processing-instruction('t')//..	x 0
+2	0	c/following-sibling::node()[1] ne '1'	x
+2	0	(processing-instruction('t') < 'é') = (1.5 != (1, 'x', 2.5))	b false
+2	6	//@m	x 7 12
+2	0	data(//@xml:id)	(u i1)(u i2)
+2	2	../p:a[(1 to 3) != (1 to 3)]	x 2
+D	<c xmlns:p="urn:p" xml:id="i1">-4</c><?t 1?>
+2	0	(1 to 3)[position() > 1]	(i 2)(i 3)
+2	4	(count((1.5, 2e0, 3))) != (id('i1 i3'))	b true
+2	2	boolean(string())	b true
+2	0	id((q:a, *//attribute::p:a))	x
+2	4	*[p:a/p:*//p:* = 1 < ancestor-or-self::c]	!
+2	3	1.5 * 0	d 0
+2	0	(descendant-or-self::*) union (..) | ../self::c[true()]	x 1
+2	0	(1.5e0) eq (data(c))	!
+2	0	if (boolean(position())) then subsequence(child::*, round(2.)) else q:a	x
+2	0	(ancestor-or-self::node()/self::c/p:*)/ancestor-or-self::*//q:a/q:a	x
+2	1	1e1	n 10
+2	0	../*/@p:* <= 10	b false
+2	0	//descendant::processing-instruction('t') >= 2	!
+2	0	exists(//parent::a/..)	b false
+2	4	(every $v0 in (a, /p:*/descendant::c)/position() satisfies /.. = 3)	b true
+2	2	//q:a = 'yx'	b false
+2	0	//*/node()/q:a/((p:a)[3])	x
+2	0	abs(position())	i 1
+2	0	local-name((for $v0 in ('a', 'b') return processing-instruction('t')))	!
+D	<!--x--><p:b xmlns:p="urn:p" xml:id="i3">abc<p:b n="1e2"><c m="xy" xml:id="i2">-4<a n="3" m=" x "><?u 10?> x <a n="x" m=" 7 "/>NaN</a><a n="xy"><!--1e2-->1<b xml:id="i1"/></a></c><c>1<p:b n="" p:n=""><c/></p:b></c></p:b></p:b>
+2	16	subsequence(subsequence(reverse(//ancestor::a), string-length()), string-length())	x 20 11
+2	21	lang('EN')	b false
+2	0	//descendant-or-self::text()	x 4 10 15 19 23 27
+2	11	.5	d 0.5
+2	29	ancestor-or-self::*/p:* <= 'A'	b true
+2	1	id('i1 i3') | (/., @n)	x 0 2 24
+2	0	(comment() | preceding::text()) intersect ((for $v0 in q:a return following::b))	x
+2	0	//./a/text()/(/p:*)	x 2
+2	8	((1 to 3), text()//*/following::processing-instruction('t') = 1) != @n/a//../name()	b false
+2	7	abs(count(distinct-values((for $v0 in () return 1.5))))	i 0
+2	0	(child::b/child::comment()//q:a, .)	x 0
+2	0	(id('i1 i3')) ge (reverse(//ancestor::*/attribute::q:a))	!
+2	0	(round(3)) eq (node() | ..)	!
+2	23	() < (1, 'x', 2.5)	b false
+2	5	(/descendant-or-self::b/@p:*, ..//node())	x 4 5 7 10 11 14 15 16 19 20 22 23 24 26 27 28 31
+2	17	(.5 mod 0 to 10 * 0)	!
+2	0	id('i1 i3') | id(/ancestor-or-self::*/.)	x 2 24
+2	29	id('i1 i3') | (b/c/a)/descendant::c	x 2 24
+2	6	not((true()) lt (true()))	b true
+2	16	@*//preceding::text() != following::processing-instruction()/*//b	b false
+2	1	self::c/((for $v0 in ('a', 'b') return child::p:*//descendant-or-self::text()))	x
+2	29	node()/descendant-or-self::processing-instruction()/processing-instruction() >= '3'	b false
+2	18	preceding::text()	x 4 10 15
+D	<p:a xmlns:p="urn:p" m="abc">0.5<?u 10?></p:a>
+2	0	substring(name(p:*//p:a), sum(processing-instruction('t')//q:a), string-length())	s 
+2	4	//b/(subsequence(/processing-instruction('t')[position() <= 3], position()))	x
+2	2	/@m > //descendant::p:a//following::q:a/text()	b false
+2	0	/.//..//self::p:* <= /child::processing-instruction()/a/a	b false
+2	2	local-name(comment()/descendant::c[position() <= 1][last()])	s 
+2	0	(for $v0 in processing-instruction('t') return ancestor::a)	x
+2	0	reverse((p:* | *)/..)	x 0
+2	3	processing-instruction()//descendant::node()/(.)	x
+2	3	1.5e0	n 1.5
+2	0	index-of((0 to 1), 2.)	x
+2	0	('abc', (1, 'x', 2.5)) >= data(descendant::comment())	b false
+2	3	//q:a <= /parent::c//following::p:a	b false
+2	4	empty(ceiling(2.) div string-length('en'))	b false
+2	0	(1.5, 2e0, 3) != (1, 'x', 2.5) or lang('en')	b true
+2	4	subsequence(reverse(c/processing-instruction()), avg((1, 'x', 2.5)))	!
+2	0	not(subsequence((), .5, .5))	b true
+D	<p:b xmlns:p="urn:p" p:n="NaN"><c p:n="1e2" xml:lang=""><?u 10?>NaN</c>true</p:b>
+2	0	ends-with(string(false() or false()), translate(string(), 'it''s', '1e2'))	b false
+2	0	(some $v0 in ((/..)/ancestor::p:*)[upper-case('x')] satisfies lang('en'))	b false
+2	0	.//processing-instruction()	x 6
+2	2	a//descendant::p:a[1] le 'true'	x
+2	2	(1, 'x', 2.5) >= (1 to 3) and //p:a/processing-instruction('t') != 'A'	b false
+2	0	(count(preceding::text()/comment())) idiv (2 mod 2)	!
+2	2	(following::*/.) union (following-sibling::c/p:a)	x 3
+2	6	node() >= 'true'	b false
+2	3	(every $v0 in /@m/q:a satisfies /processing-instruction('t')/@n = 'xy')	b true
+2	6	p:a/child::q:a/. < //..	b false
+2	3	string-join((/processing-instruction())/string(), '-')	s 
+2	0	data(b) <= index-of((1.5, 2e0, 3), 2.)	b false
+2	4	(last()) > (index-of((), 1.5))	b false
+2	0	ancestor-or-self::comment()//descendant-or-self::comment() = following::processing-instruction('t')	b false
+2	2	10 > ()	b false
+2	0	if ((every $v0 in . satisfies false())) then self::c/c | b//@xml:id/c else parent::p:a/self::text()	x
+2	1	.. >= preceding-sibling::processing-instruction('t')//comment()	b false
+2	6	(every $v0 in *:a satisfies starts-with('', '2'))	b true
+2	0	'0.5'	s 0.5
+2	8	//node()	x 1 3 6 7 8
+2	0	index-of((1.5, 2e0, 3), 2)	i 2
+2	3	(every $v0 in (1, 2, 3) satisfies false())	b false
+2	2	.//node() >= //*/child::a	b false
+2	0	id(//descendant::a)	x
+D	<p:b xmlns:p="urn:p"><p:a><c><c><?u abc?><p:a/></c></c><p:b m="1">yx<!--xy--></p:b></p:a><b n="x"/></p:b>
+2	4	reverse(((1 to 3), ()))	(i 3)(i 2)(i 1)
+2	2	(string-length('NaN'), ('a', 'b')[position() > 1])	(i 3)(s b)
+2	1	//.	x 0 1 2 3 4 5 6 7 9 10 11
+2	2	((p:*//node()[processing-instruction()]/.) union (subsequence(//self::text(), 2.)))[position() = 3]	x
+2	0	lower-case(normalize-space())	s yx
+2	0	boolean(string(a))	b false
+2	0	not(string-length(normalize-space()))	b false
+2	2	if (preceding-sibling::a[1] eq 'x y  z') then *:a else (/@n/p:*, //p:a)	x 2 6
+2	4	descendant-or-self::p:*/ancestor::c	x 3 4
+2	5	ends-with(normalize-space(), string())	b true
+2	0	descendant-or-self::text()[count(('a', 'b'))]/p:a[last()][substring-before('A', 'abc')]	x
+2	2	subsequence(c, count(preceding-sibling::*/preceding::processing-instruction()))	x 3
+2	0	(ceiling(2.) to ././/p:a * 3) != (for $v0 in descendant-or-self::p:a return $v0)	!
+2	0	+1.5	d 1.5
+2	0	/processing-instruction('t')//..[1] ne 'x'	x
+2	0	/..//node() | /descendant::node()	x 1 2 3 4 5 6 7 9 10 11
+2	1	(+1.5) div (count(//child::a/@xml:id))	!
+D	<p:a xmlns:p="urn:p" n="en" m="NaN" p:n="abc"><a n="true"><?u x?><?t -4?><a xmlns="urn:q" m="10"><p:b><c n="é" xml:id="i1"/><p:a/><!--en--></p:b><p:b/></a></a></p:a>
+2	0	id('i1 i3') | (//preceding::processing-instruction('t')/a) union (ancestor-or-self::p:*[2]//*/@p:n)	x 12
+2	17	empty(//@*//..)	b false
+2	0	//b	x
+2	0	string(count(distinct-values(('a', 'b'))))	s 2
+2	2	(upper-case('en')) le (name(following::q:a/..))	b true
+2	4	contains(((..)[1])/string(), substring-before((1, 'x', 2.5)[. = 2], lower-case('en')))	!
+2	2	..//p:* <= q:a	b false
+2	6	//following-sibling::comment()	x 16
+2	9	(*:a, subsequence((for $v0 in ('a', 'b') return preceding-sibling::node()), string-length('-4')))	x 8 7 8
+2	16	starts-with(string(ends-with('1e2', 'en')), lower-case(concat('x y  z', 'abc')))	b false
+2	2	boolean(following-sibling::c * 10)	b false
+2	3	c/p:* = 0.5	b false
+2	10	upper-case(string-join((string(../..), '2'), '-'))	s -2
+2	0	//*/processing-instruction('t')	x 8
+2	0	descendant-or-self::q:a[3]	x
+2	16	(((//p:a//node()) except (parent::node()/child::processing-instruction()))/.., *:a)	x 1 5 9 11
+2	5	(b/q:a, ..)	x 1
+2	9	(if (false()) then /node() else ancestor-or-self::b/processing-instruction()//p:a, ..)	x 5
+2	0	-//@xml:id	!
+2	0	p:*/descendant::p:a	x 15
+2	0	comment() >= 3	b false
+2	15	starts-with('NaN', '1e2')	b false
+D	<b xmlns:p="urn:p" n="1e2"><c m="xy" xml:lang="EN" xml:id="i1"/><a m="1e2" xml:id="i5"><p:b n="2" xml:id="i4"><a n="1e2" p:n="3"><c/><c m="yx" xml:id="i2"/>abc<b p:n="true" xml:lang="en"/></a><p:a m="yx" p:n=" x " xml:id="i3"> 7\n<?u 2?></p:a><b n="" m="2"><!-- x --></b><!--en--></p:b></a> x </b>
+2	24	count(attribute::processing-instruction('t')/processing-instruction('t'))	i 0
+2	18	subsequence(ancestor-or-self::processing-instruction()//@xml:id[position() > 3], (0.5) * (1) + 1e1)	x
+2	35	count(distinct-values(index-of(data(comment()/preceding-sibling::c), 2)))	i 0
+2	20	boolean(concat(1e1, string(false())))	b true
+2	0	((/node()//./comment()) except (c/comment()/node()))[position() < 3] | *:a	x 33 34
+2	28	parent::a < 1.5	b false
+2	0	p:a/(/../(q:a))	x
+2	0	starts-with(lower-case(' x '), 'it''s')	b false
+2	5	//processing-instruction()//following-sibling::node()/parent::p:* < '10'	b false
+2	21	node() | ../c	x 16 17
+2	0	lower-case('true')	s true
+2	0	name(/processing-instruction('t')/following-sibling::node())	s 
+2	33	(for $v0 in parent::q:a/b return '0.5') >= index-of((), .5)	b false
+2	0	//self::comment()	x 33 34
+2	22	@p:* = '' and parent::a = 1	b false
+2	2	starts-with('10', 'é') and starts-with('1', '3')	b false
+2	26	sum((attribute::processing-instruction()/text())/*//q:a)	i 0
+2	7	(//q:a//p:*[last()][true()][false()][.5])[c/descendant-or-self::q:a > .. = '']	!
+2	0	((/descendant-or-self::q:a/self::node()) intersect (//following-sibling::p:a))/./p:*	x
+2	30	ancestor::*[(..)[1] << (//descendant::p:*)[1]]//c	x 3 16 17
+2	0	preceding-sibling::a/self::b < .5 and (every $v0 in (1.5, 2e0, 3) satisfies //p:a = 1)	b false
+D	<p:b xmlns:p="urn:p" n="é"><p:a><b/>0.5</p:a>en</p:b><?t 1?>
+2	0	(some $v0 in reverse((1, 'x', 2.5)) satisfies boolean(p:a/@n = 1))	b false
+2	0	ends-with(name(), namespace-uri(//*))	!
+2	0	subsequence(reverse(id('1e2')), ../a//.. * 1)	!
+2	6	//./.	x 0 1 3 4 5 6 7
+2	0	subsequence(reverse(preceding-sibling::p:a/descendant-or-self::p:a/descendant::c), 1e1)	x
+2	6	true() or true()	b true
+2	0	count(())	i 0
+2	1	(descendant-or-self::c//@p:*, .)	x 1
+2	0	(//preceding-sibling::b) union (q:a/descendant::a/descendant::processing-instruction('t'))	x 4
+2	5	boolean('1')	b true
+2	1	string(0)	s 0
+2	4	ancestor-or-self::node()/text()/ancestor::processing-instruction()/(q:a)	x
+2	0	reverse((./node())/string())	(s 1)(s 0.5en)
+2	4	exists(//processing-instruction()[descendant::*/node() = 1]/parent::processing-instruction('t'))	b false
+2	0	subsequence(reverse(if (true()) then a/. else .), 1 - /comment()//p:* + 1.5)	!
+2	0	following-sibling::a/descendant::node()	x
+2	6	boolean(following::q:a/attribute::text()/c >= '')	b false
+2	0	subsequence((ancestor::p:a)/.., -ancestor::q:a)	!
+D	<p:a xmlns:p="urn:p" n=" 7 "><?u -4?><b n="abc"><!-- 7\n--><p:b n="NaN" m="abc">x<a n="2" p:n="yx" xml:lang="en"/><?u NaN?><a><?t é?><!--1--><c n="yx" m=" x "/>true</a></p:b></b></p:a>
+2	0	//descendant::comment()/parent::text() <= '0.5'	b false
+2	20	p:* <= @xml:id	b false
+2	0	p:a/following-sibling::* < ' x ' or starts-with('3', ' x ')	b false
+2	0	b >= '-4'	b false
+2	13	processing-instruction()[1]	x
+2	0	abs(1e1)	n 10
+2	0	attribute::a = /text()	b false
+2	0	//following::a[//descendant-or-self::a]	x 11 16
+2	16	not((//following-sibling::p:*)[//ancestor-or-self::text()/processing-instruction('t')])	b true
+2	0	if (parent::node()[1] le 'yx') then (./c)[position() < 1] else (..)/q:a//../.	x
+2	0	(2.) mod (3)	d 2
+2	5	ends-with(string(), 'true')	b false
+2	0	count(distinct-values(subsequence((), .5, 0.5)))	i 0
+2	6	processing-instruction('t')/p:* = comment() and boolean(0.5)	b false
+2	17	boolean('it''s')	b true
+2	14	(ancestor::c/./a, following::comment())	x 18
+2	0	(for $v0 in self::p:* return ./*)	x
+2	16	attribute::comment()//processing-instruction() >= ../ancestor::p:a	b false
+2	15	//self::q:a > //a/b	b false
+D	<a xmlns:p="urn:p" n="é" p:n="0.5"><b p:n="2"><p:b n="é" m="x">NaN<a p:n="10"><!--abc-->x<?u -4?></a>A</p:b><b xml:id="i1"><p:b n="NaN" m="1e2"/></b></b><?u 3?><?t 1?></a>
+2	13	(descendant::comment()//../..)/a	x
+2	0	starts-with(translate(//preceding::text(), 'x', '2'), translate('x y  z', '', ' x '))	!
+2	0	abs(1.5e0)	n 1.5
+2	0	a/p:a/*	x
+2	13	(string-join((string(/@p:n//./..), 'abc'), '-')) ge (translate('xy', '0.5', '2'))	b false
+2	0	reverse(('a', 'b'))	(s b)(s a)
+2	10	(//parent::p:* | comment()/..) union (./@n | q:a/..)	x 6 10
+2	10	empty(ends-with('NaN', '10'))	b false
+2	5	(some $v0 in id(self::comment()) satisfies contains($v0, substring('xy', 1)))	b false
+2	13	.././b >= 'é'	b false
+2	20	(some $v0 in data(preceding-sibling::p:*/processing-instruction()) satisfies (1, 2, 3) > ())	b false
+2	18	lower-case(upper-case(substring(' x ', .5, .5)))	s  
+2	0	(c) except ((../preceding::p:*//processing-instruction('t'), ancestor-or-self::a))	x
+2	2	boolean(lang('en'))	b false
+2	11	(subsequence(parent::*//processing-instruction()/b, 1.5), if (/text() = 1) then c else a)	x
+2	6	subsequence(*, 1)	x 10
+D	<b xmlns:p="urn:p" m="A">NaN<b>x</b></b>
+2	0	starts-with('yx', 'en')	b false
+2	5	following::processing-instruction('t')/p:a = @xml:id/following-sibling::q:a	b false
+2	0	translate(data(id('i1 i3')), string(), '0.5')	s 
+2	0	contains('true', 'xy')	b false
+2	4	if (processing-instruction('t') = 'true') then child::b else text()	x 5
+2	0	starts-with(string(), lower-case(upper-case('10')))	b false
+2	5	'NaN'	s NaN
+2	0	comment() = 'en'	b false
+2	0	//attribute::processing-instruction()	x
+2	0	ends-with(upper-case('abc'), upper-case(' x '))	b false
+2	3	following-sibling::p:a/@n = 'é'	b false
+2	0	(//text()//processing-instruction('t')) union (descendant-or-self::processing-instruction())	x
+2	5	(..) union (comment()[exists((1 to 3))]/..//.)	x 4
+2	4	//text()//p:a < 2	b false
+2	1	id(processing-instruction('t')/.) | //child::c//child::p:a	x
+2	0	q:a/a/p:* = 'x y  z' and false()	b false
+2	0	(for $v0 in (1 to 3) return //ancestor-or-self::text())	x 3 5 3 5 3 5
+D	<c xmlns:p="urn:p" p:n=" 7 "><b/><p:a><a p:n="yx"><a><!--A--></a> x <p:b m="1e2"/></a><b p:n="xy" xml:id="i1"><a n="2" m="xy"><?t x?></a><a>1e2<c n="A" p:n="1"/></a></b><!--4--><p:b xml:id="i2"/></p:a></c>
+2	20	((for $v0 in (1, 2, 3) return 0)) != (data(//preceding::processing-instruction('t')))	!
+2	0	not(p:a/child::p:*)	b true
+2	0	//*[position() >= 3][1][(every $v0 in following::b//p:a satisfies true())]['it''s']/@*[1]	x 26
+2	9	a/((p:*, //text()))	x
+2	0	reverse(id('i1 i3'))	x 12
+2	0	comment() > following::comment() or c/descendant::node() <= 1	!
+2	18	..//..	x 12 15
+2	0	(id('i1 i3'), (for $v0 in //self::p:*/. return //descendant::q:a/..))	x 12
+2	20	../ancestor::p:a/.. >= 0	!
+2	16	(substring-after('0.5', '10'), last())	(s )(i 1)
+2	10	(data(..//c)) = (reverse(()))	b false
+2	3	reverse((1, 'x', 2.5)) = (following-sibling::text()/comment() = 1, 'NaN')	!
+2	0	*[contains((0, node()), lower-case(''))]/attribute::b//*	!
+2	0	*[p:* = 1][/node()//processing-instruction('t')]/c	!
+2	14	processing-instruction()[comment()]/*	x
+2	26	node()//c >= 2	b false
+2	12	(((parent::b//preceding-sibling::a) intersect (/comment()))[3]) < (position())	b false
+2	26	number(1.5)	n 1.5
+2	6	(1 to 3) = (1 to 3)	b true
+2	0	.. > '2'	b false
+2	5	//../parent::a[position() != 3]	x 5
+2	22	subsequence((1, 2, 3), 0.5, 2.)	(i 1)(i 2)
+2	18	reverse(//a//processing-instruction())	x 18
+2	17	comment()/attribute::text()//.. = '2'	b false
+2	17	starts-with(substring-after('3', ''), lower-case('é'))	b false
+2	8	(id(//..), (/child::c) union (//q:a))	x 1
+2	13	local-name(text()[2.][//attribute::node()]/text()[//self::q:a/c])	s 
+D	<c xmlns:p="urn:p" n="x y  z">2</c>
+2	0	(every $v0 in reverse((1.5, 2e0, 3)) satisfies ends-with('0.5', 'x y  z'))	b false
+2	1	(subsequence(/c, 0), (//ancestor-or-self::a/preceding-sibling::*)[3])	x 1
+2	3	reverse((id('i1 i3'), (..//text())/..))	x 1
+2	3	string-length('yx')	i 2
+2	0	local-name(following::processing-instruction()//@*)	s 
+2	3	exists(false())	b true
+2	2	subsequence(subsequence(p:a/*/name(), 2. + 10, avg((1, 2, 3))), 1e1, (ceiling(.5)) mod (..//* + 1))	!
+2	0	reverse((2 to 2))	i 2
+2	1	(if (false()) then //descendant::comment() else /b//@xml:id)/comment()	x
+2	0	boolean(data(self::c))	b false
+2	1	not((1, 2, 3))	!
+2	1	//attribute::node() >= 2	!
+2	2	(for $v0 in (1, 'x', 2.5)[. = 2] return self::p:*)	!
+2	0	((1, 2, 3), 2)	(i 1)(i 2)(i 3)(i 2)
+2	0	((following::text(), comment()//.), subsequence(/processing-instruction('t')/./comment(), 1))	x
+D	<a xmlns:p="urn:p" n="yx" xml:id="i2">1<!--x y  z--><?t en?><a p:n="abc"><b m="NaN" xml:lang=""><!--en--><p:a n="abc" xml:id="i1"/>-4</b></a></a>
+2	0	starts-with('x', 'NaN')	b false
+2	0	substring('it''s', -0.5)	s it's
+2	0	not(false())	b true
+2	1	not(* != processing-instruction()/@p:*)	b true
+2	8	normalize-space(normalize-space())	s abc
+2	0	/preceding-sibling::text()/.. < self::processing-instruction('t')/a/@*	b false
+2	1	not(string(()))	b true
+2	0	floor(0.5)	d 0
+2	12	substring('it''s', count((for $v0 in (1, 'x', 2.5) return $v0)))	s 's
+2	14	preceding::processing-instruction('t') >= /ancestor-or-self::*/following::comment()	b false
+2	14	if (starts-with('1', '')) then @*//processing-instruction('t')[true()]['A'] else reverse(b)	x
+D	<a xmlns:p="urn:p"><a><b/><a><b n="abc">true</b><p:a p:n="2" xml:id="i2">true<p:b p:n="xy" xml:id="i1"/></p:a><p:b m="-4"><!-- 7\n--><!--A--></p:b>A</a>2</a><b p:n="1" xml:id="i3"/><?u abc?><p:a m="é" xml:lang="" xml:id="i4"><p:a m="A" p:n=""><p:a xml:lang=""><p:b/><c n="xy" m="abc" xml:lang="EN"/><!--x y  z--></p:a></p:a></p:a></a>
+2	19	exists(reverse(..))	b true
+2	0	string-join((string(-p:*/descendant::q:a), substring-after('abc', 'A')), '-')	s -
+2	28	(//child::comment())/string()[.] = (for $v0 in (//./..) intersect (*/c//text()) return $v0)	b false
+2	24	data(..)	u truetrueA2
+2	0	(if (//../comment() = 1) then text()//@m else text()//p:*) union (id(c/ancestor-or-self::p:a))	!
+2	0	string-length(string-join((string(descendant::*//@p:n//.), 'en'), '-'))	!
+2	25	not(/processing-instruction('t')[false()][last()]['1'][.5]//..)	b true
+2	0	empty(not(0))	b false
+2	0	descendant::p:*/comment()	x 17 18 39
+2	29	p:a/..	x 29
+2	0	boolean(//preceding-sibling::q:a/..)	b false
+2	28	subsequence(//a//.//text(), 0.5)	x 7 11 19 20
+2	0	//b/self::processing-instruction('t')/.. = '2' > normalize-space('en')	!
+2	0	count(distinct-values(subsequence((0 to 2), last(), last())))	i 1
+2	2	subsequence(/.//descendant-or-self::*/*, 1.5)	x 3 4 5 8 12 15 21 25 29 32 34 35
+2	0	a = attribute::b	b false
+2	30	starts-with(string(), concat('A', 'true'))	b false
+2	36	..//comment()/descendant-or-self::b >= 2.	b false
+2	0	reverse((1, 2, 3))	(i 3)(i 2)(i 1)
+2	0	*:a | descendant-or-self::comment() | attribute::p:a	x 1 17 18 39
+2	12	(//preceding-sibling::processing-instruction()/@xml:id | .//*[2]//*, id('i1 i3'))	x 12 21
+2	34	(/*)/descendant::p:*	x 8 12 15 25 29 32 34
+2	26	/descendant-or-self::processing-instruction('t')//processing-instruction()	x
+D	<!--x--><a xmlns:p="urn:p">abc<!--abc--></a>
+2	0	ends-with(string(), lower-case('é'))	b false
+2	0	(p:*//..) except (c/./.) | *:a	x 2
+2	1	parent::comment()	x
+2	2	ends-with('2', 'x')	b false
+2	0	(*:a)/preceding-sibling::processing-instruction('t')	x
+2	0	substring-before(translate('xy', '1', ' x '), string-join((following-sibling::a/@n)/string(), '-'))	s 
+2	0	'x'	s x
+2	0	(id('i1 i3'))[name(self::processing-instruction('t')//processing-instruction())]	x
+2	0	number(2)	n 2
+2	0	if (*//processing-instruction('t') = '3') then /parent::q:a//../processing-instruction() else //a	x 2
+2	2	ends-with(translate('en', '10', 'x y  z'), substring-before('yx', ' x '))	b true
+2	0	(string-length()) >= (1e1)	b false
+2	4	(every $v0 in //a//@xml:id satisfies q:a//following-sibling::processing-instruction() = 1)	b true
+2	1	/preceding-sibling::p:a/(.) | id('i1 i3')	x
+D	<!--x--><a xmlns:p="urn:p"><p:a xml:lang="en"><p:a n="x" p:n=" 7 " xml:id="i1"><?t xy?></p:a></p:a></a>
+2	4	preceding::comment()/descendant::p:*/processing-instruction('t') = 2.	b false
+2	0	ends-with(name(), name(/@*[position() > 1]/@p:*))	b true
+2	0	ends-with(substring-after(/q:a//comment(), '1e2'), string-join((string(' x '), 'abc'), '-'))	b false
+2	8	id(reverse(if (false()) then child::q:a/ancestor::*/. else child::p:*))	x
+2	8	substring-before('it''s', substring(upper-case('1e2'), (2) mod (1)))	s 
+2	6	ancestor::p:a	x 3 5
+2	5	attribute::a//@n >= self::processing-instruction()/descendant-or-self::a/c	b false
+2	6	(//child::p:*)/attribute::*	x 4 6 7 8
+2	0	if (false()) then //.//p:a else //following::p:a	x 3 5
+2	3	p:a//a | //node()/..//@*	x 4 6 7 8
+2	0	reverse(subsequence((1, 'x', 2.5), 0.5, 2.))	(s x)(i 1)
+2	4	starts-with(substring('1', 1, 1), local-name(/.))	b true
+2	0	abs(count((*/self::a, //parent::q:a/comment()//comment())))	i 1
+2	3	(id('i1 i3'))[starts-with(string-join((string(()), 'é'), '-'), substring-before(' x ', 'en'))]	x 5
+2	0	exists(string-join((string(count(distinct-values((1 to 3)))), substring('-4', .5)), '-'))	b true
+2	5	processing-instruction('t')[position() <= 3]	x 9
+2	1	not(boolean(false()))	b true
+2	0	(/preceding-sibling::processing-instruction('t')/./child::text()) except (descendant::a)	x
+2	1	lower-case('2')	s 2
+D	<a xmlns:p="urn:p" xmlns:r="urn:r" m=" x " p:n="0.5">true<!--true--></a>
+2	3	ends-with(substring(0.5, 0, 1), upper-case('x'))	!
+2	4	//self::text()	x 4
+2	0	//text()//p:*//p:* >= 0.5	b false
+2	5	substring('10', 1.5)	s 0
+2	2	(@xml:id/self::node() | p:a//text())[+0]	x
+2	1	attribute::text() > p:a//b	b false
+2	0	subsequence(reverse(q:a/@p:*), -//q:a)	!
+2	5	(ancestor-or-self::a, /text()/following-sibling::text()//attribute::node())	x 1
+2	0	boolean(2)	b true
+2	0	empty(last())	b false
+2	0	string(abs(+2.))	s 2
+2	0	(every $v0 in reverse(index-of((1, 'x', 2.5), 'x')) satisfies *[1] lt '-4')	b false
+2	1	/preceding::a	x
+2	5	/*//* = '10'	b false
+2	0	substring(substring(0.5, 10), number(/p:a/child::text()), 0.5)	!
+2	0	/ancestor::b < 0	b false
+2	0	(subsequence((p:*/attribute::p:a) except (.), -/@m)) union (subsequence(*:a, count(('a', 'b'))))	!
+2	1	(self::b/.)['3'] | id('i1 i3')	x
+2	0	*	x 1
+2	0	boolean(./following-sibling::c = 3)	b false
+2	5	(2.) - (0.5)	d 1.5
+2	3	(every $v0 in index-of((1, 'x', 2.5)[.], 2) satisfies . > node()/text()/descendant::comment())	b true
+2	4	()[last()]	x
+D	<c xmlns:p="urn:p" p:n="1"><a m="1e2" xml:lang="en"><p:a n="1e2" m="true" p:n="abc" xml:id="i2"><p:b n="true" m="en" xml:id="i1"/></p:a></a>yx</c>
+2	0	(/.) union (following-sibling::*/c/..)	x 0
+2	11	(for $v0 in /parent::a/ancestor::q:a return 1) < subsequence((1, 2, 3), 3, 1)	b false
+2	0	empty(1)	b false
+2	15	//descendant-or-self::*	x 1 3 6 11
+2	3	p:a//b[3]['it''s']/node()	x
+2	7	self::node()	x 7
+2	13	../@xml:id//b <= ''	b false
+2	4	(/ancestor::a/descendant-or-self::p:a/p:*)/b/parent::*	x
+2	0	exists((1 to 3))	b true
+2	7	min(('a', 'b'))	s a
+2	3	ancestor::p:a//child::node() != 'é'	b false
+2	0	count(reverse((1.5, 2e0, 3)))	i 3
+2	8	(reverse(@*), reverse(//b))	x
+2	0	a//@m <= preceding::*	b false
+2	4	id('i1 i3') | subsequence(following-sibling::*/descendant::q:a, 10)	x 11
+2	0	(1 to 3) >= (1.5, 2e0, 3)	b true
+2	0	//following-sibling::text()/..//..	x 0 1 3 6
+2	0	abs(+2.)	d 2
+2	10	id(upper-case(translate((1, 2, 3), 'NaN', '10')))	!
+2	0	//child::q:a[1] ge 'x y  z' or (some $v0 in (1, 2, 3) satisfies /text() = 1)	b false
+2	0	not(1.5)	b false
+2	8	/./node() | reverse(preceding-sibling::processing-instruction('t') | //a)	x 1 3
+2	0	(/preceding-sibling::b/preceding::processing-instruction()) intersect (.)	x
+D	<p:b xmlns:p="urn:p" n="yx" p:n="10" xml:lang="en-GB"><b/><?t é?>x</p:b>
+2	0	ends-with('en', '0.5')	b false
+2	3	string-join((string(2), substring-after(' x ', 'A')), '-')	s 2-
+2	6	subsequence(.., (.5) - (1))	x 1
+2	4	upper-case('2') = sum(*/*/node())	!
+2	6	(//self::node()) union (self::comment()[position() >= 1][true()]/preceding-sibling::a)	x 0 1 5 6 7
+2	0	substring(concat('en', 'é'), count((1, 2, 3)))	s é
+2	0	(*//.., ..)	x 0 1
+2	0	(/.//parent::p:*, node())	x 1 1
+2	0	/a < 'en'	b false
+2	0	count(//p:a)	i 0
+2	0	local-name(/..)	s 
+2	0	c <= 2.	b false
+2	1	following-sibling::processing-instruction()/descendant::comment()[1] le '2'	x
+2	3	substring-before('A', '0.5')	s 
+2	0	subsequence((1 to 3), 3, 1)	i 3
+2	0	//a//parent::node()/(/p:a)	x
+2	5	count(/c//@*)	i 0
+2	0	count(//child::text())	i 1
+2	1	exists(id(name(/..//p:a)))	b false
+2	0	(self::q:a) intersect ((id('i1 i3'))[2])	x
+2	4	(.5) > (()) and /@p:*/.. != 2.	b false
+D	<p:a xmlns:p="urn:p" p:n=" x " xml:lang="de" xml:id="i2"><b m="x" p:n="2">1e2<c p:n=" x "><c xml:id="i1"><a n="-4" p:n="é"/><a xmlns="" n=" x "/><p:b n="é"/></c><p:a n="xy" m=""><?t abc?>é<!--A--><a m="abc" p:n="x"/></p:a>x y  z<!--4--></c></b><?t 0.5?></p:a>
+2	10	string-join((id('x'))/string(), '-')	s 
+2	17	(if (true()) then //attribute::processing-instruction()//* else //@*)[position() >= 2]	x
+2	21	substring-after(data(/comment()/../@p:*), string())	s 
+2	0	(//p:* | ..)['it''s']	x 1 18 20
+2	0	not(//. != preceding-sibling::c/ancestor-or-self::comment()/attribute::text())	b true
+2	9	a/c != 0.5	b false
+2	0	((//processing-instruction('t')/./parent::node(), //ancestor-or-self::p:a))[1] is (id('i1 i3'))[1]	b false
+2	23	subsequence(/@p:*[true()]/., a + 1)	!
+2	30	(some $v0 in //..//p:* satisfies q:a//comment() = 1)	b false
+2	5	substring(string('x y  z'), abs(.5), (3) - (0.5))	s x y
+2	9	(every $v0 in (1 to 3) satisfies self::node()/child::processing-instruction() = 1)	b false
+2	3	(starts-with('é', '1e2')) = (/processing-instruction('t')/self::text() < '3')	b true
+2	0	//preceding-sibling::comment()	x 25
+2	0	(if (true()) then //./comment() else //q:a) != (string-join((following::*)/string(), '-'))	b true
+2	29	//preceding-sibling::q:a//following::comment() > 3	b false
+2	2	parent::p:*/*[1] eq '10'	b false
+2	10	not((/../comment())/p:a)	b true
+2	0	c | (..)[true()]	x
+2	0	boolean((1, 'x', 2.5) <= descendant::*/node())	!
+2	26	starts-with('-4', 'é')	b false
+2	2	ends-with('xy', 'true')	b false
+D	<b xmlns:p="urn:p" n="yx"><p:a/></b>
+2	0	reverse(subsequence(*:a, 0))	x
+2	1	('1e2', parent::b//b/. = 1)	(s 1e2)(b false)
+2	0	exists(subsequence((1.5, 2e0, 3), 0.5, 0.5))	b true
+2	2	((/following-sibling::a)[3]) ge (string(true()))	x
+2	1	starts-with(substring(2., 0.5), upper-case('10'))	!
+2	0	exists(subsequence(index-of((), 2.), number('en'), string-length()))	b false
+2	0	starts-with(normalize-space(), local-name(//a/descendant-or-self::q:a/b))	b true
+2	0	+1	i 1
+2	1	not(('a', 'b'))	!
+2	0	parent::processing-instruction()/descendant-or-self::p:*/(*:a)	x
+2	0	(ceiling(0.5) to sum(self::*/following-sibling::text())) < ('NaN', (0.5) * (2))	!
+2	3	(attribute::c//preceding::*/.) except (p:a//b)	x
+2	2	starts-with(substring('yx', 10, 1), string())	b false
+2	0	ends-with('it''s', substring-after('xy', '3'))	b true
+2	1	reverse(id(local-name()))	x
+D	<!--x--><a xmlns:p="urn:p" n="NaN" p:n="é" xml:id="i2"><p:a xml:lang="en">x y  z<p:b p:n="abc"><a xml:id="i1"><b n="0.5"/></a><b n="1e2"><?u NaN?><c/></b><!--abc--></p:b> x </p:a></a>
+2	0	(//following::p:*//parent::node(), processing-instruction()/preceding::p:*//text())	x 2 6 9 11 15
+2	9	id(string(data(/comment())))	x
+2	10	(every $v0 in /following-sibling::q:a satisfies empty(false()))	b true
+2	0	(self::*/(id('i1 i3')))[position() >= 2]	x
+2	17	exists(normalize-space())	b true
+2	7	exists(substring-after('NaN', '2'))	b true
+2	12	local-name(/b)	s 
+2	7	(for $v0 in (1, 'x', 2.5)[. = 2] return *:a)	!
+2	10	(*:a)[1] << (/..//ancestor-or-self::c)[1]	x
+2	12	/a[true()]	x 2
+2	0	reverse(if (attribute::node()/node() = '') then p:a else ancestor-or-self::p:a)	x
+2	10	//a	x 2 11
+2	0	(../parent::p:a, /comment())	x 1
+2	0	comment()[position() < 3]	x 1
+2	0	(id('i1 i3'))[normalize-space(substring-before('-4', '10'))]	x
+D	<b xmlns:p="urn:p" m="xy"><p:b><c xmlns:r="urn:r" m=" x "><?u 1e2?><p:b xml:lang="de">A<p:b p:n="en" xml:lang="en"/></p:b></c><b>10<a n="é" xml:id="i2"><p:b xml:id="i1"/></a></b>NaN<b xml:id="i4"><p:a p:n="en"><p:b n="0.5" xml:id="i3"/></p:a></b></p:b>NaN</b><?t 1?>
+2	0	upper-case('true')	s TRUE
+2	11	//c//node()	x 6 7 9 10
+2	17	following-sibling::p:* = 1 and true()	b false
+2	0	(if (*//text()/.. = 1) then attribute::c/node() else /comment(), id(c/a))	!
+2	0	lang('de') and exists((/preceding::processing-instruction('t')/text()/comment(), q:a))	b false
+2	0	count(*:a)	i 0
+2	4	(node()) union (/..)	x 6 7
+2	9	preceding::p:a//descendant-or-self::b/b != 'true'	b false
+2	18	empty(string-join((following::b)/string(), '-'))	b false
+2	0	id(//@*//p:*) | /node()	x 1 29
+2	0	attribute::node()[(some $v0 in ../c/text() satisfies //preceding::text() = 1)]/child::*	x
+2	24	index-of(subsequence(index-of(('a', 'b'), 2), -/following::*, 1e1), .5)	!
+2	6	round(number(2))	n 2
+2	16	local-name((node()/parent::c//following-sibling::p:a)/./q:a) != 'it''s'	b true
+2	7	not(namespace-uri(@m))	b true
+2	0	0.5 <= b/p:* = ' x '	!
+2	27	(every $v0 in index-of((), 0) satisfies ($v0) = (2))	b true
+2	21	exists(/comment()/q:a//.. = '1e2' or false())	b true
+2	0	substring(lower-case('x y  z'), last())	s x y  z
+2	5	(../q:a, c)	x
+2	0	substring-before(upper-case('abc'), string-join((text())/string(), '-'))	s 
+2	8	count(distinct-values((1 to 3)))	i 3
+2	0	string-join((/comment()//../following::a)/string(), '-')	s 
+D	<a xmlns:p="urn:p" m="3" xml:lang="EN">en<p:b xml:id="i1">1<b/>é</p:b>A</a>
+2	9	(node(), //processing-instruction()/preceding-sibling::b | //following::a//@n)	x
+2	3	boolean(number(true()))	b true
+2	0	processing-instruction('t') > 10	b false
+2	0	//ancestor::p:*/b//processing-instruction() > 1.5	b false
+2	7	boolean(index-of((1, 'x', 2.5), 2.))	b false
+2	0	ends-with(upper-case('0.5'), substring(processing-instruction()/*, 2, 0))	b true
+2	3	('1e2') le (()) >= /p:*[true()]	!
+2	10	reverse(//node()//following::*)	x 8 5
+2	4	following-sibling::processing-instruction() <= 10	b false
+2	5	b	x 8
+2	0	floor(position())	i 1
+2	9	(3 to 1) != subsequence((1, 2, 3), .5, 10)	b false
+2	2	(id(reverse(comment()//.)), normalize-space())	s 3
+2	1	(descendant::node()[sum(@xml:id)])/child::c	!
+2	3	data(/p:*) >= (for $v0 in /comment() return true()) >= /../self::text()/position()	!
+2	0	empty((for $v0 in node()//descendant::* return '1e2'))	b false
+2	0	sum(ancestor::comment()/preceding-sibling::comment()/parent::q:a)	i 0
+2	0	(.., a)	x 1
+2	4	c = parent::p:a/.	b false
+2	0	(for $v0 in data((p:*) union (.//child::c//p:*)) return subsequence(id('i1 i3'), string-length()))	x
+2	8	floor(10)	i 10
+2	3	//preceding::p:*	x 5
+2	1	boolean('')	b false
+D	<b xmlns:p="urn:p" xmlns:r="urn:r">1</b>
+2	1	//..//..	x 0 1
+2	1	b/(if (p:a/a = 'A') then ../text() else /a/a)	x
+2	0	boolean((string-join((//node())/string(), '-')) gt (normalize-space(' x ')))	b false
+2	0	(for $v0 in comment() return /ancestor::p:*/preceding::b = 1) >= data(descendant-or-self::b)	b false
+2	0	ends-with(translate('en', 'NaN', 'yx'), substring('', 1.5))	b true
+2	0	ends-with(string-join((@p:n//.)/string(), '-'), substring-before('x y  z', 'xy'))	b true
+2	0	3 <= (1.5, 2e0, 3)	b true
+2	0	starts-with(substring('-4', .5), 'x')	b false
+2	0	(every $v0 in reverse((1 to 3)) satisfies following::a > 3)	b false
+2	1	string-join((string(+0.5), substring('3', 2)), '-')	s 0.5-
+2	1	((p:a//following::text()/processing-instruction(), *)) union (..)	x 0
+2	0	(for $v0 in (1 to 3) return .)	x 0 0 0
+2	1	starts-with('A', 'en')	b false
+2	0	../self::*/attribute::* <= /.//a	b false
+2	0	processing-instruction()//attribute::processing-instruction('t')/node() >= 0	b false
+2	1	reverse(if (*/p:* = 1) then attribute::p:* else ..)	x 0
+2	0	boolean(true())	b true
+2	0	../(following::text()/a//q:a)	x
+2	1	(some $v0 in (1, 2, 3) satisfies true())	b true
+2	0	concat(//ancestor-or-self::p:a/p:a, 'en')	s en
+D	<!--x--><p:a xmlns:p="urn:p" xml:id="i1"><p:b n="1">x</p:b><?u 3?></p:a>
+2	0	//q:a[boolean('NaN')]//text()[lang('de')][true() or descendant::processing-instruction() = 'yx']	x
+2	4	preceding-sibling::comment()/name() <= subsequence((1 to 3), 3, 1)	b false
+2	7	(some $v0 in (3 to 1) satisfies //c/self::processing-instruction('t') = 'abc')	b false
+2	7	(lower-case('-4')) >= ((0.5, self::*/.//following-sibling::c))	!
+2	2	not(0 - .5)	b false
+2	6	/ancestor-or-self::node()	x 0
+2	0	string(normalize-space('0.5'))	s 0.5
+2	0	p:a//.	x 2 4 6 7
+2	2	lang('de') or 'en' > 'é'	b false
+2	0	() != (1, 2, 3)	b false
+2	0	reverse(index-of((1, 2, 3), 3))	i 3
+2	6	index-of(('a', 'b'), 1.5) > string-length()	b false
+2	4	not(//ancestor-or-self::c/name()[.])	b true
+2	0	not(upper-case('0.5'))	b false
+2	7	q:a/(/c//.)	x
+2	4	upper-case('1')	s 1
+2	4	((1.5) + (0.5)) > (string-length())	b true
+2	0	normalize-space('true')	s true
+2	0	ends-with('true', '10')	b false
+2	2	reverse((1.5, 2e0, 3))	(i 3)(n 2)(d 1.5)
+D	<!--x--><p:b xmlns:p="urn:p" m="abc"><?u en?><p:a n="2"><p:b n=" 7 " xml:id="i2"><a p:n="x"><c xml:lang="en" xml:id="i1"/><!-- 7\n--></a><p:a p:n="0.5"/></p:b>true</p:a></p:b>
+2	0	(p:a)/text()/q:a | id('i1 i3')	x 12
+2	8	index-of((1, 'x', 2.5), .5) = subsequence((), 1.5, 2.)	b false
+2	0	lower-case(upper-case(local-name(/attribute::processing-instruction())))	s 
+2	16	../following-sibling::comment() != following::q:a//p:a/..	b false
+2	8	reverse(subsequence((following::comment()/b//child::*, //ancestor::a), (1) idiv (3)))	x 10
+2	16	not(//self::node())	b false
+2	0	string-length(string-join((string(//.), '10'), '-'))	!
+2	7	(descendant-or-self::c, (attribute::processing-instruction('t')[1.5]['10'])[3])	x 12
+2	0	(*//descendant::p:*, ())	x 5 7 16
+2	0	(//p:a) except (preceding-sibling::processing-instruction())	x 5 16
+2	0	node()[string()]	x 1 2
+2	2	number(/*/parent::processing-instruction('t') | ancestor-or-self::p:*//child::p:*)	!
+2	0	/ancestor-or-self::p:a | /node()/p:*	x 5
+2	13	(if ((1, 2, 3) != (1.5, 2e0, 3)) then p:a/node() else (@m/.., /@*/..))[last()]	x
+2	6	round((0.5) * (0.5))	d 0
+2	10	ends-with('', 'xy')	b false
+2	14	not(not((1.5, 2e0, 3)))	!
+2	4	((every $v0 in following-sibling::p:a satisfies false())) = (node()[1][p:a/ancestor::p:* = '1e2'])	b false
+2	10	exists(reverse(//processing-instruction('t')/child::text()/node()))	b false
+2	0	(/attribute::a/descendant::p:*[3]) except (preceding-sibling::*)	x
+2	9	string-join((ancestor::node()/a)/string(), '-')	s 
+D	<p:a xmlns:p="urn:p" xml:id="i1">1<p:b m="1e2"/></p:a>
+2	0	following::processing-instruction()/node() = /p:a//../@m	b false
+2	0	(/..)/@*/. | (//self::node()) union (comment()/@*)	x 0 1 3 4
+2	4	/node()	x 1
+2	2	//a//*/b	x
+2	0	substring(local-name(), 1e1)	s 
+2	5	reverse(../..)	x 1
+2	5	reverse((for $v0 in (1, 2, 3) return $v0))	(i 3)(i 2)(i 1)
+2	0	//attribute::text()	x
+2	0	exists(('it''s') = ((..) intersect (a/c/text())))	b true
+2	3	lower-case(lower-case('10'))	s 10
+2	3	(for $v0 in (0 to 10) return id('i1 i3'))	x 1 1 1 1 1 1 1 1 1 1 1
+2	3	starts-with('', '2')	b false
+2	4	empty(string(true()))	b false
+2	2	(/processing-instruction('t')//b, following::p:a[position() != 3])	x
+2	3	following::p:* != .5	!
+2	5	descendant::c > 'true'	b false
+D	<c xmlns:p="urn:p" m="NaN"><!--xy--></c>
+2	0	boolean(c/descendant::comment())	b true
+2	1	/descendant-or-self::comment()//ancestor-or-self::p:a < 10	b false
+2	2	a/../(//following::comment())	x
+2	0	c	x 1
+2	1	q:a != 0.5	b false
+2	0	string-length(string-join((*:a)/string(), '-'))	i 0
+2	0	reverse((1, 'x', 2.5))	(d 2.5)(s x)(i 1)
+2	0	((//.//*, p:*/@m//processing-instruction()), (//processing-instruction(), //*/p:*/b))	x 1
+2	0	(id(text()/a/@n), (//..) intersect (//..//descendant::*))	x 1
+2	2	(every $v0 in p:a[node()/p:*][position() >= 3]/preceding::comment() satisfies empty((1, 2, 3)))	b true
+2	2	string-join((*:a)/string(), '-')	s 
+2	0	(reverse(//child::text()))/self::processing-instruction()/text()	x
+2	0	p:a/text() <= 0	b false
+2	3	descendant::c/text()[1] lt 'x y  z'	x
+2	0	(every $v0 in (1.5, 2e0, 3) satisfies following::p:a = 'en')	b false
+2	2	//.//following-sibling::q:a//following-sibling::processing-instruction()[position() != 1]	x
+D	<!--x--><c xmlns:p="urn:p" m="x y  z"><?u 3?><p:a n="abc"><c xml:id="i1"/></p:a></c><?t 1?>
+2	8	ends-with(string(), substring('true', 3, .5))	b false
+2	0	descendant::processing-instruction('t')	x 9
+2	8	contains('it''s', concat('2', 'true'))	b false
+2	0	true() and //descendant::b/p:a/q:a = 1	b false
+2	1	-.5	d -0.5
+2	0	(starts-with('en', '-4')) le (following::text()/p:a = .5)	b true
+2	0	//p:*//preceding::c/processing-instruction() >= /preceding::p:*/@p:n	b false
+2	0	namespace-uri((//ancestor-or-self::*/p:*) intersect (following-sibling::p:a))	s 
+2	7	upper-case(namespace-uri(/following-sibling::p:*/descendant-or-self::b))	s 
+2	8	(string-length(translate('1', '', '10'))) + (-1.5)	d -0.5
+2	0	((/following::a)/descendant-or-self::*)[1]	x
+2	0	(for $v0 in //../processing-instruction('t') return '2')[.]	s 2
+2	8	//ancestor::p:*/.	x 5
+2	5	('') < (/b)	b false
+2	0	subsequence((1, 2, 3), 2., 0.5)[1] < reverse(subsequence(('a', 'b'), 0.5, .5))	!
+2	9	reverse(subsequence(//p:a[true()], number(false())))	x 5
+D	<a xmlns:p="urn:p" xml:id="i4"><p:a n=" x " m="1e2" p:n="xy">A<b xml:id="i1">1e2</b><b xml:id="i3"><a><p:a m="abc"/>-4</a><p:a n="A"/><c xml:id="i2"><b n="é" m="-4"/></c></b><?t x y  z?></p:a>en<?t abc?></a><?t 1?>
+2	0	id(substring-after(10, '1'))	!
+2	0	reverse(//child::text())	x 25 16 10 7
+2	17	comment()/node()//text()[count(following-sibling::node())][substring((1, 2, 3), 10, 2)]	x
+2	0	((self::comment()//q:a/q:a, c))[../b = '2' != true()]	!
+2	10	(*:a, //@m[position() != 2][position() <= 1])	x 5 15 23
+2	0	2.	d 2
+2	18	child::a | //b	x 8 11 21
+2	17	data(.. | text())	u -4
+2	19	(3) >= (0.5)	b true
+2	0	(//descendant-or-self::node()/.., ancestor-or-self::node()/child::b)	x 0 1 3 8 11 13 19
+2	17	sum(self::p:a/*)	i 0
+2	0	descendant-or-self::b[1] ge 'é'	b false
+2	3	(processing-instruction())[position() <= 2]	x 24
+2	0	(for $v0 in if (true()) then processing-instruction() else //attribute::b return node())	x 1 27
+2	0	(/processing-instruction()//text()/(//self::b/.) | id('i1 i3'))[attribute::p:a]	x
+2	3	(subsequence(//p:a/., 3)) except (*:a)	x 17
+2	6	(id('i1 i3'))[ceiling((.5) + (0.5))]	x 8
+2	4	empty(boolean(10))	b false
+2	12	(reverse((1.5, 2e0, 3)), empty(('a', 'b')))	(i 3)(n 2)(d 1.5)(b false)
+2	0	c > 0.5	b false
+2	2	./following::node()	x 3 7 8 10 11 13 14 16 17 19 21 24 25 26 27
+D	<!--x--><a xmlns:p="urn:p"><b xmlns:r="urn:r">yx<!--xy--><p:a p:n="0.5">abc<b p:n="yx"><p:a n="1e2" m="10"/></b><a m="-4" xml:lang="de"/>-4</p:a></b></a>
+2	0	id(string(substring(2., 1, 3)))	!
+2	5	(subsequence(//text()//text()/ancestor::b, 2))/descendant::text()	x
+2	0	(some $v0 in reverse(processing-instruction()//a) satisfies boolean('-4'))	b false
+2	0	following-sibling::b != processing-instruction('t')//processing-instruction()	b false
+2	1	-//b/..	!
+2	0	p:a/child::*/(processing-instruction()[text()/node() = 1]//../descendant-or-self::c)	x
+2	0	(*:a)/string()	s yxabc-4
+2	0	./child::processing-instruction('t') != 3	b false
+2	3	substring-after(lower-case(''), 'é')	s 
+2	0	(every $v0 in p:a/.. satisfies false())	b true
+2	8	/ancestor-or-self::text()/parent::processing-instruction() != 'en'	b false
+2	4	string(string-join((/*)/string(), '-'))	s yxabc-4
+2	0	starts-with(' x ', '1')	b false
+2	11	ends-with('10', 'en')	b false
+2	13	b = 'A'	b false
+2	10	//descendant::b < 2.	!
+2	0	descendant::p:a/.	x 6 11
+2	0	(some $v0 in (1, 2, 3) satisfies following-sibling::c//q:a//. = 1)	b false
+2	0	boolean(*:a)	b true
+2	11	descendant::c/p:a[position() >= 1][3][substring-after('10', '0.5')]/c	x
+2	11	not(following::comment())	b true
+D	<!--x--><b xmlns:p="urn:p" n="x" xml:id="i2"><c m=" 7 "><p:b m="3" xml:id="i1"><p:b p:n="x">yx</p:b>0.5</p:b></c><c n="x y  z" m="x" p:n="abc"/></b>
+2	11	//comment() < 2	!
+2	14	(id('it''s')) union ((subsequence(processing-instruction()//ancestor-or-self::c, 10))[1])	x
+2	0	subsequence((1, 2, 3)[.], string-length(), //following-sibling::q:a/preceding::* * 10)	!
+2	6	boolean(round(0.5))	b true
+2	0	false() < /node()	!
+2	8	exists('abc')	b true
+2	6	following-sibling::node()/p:*	x
+2	0	(every $v0 in child::node()/processing-instruction('t') satisfies true())	b true
+2	0	(id(/preceding::comment()))/attribute::a	x
+2	16	subsequence(//node()[last()], 1.5e0)	x 7 12 13 14
+2	1	reverse((1 to 3))	(i 3)(i 2)(i 1)
+2	13	(1.5) idiv (2.)	i 0
+2	3	(id(..//processing-instruction('t'))) ne ((/.)[position() != 2])	x
+2	0	((1 to 3), .5) < (for $v0 in (1, 2, 3) return $v0)	b true
+2	11	node() > processing-instruction()	b false
+2	16	following::p:* >= 0	b false
+2	16	/self::processing-instruction('t')/* = 1 and false()	b false
+2	6	exists(1e1)	b true
+2	0	not(@p:* = 1)	b true
+2	11	p:*/processing-instruction()//child::c < @n	b false
+2	0	starts-with('en', 'it''s')	b false
+D	<c xmlns:p="urn:p" n="x"><p:b p:n="xy"><b xmlns="urn:q" n="NaN" m="3">abc<p:b n="x y  z" p:n="-4"><!--0.5--><a n="x y  z" m="10"/></p:b><b><b n="1" m=""/><!--NaN-->0.5</b></b>xy</p:b>1<!--1--><b n="1e2" p:n="-4"><p:a xml:id="i1"><a><b xmlns="" p:n="0.5"/></a>A</p:a> 7\n</b></c>
+2	0	//@xml:id/..	x 28
+2	0	preceding-sibling::text()	x
+2	16	(some $v0 in (b, /./..) satisfies comment()/comment() != 10)	b false
+2	0	(id('i1 i3'), comment() | ancestor-or-self::p:*/following::node())	x 28
+2	0	(id('i1 i3')) except (id(substring(//*, 1)))	!
+2	26	not(string-length())	b false
+2	0	subsequence(index-of((1, 'x', 2.5), 'A'), (.5) + (3), @m/self::p:* * 2.)	!
+2	0	concat(substring-before('yx', '3'), string-join((string(false()), 'yx'), '-'))	s false-yx
+2	11	text() | //processing-instruction('t')//preceding::processing-instruction('t')//..	x
+2	5	preceding::comment() > .5	b false
+2	0	descendant::a//@p:n	x 32
+2	17	(for $v0 in . return ..)	x 16
+2	0	not((//ancestor::p:a/.., p:*))	b false
+2	0	sum((processing-instruction('t')/parent::comment()/text())/q:a/a/descendant::a)	i 0
+2	21	exists(subsequence((1.5, 2e0, 3), 0.5, 3))	b true
+2	0	ends-with(concat('abc', 'abc'), namespace-uri())	b true
+2	0	empty(concat('true', '-4'))	b false
+2	32	((1, 'x', 2.5), 1)[.]	(i 1)(s x)
+D	<a xmlns:p="urn:p" xml:lang="EN"><a><a m="true" xml:lang="de" xml:id="i1"><!--abc--><a m="xy"><!-- x --><p:a/></a></a><p:b n="1" xml:id="i2">xy</p:b></a>true<p:b><c p:n="true">10<p:b/></c></p:b></a><?t 1?>
+2	3	//descendant::a	x 1 3 4 9
+2	18	false() and /* = 1	b false
+2	0	not('en')	b false
+2	23	abs(number(''))	n NaN
+2	21	string(0.5)	s 0.5
+2	0	number(concat(substring-before(0, '0.5'), substring('x', 1.5)))	!
+2	19	subsequence((../processing-instruction())/text()//self::c/., 2)	x
+2	13	(some $v0 in (ancestor::p:*//preceding::p:a)/. satisfies (..)[1] << (..)[1])	b false
+2	21	(some $v0 in //following::c satisfies //descendant::a/node()//text() != 2.)	!
+2	20	/following::q:a/a//..	x
+2	0	subsequence((1 to 3), 3, 10) < (0, ())	b false
+2	6	+3	i 3
+2	10	if (false()) then //preceding::text() else */processing-instruction()	x
+2	20	abs((0.5) mod (1.5))	d 0.5
+2	3	ancestor-or-self::a/ancestor::a	x 1
+2	2	a < 3	b false
+2	7	/descendant-or-self::processing-instruction()	x 23
+2	18	reverse((b)[last()])	x
+2	12	ancestor-or-self::*	x 1 3 4 9 12
+2	0	((..)/@p:*//node())[1] >> (@p:*['1e2'][false()])[1] or ancestor::c/descendant::q:a >= 'en'	b false
+2	23	(string-length('1') to abs(3))	(i 1)(i 2)(i 3)
+2	20	(some $v0 in reverse(/comment()/preceding::a) satisfies //processing-instruction('t') < .)	b false
+2	16	(id('i1 i3'))/@*	x 5 6 7
+2	0	../following::c >= 1.5	b false
+D	<b xmlns:p="urn:p" n="abc" xml:id="i1"><p:a p:n="x y  z"/></b>
+2	0	(for $v0 in q:a return //comment()/..) = index-of(('a', 'b'), 0.5)	b false
+2	0	a/preceding-sibling::p:a/(a//preceding::text()[(a//@n//comment(), ../..)])	x
+2	0	(*, if (false()) then /comment() else /descendant::p:*/b)	x 1
+2	0	child::node()//./(//b/ancestor-or-self::b//p:*) | /preceding::c/comment()	x 4
+2	1	(/a) intersect (processing-instruction()//parent::p:*//@p:n)	x
+2	0	/ancestor-or-self::node()['3']['1'][last()][0.5]/ancestor::a | text()	x
+2	0	concat('1e2', 'true')	s 1e2true
+2	0	id(//@*)	x 1
+2	2	(every $v0 in ('a', 'b')[1] satisfies ancestor::comment()/following::c[1] gt '')	b false
+2	0	('é', (1, 'x', 2.5)) != (/parent::q:a/text() = 1, true())	!
+2	5	attribute::text()[last()][*:a]	x
+2	0	q:a/following::p:* | //processing-instruction()/@n	x
+2	0	ends-with('true', 'x') and . = 'true'	b false
+2	0	string('1')	s 1
+2	5	upper-case('3')	s 3
+D	<b xmlns:p="urn:p" n="NaN" xml:id="i3"><c p:n="x y  z" xml:id="i1">yx<p:b xml:lang="en-GB"><c p:n="2">xy<c/>abc</c><?t -4?>-4</p:b></c><p:a n="A" p:n="10" xml:id="i2"/></b>
+2	0	reverse(./b)	x 1
+2	13	../child::comment()/self::b >= '-4'	b false
+2	8	empty('3')	b false
+2	0	subsequence((1, 2, 3), 0.5, 2) > ('1', ancestor-or-self::a//.. = 1)	!
+2	0	substring-before('1', 'x')	s 
+2	16	contains(//preceding::p:*/preceding-sibling::b, 'true')	b false
+2	5	subsequence((for $v0 in following::p:a/ancestor::c return 2), -p:*/comment(), position())	!
+2	0	upper-case(substring-after((), 'x'))	s 
+2	0	(every $v0 in reverse((1 to 3)) satisfies ancestor::p:*/.. <= 'yx')	b false
+2	2	(//@p:*/@m) intersect (node()/descendant::b)	x
+2	19	../descendant::text() >= 3	b false
+2	0	starts-with(string((for $v0 in () return q:a)), lower-case(translate('-4', 'true', 'yx')))	b false
+2	3	name(/@p:*//*)	s 
+2	0	boolean(lang('en-gb'))	b false
+2	0	reverse(ancestor-or-self::node()/a[1.5]/processing-instruction('t'))	x
+2	12	not((1, 'x', 2.5))	!
+2	0	//*	x 1 4 8 10 13 17
+2	17	comment() != child::a	b false
+2	0	//node()//parent::q:a <= ./processing-instruction()	b false
+2	7	(parent::text()/processing-instruction())/*/@m/@xml:id	x
+2	3	string-join((string((ancestor::*)/node()/child::p:a), 'it''s'), '-')	s -it's
+2	8	(preceding::node()/descendant-or-self::text()) except (..)	x 7
+2	0	p:a//b	x
+2	3	(some $v0 in (1 to 3) satisfies true())	b true
+2	0	(//child::b)/node()/.	x 4 17
+2	5	starts-with('0.5', '2')	b false
+D	<b xmlns:p="urn:p" xml:id="i3"><c xmlns="urn:q"><b><p:b m="0.5" xml:id="i1"/></b></c><p:b n="3" xml:id="i2"><!-- 7\n--><p:b/></p:b></b><?t 1?>
+2	0	not((/preceding-sibling::p:a/@n)[last()])	b true
+2	2	ancestor::p:a/b != 'true'	b false
+2	8	+.5	d 0.5
+2	8	starts-with('x', 'en')	b false
+2	11	.//descendant-or-self::q:a/self::c	x
+2	0	id(namespace-uri(id('i1 i3')))	!
+2	13	if (false()) then ../descendant::q:a else //./preceding-sibling::b/p:*	x 8
+2	4	*:a | id('i1 i3')	x 1 5
+2	0	exists((/child::*/following-sibling::text())/p:a//..)	b false
+2	0	ends-with('-4', '1e2') and (1, 2, 3) != (1 to 3)	b false
+2	12	//b[1] eq 'x y  z'	b false
+2	2	count(..)	i 1
+2	11	(for $v0 in .. return descendant-or-self::comment())	x 11
+2	0	not(count(distinct-values((1 to 3))))	b false
+2	5	subsequence(..//processing-instruction()/node() | q:a, -b)	!
+D	<p:a xmlns:p="urn:p" n="1e2" m="x">true</p:a>
+2	0	ends-with(normalize-space(' x '), normalize-space())	b false
+2	0	//preceding-sibling::a/ancestor-or-self::q:a	x
+2	0	text() = 'true' or true()	b true
+2	0	((for $v0 in /.. return /c//p:a))/string() <= (3 to string-length())	b false
+2	3	normalize-space(lower-case(' x '))	s x
+2	0	(substring('2', 2, .5), (for $v0 in (1, 2, 3) return 2.))	(s )(d 2)(d 2)(d 2)
+2	2	(../..) >= (boolean((/@p:n/..)/string()))	b true
+2	2	descendant::node()/..	x
+2	0	-3	i -3
+2	0	reverse(subsequence(p:a/..//following-sibling::b | //descendant-or-self::a/descendant::*, abs(0)))	x
+2	0	index-of((1 to 3), 2.)	i 2
+2	2	subsequence((descendant-or-self::q:a/.., //p:a), round(0))	x 1
+2	0	(*:a, c/ancestor-or-self::*/(reverse(/attribute::c//child::q:a)))	x 1
+2	0	ends-with('en', '2')	b false
+2	0	(0) + (0.5)	d 0.5
+2	1	string(last())	s 1
+D	<p:b xmlns:p="urn:p"><b xml:lang="en-GB"><c xml:id="i3"><p:a/><p:b p:n="x y  z" xml:id="i1"><p:b p:n="abc"/><?u 2?><a m="x y  z"/></p:b><b m="yx" p:n="A" xml:id="i2"><a xml:lang="EN"/></b></c> x <c><b xml:lang="en-GB" xml:id="i5"><b n="x y  z" xml:id="i4"/></b><p:a xml:id="i7"><a/><b/>xy<p:b m="en" xml:id="i6"/></p:a><!--true--></c>2</b><p:a/><a n="1" m="A" p:n="xy"><b/></a></p:b>
+2	0	(for $v0 in reverse(//b/*) return data(//../a/.))	(u )(u )(u )(u )(u )(u )(u )(u )(u )(u )(u )(u )(u )(u )(u )(u )
+2	0	(/c, 'NaN')	s NaN
+2	0	(id(*:a)) = (/text()/self::b//preceding-sibling::* >= 'abc')	b false
+2	34	//ancestor-or-self::text()//ancestor::comment() = 'x' and false()	b false
+2	24	id(preceding-sibling::node())	x
+2	10	/processing-instruction()/. != '-4'	b false
+2	0	-1.5	d -1.5
+2	0	number((processing-instruction()) = (//..//following::p:*))	n 0
+2	39	((parent::node()) union (attribute::p:*), (/processing-instruction())[3])	x 1
+2	0	c//node()/.	x
+2	3	ends-with(substring-after('10', '1'), translate('10', 'xy', '1e2'))	b false
+2	44	contains(local-name(), 'it''s')	b false
+2	32	id(processing-instruction())	x
+2	12	subsequence((1, 2, 3), 1.5, 2) <= /attribute::q:a/position()	b false
+2	0	(/child::p:*/(p:a)) eq (exists(/parent::*))	!
+2	0	false() or true()	b true
+2	0	not((for $v0 in preceding-sibling::c return 2))	b true
+2	37	/a/text() >= '0.5'	b false
+2	7	exists(index-of((1 to 3), .5))	b false
+2	26	number(subsequence((1, 2, 3), .5, .5)[1])	n 1
+2	0	boolean(3)	b true
+D	<p:a xmlns:p="urn:p" n="true" xml:lang="" xml:id="i1">xy</p:a>
+2	4	exists(((10) mod (0) to floor(10)))	!
+2	3	(/following::comment()[.5])/@p:* | id('i1 i3')	x 1
+2	4	preceding::comment() <= 0	b false
+2	0	(some $v0 in *:a satisfies c/ancestor::processing-instruction('t')[1] lt 'en')	b false
+2	0	(string-length()) idiv (string-length('xy'))	i 1
+2	0	(following-sibling::text()/parent::c) eq (text()/c/following-sibling::p:a) and (1) = (1.5)	b false
+2	0	(../..) except (//.//..)	x
+2	5	not(parent::processing-instruction())	b true
+2	0	*:a | preceding-sibling::a/./@xml:id/(comment()//following::*/following::a)	x 1
+2	0	parent::*/node()	x
+2	2	a[2]/node() | id('i1 i3')	x 1
+2	0	id(substring-before(//p:a = 'en', 'true'))	!
+2	0	1.5e0 * number((for $v0 in (1, 2, 3) return .././ancestor::c))	n NaN
+2	0	exists(2) or (every $v0 in //../.. satisfies false())	b true
+2	2	boolean((1, 'x', 2.5)[last()])	b true
+2	2	/processing-instruction() < self::text() or //self::* != '1e2'	b true
+2	0	count(distinct-values(subsequence((), .5, 10)))	i 0
+2	1	(., /text())	x 1
+2	2	descendant-or-self::q:a	x
+2	3	reverse(subsequence(('a', 'b'), 2, 0.5))	s b
+D	<a xmlns:p="urn:p" m="2"><?t -4?></a><?t 1?>
+2	2	string-length(string('xy')) + count(b[position() < 3][2]//q:a)	i 2
+2	4	(for $v0 in (for $v0 in (1.5, 2e0, 3) return $v0) return subsequence(c, 2))	x
+2	3	((), (1 to 3))	(i 1)(i 2)(i 3)
+2	4	(following::p:*//descendant-or-self::a/processing-instruction(), ../node())	x 1 4
+2	0	not(2. * 0)	b true
+2	0	substring(substring-after(substring('2', 3, 10), concat('2', '3')), sum(id('i1 i3')))	s 
+2	2	/descendant-or-self::* = '-4'	b false
+2	3	/p:*/* = 1 > true() or //parent::* != 2	!
+2	4	(normalize-space('NaN'), lower-case('2'))	(s NaN)(s 2)
+2	0	//self::processing-instruction('t')[last()][position() <= 1]	x 3 4
+2	2	(processing-instruction(), /descendant-or-self::a//following::node())	x 4
+2	1	upper-case(substring(2., .5))	!
+2	4	contains(('a', 'b')[position() > 1], substring-after('-4', 'NaN'))	b true
+2	2	string-length(translate('x', 'xy', 'A'))	i 1
+2	0	empty(*:a)	b false
+2	0	count((..//preceding-sibling::b)/string())	i 0
+2	0	(//.., .) | @xml:id[0]/attribute::a/preceding::comment()	x 0 1
+2	0	//following::p:a/following::processing-instruction()//.. = /following-sibling::q:a/a//a	b false
+2	0	not(//comment()/* <= 10)	b true
+2	0	not('yx')	b false
+D	<c xmlns:p="urn:p"><p:b m="1e2"/><a p:n=" x "><p:a xml:lang="de"><!-- x --><c m="1"><a n="2" p:n="A" xml:id="i1"/>en</c></p:a></a></c>
+2	1	+10	i 10
+2	0	ends-with(string-join((q:a/.//p:a)/string(), '-'), substring-after(/ancestor::a = '-4', '1e2'))	!
+2	5	/processing-instruction('t')/preceding::text() != 10	b false
+2	0	/following::a = 'é'	b false
+2	2	id('true')	x
+2	0	empty(10)	b false
+2	3	substring-before(concat('1', 'A'), substring('x', 2, 2.))	s 
+2	2	reverse(//*//descendant::comment() | q:a)	x 8
+2	0	(abs(.5)) ge (p:*/following-sibling::comment() | b/following-sibling::a)	x
+2	0	string-length('A')	i 1
+2	11	subsequence(../node()/((@p:*, /descendant-or-self::node())), q:a + 10)	!
+2	0	comment()/preceding::p:*/position() > ends-with('-4', ' x ')	b false
+2	0	preceding::q:a/comment() = 0	b false
+2	12	((/following::comment())['x']) <= (text())	b false
+2	5	subsequence((1, 2, 3), 2., 3)	(i 2)(i 3)
+2	2	exists((for $v0 in q:a return $v0))	b false
+2	0	//p:a/parent::node()//.	x 4 6 8 9 11 15
+2	11	ends-with('en', 'true')	b false
+D	<a xmlns:p="urn:p"> 7\n</a>
+2	0	starts-with('-4', upper-case('xy'))	b false
+2	1	../p:*//attribute::comment() = 2.	b false
+2	0	(name()) lt (substring(concat('x', '0.5'), 1.5, +10))	b true
+2	0	(.)/string()	s  7\n
+2	1	(subsequence(/c, 1)) union ((//c) union (p:*))	x
+2	1	(0) - (1) = ('a', 'b')[last()]	!
+2	1	/ancestor::p:* != ..	b false
+2	1	following-sibling::b//self::comment()/.. <= node()//preceding-sibling::processing-instruction()	b false
+2	0	/*[1] le 'true'	b true
+2	2	//.. <= ' x '	b true
+2	2	following-sibling::p:a/@m[position() = 1][abs(1.5)][//a/*/(node()/ancestor::c)]//..	x
+2	0	//a < processing-instruction('t')/*	b false
+2	0	('it''s') != ('abc')	b true
+2	1	../descendant-or-self::p:*//.[1] gt '-4'	x
+2	0	text()//preceding-sibling::p:* | node()	x 1
+2	0	/a | subsequence(descendant::comment()/following::text()/(//@*), number(.5))	x 1
+2	0	(some $v0 in following-sibling::*//. satisfies false())	b false
+2	0	((node()) except (ancestor::a//p:*), */(//comment()/preceding-sibling::p:*))	x 1
+2	2	../*[(every $v0 in parent::p:a satisfies true())][2.]/@m	x
+2	0	not(reverse(preceding::b))	b true
+2	0	normalize-space('NaN')	s NaN
+2	2	/parent::node()/preceding::q:a >= preceding::c/ancestor-or-self::text()//processing-instruction()	b false
+D	<p:b xmlns:p="urn:p" xml:id="i2"><a xml:id="i1"> x <c n="x y  z"><?u A?><b><a n="2"/>en<b/><!--NaN--></b></c></a><b n="" m="-4" xml:lang="de">abc</b></p:b><?t 1?>
+2	20	../((for $v0 in (1.5, 2e0, 3) return preceding-sibling::p:*))	x
+2	17	string(3)	s 3
+2	0	data(//text())[position() > 1]	(u en)(u abc)
+2	20	(id('i1 i3'), *:a)	x 3
+2	0	starts-with(substring('NaN', 0.5), string())	b false
+2	0	if (true()) then child::q:a else //../../ancestor::processing-instruction('t')	x
+2	0	empty((every $v0 in //ancestor-or-self::c/. satisfies true()))	b false
+2	20	subsequence(attribute::processing-instruction('t')/q:a[boolean(ancestor::comment()/.)], sum(/*/.))	!
+2	5	(some $v0 in (1, 2, 3) satisfies false())	b false
+2	7	ancestor-or-self::a//ancestor-or-self::p:a/((id('i1 i3'))[concat(@n//following::q:a, 'true')])	x
+2	13	(for $v0 in ('a', 'b') return (1.5, 2e0, 3))[position() > 1]	(n 2)(i 3)(d 1.5)(n 2)(i 3)
+2	19	(every $v0 in (1.5, 2e0, 3) satisfies processing-instruction('t')/preceding::c = 'x y  z')	b false
+2	6	//ancestor::*/..	x 0 1 3 6
+2	0	ends-with('xy', substring(descendant::a[3]/b//*, string-length(), +.5))	b true
+2	4	/self::*/processing-instruction('t') = 2.	b false
+2	17	(sum(//attribute::processing-instruction('t')[1]) to 2)	(i 0)(i 1)(i 2)
+2	18	(comment()//following-sibling::p:*/..) le (false())	x
+2	0	(for $v0 in (1, 'x', 2.5)[position() > 1] return /./ancestor-or-self::node()/child::p:*)	x 1 1
+2	16	node()//descendant::p:a = 'xy' or /../q:a//c = 1 or (every $v0 in (1, 'x', 2.5) satisfies false())	b false
+2	18	not(name(/.. | ..))	b false
+2	0	a//preceding::q:a | reverse(//comment())	x 14
+2	15	starts-with('é', 'true')	b false
+2	2	boolean(substring-after(processing-instruction() = 1, '10'))	!
+2	16	descendant::q:a = 'yx'	b false
+D	<!--x--><p:a xmlns:p="urn:p" m="10">NaN<c m="en" xml:id="i1"/><b xml:id="i2"><p:a m="abc" p:n="NaN"><p:a><b/><p:a n="0.5" p:n="0.5" xml:lang="EN"/></p:a></p:a></b>true</p:a>
+2	11	string(reverse((1, 'x', 2.5)))	!
+2	10	/processing-instruction('t')//child::processing-instruction('t')/c <= 2.	b false
+2	6	exists(0.5)	b true
+2	0	string-join(((p:*//q:a, node()/.))/string(), '-')	s x-NaNtrue
+2	0	contains(lower-case('10'), string())	b false
+2	12	not(boolean(lang('en')))	b true
+2	0	string(string-join((preceding-sibling::processing-instruction()/@p:n//*)/string(), '-'))	s 
+2	0	ends-with('10', '0.5')	b false
+2	16	//ancestor::p:a	x 2 10 13
+2	0	processing-instruction('t')[position() = 1]/p:*/*	x
+2	0	(//node()/p:*)[1] >> (descendant::*)[1]	b true
+2	16	subsequence(id('i1 i3'), -@xml:id//node())	!
+2	10	(parent::b) except (c/processing-instruction('t'))	x 8
+2	3	ends-with(substring-after('yx', 'NaN'), translate('yx', '0.5', 'A'))	b false
+2	12	(ancestor::text()) <= (boolean(()))	b false
+2	0	reverse(//following::*//c | self::p:*)	x 5
+2	3	(reverse(index-of((1 to 3), 1.5))) = (../..)	b false
+2	17	/parent::q:a/q:a = 'A'	b false
+2	5	contains(upper-case(' x '), substring('xy', 1.5))	b false
+2	0	substring-after('0.5', '')	s 0.5
+2	3	empty(string-join((*:a)/string(), '-'))	b false
+2	0	((descendant-or-self::*/., attribute::comment()/../ancestor::p:*))[position() >= 2]	x 5 8 10 13 14 15
+2	16	((for $v0 in //self::processing-instruction('t') return ../.))[last()]	x
+2	3	boolean('abc')	b true
+D	<p:b xmlns:p="urn:p" xml:id="i1"><a n="x" m=" x " p:n="x">x y  z</a></p:b>
+2	0	not(string-join((..//ancestor-or-self::processing-instruction()/..)/string(), '-'))	b true
+2	6	substring('3', 3) < ()[position() > 1]	b false
+2	0	reverse(p:*)	x 1
+2	0	(//descendant::a)[1] << (*/node())[1]	b false
+2	5	(sum(@p:n/node())) idiv (string-length())	i 0
+2	7	subsequence(id(@*//comment()), 0)	x
+2	5	+0.5	d 0.5
+2	3	//child::processing-instruction()/.. != //processing-instruction()	b false
+2	1	-node()	!
+2	3	translate('true', '', 'é')	s true
+2	0	/text()//. = '-4'	b false
+2	2	if (('0.5') >= ('é')) then p:*/./ancestor::* else id('i1 i3') | /following::text()/(/./@p:n)	x 1
+2	6	lower-case(substring('-4', 1.5))	s 4
+2	6	(namespace-uri()) < (string())	b true
+2	0	//node()/node()[1] ne '-4'	!
+2	0	ends-with('yx', 'A')	b false
+2	3	/attribute::*/* > 2.	b false
+D	<!--x--><c xmlns:p="urn:p" p:n="0.5"><b>true</b><b n="x"><p:b>xy</p:b><p:b m="1e2" xml:id="i3"><p:b n="3" xml:id="i2"><b xmlns:r="urn:r" p:n="yx"/><b m="10"/><a p:n=" x " xml:id="i1"/></p:b>10</p:b>0.5</b>0.5<b p:n=" x "> x </b></c>
+2	6	(/processing-instruction()/*//descendant::b)/..	x
+2	0	(position()) mod (1e1)	n 1
+2	14	exists(comment())	b false
+2	10	//child::a/processing-instruction()/self::q:a[abs(2)]	x
+2	0	starts-with(lower-case('10'), translate('xy', '0.5', '0.5'))	b false
+2	28	if (ancestor-or-self::c/node()//descendant::* = 1) then //text() else b/child::b/descendant::*	!
+2	7	not(substring(' x ', 2.))	b false
+2	0	starts-with(substring('', 1, 2.), string('1e2'))	b false
+2	2	count(/processing-instruction('t')//c)	i 0
+2	28	(//processing-instruction('t')/*['it''s'])/..//b//ancestor::b	x
+2	0	if (c//self::processing-instruction('t') = 'true') then self::c/.. else comment()	x 1
+2	0	(some $v0 in data(subsequence(following::c//node(), 0.5)) satisfies /p:*/.//text() != child::b//b)	b false
+2	9	(data(p:*)) ne (//* != 'x')	x
+2	15	data(q:a/@p:*) != (//comment()/b)/string()	b false
+2	28	self::processing-instruction() > 10	b false
+2	0	(every $v0 in /p:a[1]/text()[last()][p:a]/processing-instruction('t')['0.5'] satisfies lang('EN'))	b true
+2	21	()[last()] < //preceding::p:*/*/position()	b false
+2	25	//ancestor::p:*[1] eq 'xy' or lang('de')	!
+2	28	id(subsequence(/processing-instruction()/ancestor::comment(), 3))	x
+2	0	p:*/node() <= '10'	b false
+2	3	b < '10'	b false
+D	<a xmlns:p="urn:p" xmlns="" m="1" p:n="NaN"><!--3--></a>
+2	0	node() >= ./comment()/.	b false
+2	0	preceding::b	x
+2	2	reverse((1.5, 2e0, 3)[. = 2])	n 2
+2	0	ends-with('en', ' x ')	b false
+2	0	reverse(subsequence(//*/processing-instruction('t') | @p:n, avg(())))	!
+2	2	//attribute::comment()/q:a != 10	b false
+2	3	starts-with('it''s', string(1e1))	b false
+2	0	boolean(count(./*))	b true
+2	3	//following-sibling::p:*/a//p:* = node()/preceding::node()	b false
+2	0	id(substring-after((1 to 3), '10'))	!
+2	3	(normalize-space()) < (subsequence(/ancestor::text(), 0.5)/string-length())	b false
+2	1	exists(translate(string-length(), local-name(.), normalize-space()))	!
+2	0	//p:*/following-sibling::b != 10	b false
+2	0	(//self::*/ancestor-or-self::*)[namespace-uri()]	x
+2	0	(for $v0 in (1, 'x', 2.5) return /.//..)	x 0 1 0 1 0 1
+2	0	processing-instruction() <= 'en'	b false
+2	4	sum(('a', 'b'))	!
+2	0	//..//following-sibling::p:*	x
+2	3	(2.) mod (10)	d 2
+2	2	not((2.) * (2.))	b false
+2	0	reverse(/.)	x 0
+2	1	p:*//p:*//text() < 3	b false
+2	0	string(subsequence((1, 'x', 2.5), 1.5, 1.5))	!
+D	<!--x--><p:b xmlns:p="urn:p" n="xy"><!--xy--><p:b><c p:n="x y  z" xml:id="i1"><p:b xml:lang=""><?t 3?><p:a n="1"/></p:b><c p:n="yx">x y  z</c><!-- 7\n--></c><c xmlns:r="urn:r" m="xy">xy</c></p:b>en</p:b>
+2	0	//child::processing-instruction('t')	x 11
+2	0	(1 to 3) >= (1, 'x', 2.5)	b true
+2	0	index-of(index-of(('a', 'b'), 0.5), 10) > data((p:*/child::c/c)[last()])	b false
+2	11	//q:a[@xml:id]/following-sibling::p:*['2']	x
+2	0	('a', 'b')[.]	(s a)(s b)
+2	0	starts-with(string(lower-case('xy')), normalize-space(substring-after(0, '10')))	!
+2	0	true() or @p:* = 1	b true
+2	2	boolean(descendant-or-self::a//following-sibling::q:a/parent::p:a)	b false
+2	0	(count(data(..//text()))) ne (count(distinct-values(data(descendant-or-self::comment()))))	b true
+2	8	((/parent::processing-instruction()) except (text()), (for $v0 in (1.5, 2e0, 3) return $v0))	(d 1.5)(n 2)(i 3)
+2	17	subsequence(//@p:*/text() | comment()/ancestor-or-self::q:a, following-sibling::b + 2.)	!
+2	7	boolean(starts-with('é', 'x'))	b false
+2	0	processing-instruction()/@p:*	x
+2	0	p:a/processing-instruction('t')/name() <= index-of((1.5, 2e0, 3), ' x ')	b false
+2	0	substring((count(('a', 'b')) to 1.5e0), max((1 to 3)[1]), avg((1, 'x', 2.5)) mod 0 - 1)	!
+2	1	(../.)[/parent::a = 1] | @m//child::processing-instruction()/* | ancestor-or-self::node()	x 0 1
+2	20	preceding::node()	x 1 4 6 9 11 12 14 16 17
+2	0	(//c)/ancestor::*	x 2 5 6
+2	0	preceding-sibling::c/q:a < 2.	b false
+2	3	normalize-space(string())	s xy
+2	0	(some $v0 in (1.5, 2e0, 3) satisfies false())	b false
+D	<a xmlns:p="urn:p" p:n="yx"><a><?t x?><c p:n="x y  z" xml:id="i1"><?u yx?></c>2<!--x y  z--></a><p:b n="x" p:n="yx"/><!--1--></a><?t 1?>
+2	5	(descendant-or-self::comment()/ancestor-or-self::c/child::node(), id('i1 i3'))	x 5
+2	0	(for $v0 in processing-instruction()/. return ..) != p:*[1] ne 'true'	!
+2	11	boolean(concat('true', '2'))	b true
+2	0	/b//ancestor::p:a/((//text())/ancestor-or-self::a)	x
+2	15	starts-with('x', ' x ')	b false
+2	0	(for $v0 in processing-instruction()//. return /.)	x 0
+2	10	lower-case(name())	s 
+2	0	..//.. > 'xy' or boolean(0.5)	b true
+2	0	starts-with(string(), string-join((a/@p:n)/string(), '-'))	b false
+2	0	../ancestor-or-self::comment()/ancestor-or-self::a	x
+2	8	local-name(//descendant-or-self::c//descendant::processing-instruction('t'))	s 
+2	0	self::b/*//preceding::c >= 'xy'	b false
+2	0	not(true())	b false
+2	12	count(distinct-values((3 to 10)))	i 8
+2	7	/node()[2]//descendant::processing-instruction('t')[processing-instruction()/..]	x
+2	7	(every $v0 in subsequence((1.5, 2e0, 3), 1.5, 0) satisfies 1.5 > 1)	b true
+2	0	round(1)	i 1
+2	0	count(/*/ancestor-or-self::c)	i 0
+2	0	subsequence(../p:*[translate(node()//node()//ancestor::b = 'xy', 'yx', 'abc')], (-1) * (1e1))	x
+2	1	starts-with(namespace-uri(a/q:a), string())	b false
+2	0	string-join((string(3), upper-case('')), '-')	s 3-
+2	6	attribute::c/self::p:a != 'é'	b false
+D	<!--x--><p:a xmlns:p="urn:p" m="10"><b n="3" xml:lang="" xml:id="i1"><!--NaN--></b></p:a>
+2	3	(*:a, (processing-instruction('t')) union (parent::processing-instruction('t')))	x
+2	0	(for $v0 in attribute::p:* return $v0) <= self::p:a/last()	b false
+2	0	starts-with(substring('x y  z', 3), substring-after(/c/../., 'xy'))	b true
+2	7	string-length(concat('true', 'true'))	i 8
+2	0	('abc', ('a', 'b'))	(s abc)(s a)(s b)
+2	0	contains(/processing-instruction('t')//preceding-sibling::c, 'x y  z')	b false
+2	0	(some $v0 in () satisfies true())	b false
+2	2	substring-after(lower-case(''), lower-case('x y  z'))	s 
+2	4	subsequence((3, '1'), string-length(), number(0.5)) != (id('en'))/string()	b false
+2	8	boolean(index-of((1 to 3)[position() > 1], 'true'))	b false
+2	2	//child::p:*	x 2
+2	2	id(substring('it''s', abs(2.)))	x
+2	3	starts-with('0.5', '3')	b false
+2	0	. != /text()//a	b false
+2	6	boolean(//c//descendant-or-self::a/b)	b false
+2	7	descendant-or-self::p:a < 10	b false
+2	4	p:a//b/(//following::p:*)	x
+2	0	empty((1.5, 2e0, 3))	b false
+2	4	(2 to 0) > ..[1] ne ''	!
+2	0	//p:*/self::c	x

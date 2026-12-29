@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NOT an OASIS case. Written for xacml-rust, in the format of the OASIS
+  XACML 3.0 conformance suite, and counted apart from it.
+  Case: XR-legacy-permit-overrides
+  Rests on: XACML 3.0 core specification, C.12
+  Needed because: no OASIS case uses the legacy permit-overrides, which differs from the 3.0 one: a Deny wins over an Indeterminate policy.
+  Kept on purpose: a unit test holds the same rows of the algorithm, and this case alone holds it from the XML of a policy to the XML of the answer.
+-->
+<PolicySet xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" PolicySetId="urn:xacml-rust:conformance:XR-legacy-permit-overrides:policyset" Version="1.0"
+    PolicyCombiningAlgId="urn:oasis:names:tc:xacml:1.0:policy-combining-algorithm:permit-overrides">
+  <Description>An Indeterminate{P} policy, then a Deny: Deny. The 3.0 algorithm gives Indeterminate{DP}.</Description>
+  <Target/>
+  <Policy PolicyId="urn:xacml-rust:conformance:XR-legacy-permit-overrides:error" Version="1.0"
+      RuleCombiningAlgId="urn:oasis:names:tc:xacml:3.0:rule-combining-algorithm:deny-overrides">
+    <Target/>
+    <Rule RuleId="urn:xacml-rust:conformance:XR-legacy-permit-overrides:error:rule" Effect="Permit">
+      <Target>
+        <AnyOf>
+          <AllOf>
+            <Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+              <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">any</AttributeValue>
+              <AttributeDesignator Category="urn:oasis:names:tc:xacml:1.0:subject-category:access-subject"
+                  AttributeId="urn:xacml-rust:conformance:never-there" DataType="http://www.w3.org/2001/XMLSchema#string" MustBePresent="true"/>
+            </Match>
+          </AllOf>
+        </AnyOf>
+      </Target>
+    </Rule>
+  </Policy>
+  <Policy PolicyId="urn:xacml-rust:conformance:XR-legacy-permit-overrides:sure" Version="1.0"
+      RuleCombiningAlgId="urn:oasis:names:tc:xacml:3.0:rule-combining-algorithm:deny-overrides">
+    <Target/>
+    <Rule RuleId="urn:xacml-rust:conformance:XR-legacy-permit-overrides:sure:rule" Effect="Deny">
+    </Rule>
+  </Policy>
+</PolicySet>

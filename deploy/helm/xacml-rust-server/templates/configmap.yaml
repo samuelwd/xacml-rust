@@ -1,0 +1,11 @@
+{{- if .Values.audit.config }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "server.name" . }}-audit
+  labels:
+    {{- include "server.labels" . | nindent 4 }}
+data:
+  audit.json: |-
+    {{- .Values.audit.config | toPrettyJson | nindent 4 }}
+{{- end }}

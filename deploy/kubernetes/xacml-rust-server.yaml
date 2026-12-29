@@ -1,0 +1,190 @@
+# Rendered from deploy/helm/xacml-rust-server by deploy/render.sh. Set your image before you apply it.
+---
+# Source: xacml-rust-server/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: xacml-rust-server
+  labels:
+    app.kubernetes.io/name: xacml-rust-server
+    app.kubernetes.io/instance: xacml-rust-server
+    app.kubernetes.io/version: "0.1.0"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: xacml-rust-server
+      app.kubernetes.io/instance: xacml-rust-server
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - port: decisions
+  # Only the audit log opens connections.
+  egress: []
+
+---
+# Source: xacml-rust-server/templates/poddisruptionbudget.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: xacml-rust-server
+  labels:
+    app.kubernetes.io/name: xacml-rust-server
+    app.kubernetes.io/instance: xacml-rust-server
+    app.kubernetes.io/version: "0.1.0"
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: xacml-rust-server
+      app.kubernetes.io/instance: xacml-rust-server
+
+---
+# Source: xacml-rust-server/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: xacml-rust-server
+  labels:
+    app.kubernetes.io/name: xacml-rust-server
+    app.kubernetes.io/instance: xacml-rust-server
+    app.kubernetes.io/version: "0.1.0"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: xacml-rust-server
+    app.kubernetes.io/instance: xacml-rust-server
+  ports:
+    - name: decisions
+      port: 8080
+      targetPort: decisions
+      appProtocol: https
+
+---
+# Source: xacml-rust-server/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: xacml-rust-server
+  labels:
+    app.kubernetes.io/name: xacml-rust-server
+    app.kubernetes.io/instance: xacml-rust-server
+    app.kubernetes.io/version: "0.1.0"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: xacml-rust-server
+      app.kubernetes.io/instance: xacml-rust-server
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: xacml-rust-server
+        app.kubernetes.io/instance: xacml-rust-server
+        app.kubernetes.io/version: "0.1.0"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # Can read the mounted Secrets.
+        fsGroup: 65532
+        # Otherwise the group can write the files of a volume that is mounted again, and the server
+        # refuses its audit log and spools there.
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      # Longer than the server needs to stop.
+      terminationGracePeriodSeconds: 20
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: xacml-rust-server
+              app.kubernetes.io/instance: xacml-rust-server
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: server
+          image: "registry.example.com/xacml-rust-server:0.1.0"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: XACML_SERVER_TLS_CERT
+              value: /tls/tls.crt
+            - name: XACML_SERVER_TLS_KEY
+              value: /tls/tls.key
+            - name: XACML_SERVER_TOKENS
+              value: /tokens/tokens
+            - name: XACML_SERVER_SHUTDOWN_DELAY
+              value: "5"
+            - name: XACML_SERVER_SHUTDOWN_TIMEOUT
+              value: "5"
+            - name: XACML_SERVER_WATCH_INTERVAL
+              value: "10"
+          ports:
+            - name: decisions
+              containerPort: 8080
+          # These ask the admin listener, also if it's only on the loopback address of the pod.
+          # With on_full "stop" in the audit log, a receiver that is down makes the pod not ready,
+          # and never restarts it.
+          startupProbe:
+            exec:
+              command: [/xacml-rust-server, --health-check, live]
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: [/xacml-rust-server, --health-check, ready]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [/xacml-rust-server, --health-check, live]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            limits:
+              cpu: "2"
+              memory: 2Gi
+            requests:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            # Whole folders: a file that is mounted with subPath never changes.
+            - name: policies
+              mountPath: /policies
+              readOnly: true
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            - name: tokens
+              mountPath: /tokens
+              readOnly: true
+      volumes:
+        - name: policies
+          configMap:
+            name: xacml-policies
+        - name: tls
+          secret:
+            secretName: xacml-tls
+            defaultMode: 0440
+        - name: tokens
+          secret:
+            secretName: xacml-tokens
+            defaultMode: 0440

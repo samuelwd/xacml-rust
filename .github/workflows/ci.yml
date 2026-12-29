@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml names the version and the components.
+      - run: rustup show
+      - run: sh scripts/check.sh
+
+  # Builds and tests the image. Nothing is published: the SBOM is a file of the run.
+  image:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: docker build -f crates/xacml-rust-server/Dockerfile -t xacml-rust-server .
+      - run: sh deploy/test/image.sh xacml-rust-server
+      - run: sh deploy/test/sbom.sh xacml-rust-server sbom.spdx.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbom-${{ matrix.arch }}
+          path: sbom.spdx.json
+
+  # The Compose example, and the Helm chart on a kind cluster.
+  deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sh deploy/test/compose.sh
+      - run: sh deploy/test/tools.sh "$RUNNER_TEMP/tools"
+      - run: PATH="$RUNNER_TEMP/tools:$PATH" bash deploy/test/kubernetes.sh xacml-rust-server

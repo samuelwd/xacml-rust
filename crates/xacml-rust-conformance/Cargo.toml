@@ -1,0 +1,19 @@
+[package]
+name = "xacml-rust-conformance"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Runs the OASIS XACML 3.0 conformance suite against xacml-rust"
+
+[lints]
+workspace = true
+
+[features]
+# Also asks each request in JSON.
+json = ["dep:serde_json", "xacml-rust/json"]
+
+[dependencies]
+roxmltree = { workspace = true }
+serde_json = { workspace = true, optional = true }
+xacml-rust = { workspace = true, features = ["testing"] }

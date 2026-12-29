@@ -1,0 +1,923 @@
+{
+ "source": "opa v1/plugins/logs/mask_test.go",
+ "left out": 0,
+ "cases": [
+  {
+   "note": "erase input",
+   "erase": true,
+   "path": "/input",
+   "event": {
+    "input": {
+     "a": 1
+    }
+   },
+   "expected": {
+    "erased": [
+     "/input"
+    ]
+   }
+  },
+  {
+   "note": "upsert input",
+   "erase": false,
+   "path": "/input",
+   "event": {
+    "input": {
+     "a": 1
+    }
+   },
+   "expected": {
+    "masked": [
+     "/input"
+    ],
+    "input": {
+     "RandoString": "foo"
+    }
+   }
+  },
+  {
+   "note": "erase result",
+   "erase": true,
+   "path": "/result",
+   "event": {
+    "result": "foo"
+   },
+   "expected": {
+    "erased": [
+     "/result"
+    ]
+   }
+  },
+  {
+   "note": "upsert result",
+   "erase": false,
+   "path": "/result",
+   "event": {
+    "result": "foo"
+   },
+   "expected": {
+    "masked": [
+     "/result"
+    ],
+    "result": "upserted"
+   }
+  },
+  {
+   "note": "erase undefined input",
+   "erase": true,
+   "path": "/input/foo",
+   "event": {},
+   "expected": {}
+  },
+  {
+   "note": "erase undefined input: fail unknown object path on",
+   "erase": true,
+   "path": "/input/foo",
+   "event": {},
+   "expected": {}
+  },
+  {
+   "note": "upsert undefined input",
+   "erase": false,
+   "path": "/input/foo",
+   "event": {},
+   "expected": {}
+  },
+  {
+   "note": "upsert undefined input: fail unknown object path on",
+   "erase": false,
+   "path": "/input/foo",
+   "event": {},
+   "expected": {}
+  },
+  {
+   "note": "erase undefined result",
+   "erase": true,
+   "path": "/result/foo",
+   "event": {},
+   "expected": {}
+  },
+  {
+   "note": "erase undefined result: fail unknown object path on",
+   "erase": true,
+   "path": "/result/foo",
+   "event": {},
+   "expected": {}
+  },
+  {
+   "note": "upsert undefined result",
+   "erase": false,
+   "path": "/result/foo",
+   "event": {},
+   "expected": {}
+  },
+  {
+   "note": "upsert undefined result: fail unknown object path on",
+   "erase": false,
+   "path": "/result/foo",
+   "event": {},
+   "expected": {}
+  },
+  {
+   "note": "erase undefined node",
+   "erase": true,
+   "path": "/input/foo",
+   "event": {
+    "input": {
+     "bar": 1
+    }
+   },
+   "expected": {
+    "input": {
+     "bar": 1
+    }
+   }
+  },
+  {
+   "note": "erase undefined node: fail unknown object path on",
+   "erase": true,
+   "path": "/input/foo",
+   "event": {
+    "input": {
+     "bar": 1
+    }
+   },
+   "expected": {
+    "input": {
+     "bar": 1
+    }
+   }
+  },
+  {
+   "note": "upsert undefined node with nil value",
+   "erase": false,
+   "path": "/input/foo",
+   "event": {
+    "input": {
+     "bar": 1
+    }
+   },
+   "expected": {
+    "input": {
+     "bar": 1,
+     "foo": null
+    },
+    "masked": [
+     "/input/foo"
+    ]
+   }
+  },
+  {
+   "note": "upsert undefined node with nil value: fail unknown object path on",
+   "erase": false,
+   "path": "/input/foo",
+   "event": {
+    "input": {
+     "bar": 1
+    }
+   },
+   "expected": {
+    "input": {
+     "bar": 1,
+     "foo": null
+    },
+    "masked": [
+     "/input/foo"
+    ]
+   }
+  },
+  {
+   "note": "upsert undefined node with a value",
+   "erase": false,
+   "path": "/input/foo",
+   "event": {
+    "input": {
+     "bar": 1
+    }
+   },
+   "expected": {
+    "input": {
+     "bar": 1,
+     "foo": "upserted"
+    },
+    "masked": [
+     "/input/foo"
+    ]
+   }
+  },
+  {
+   "note": "erase undefined node-2",
+   "erase": true,
+   "path": "/input/foo/bar",
+   "event": {
+    "input": {
+     "foo": 1
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": 1
+    }
+   }
+  },
+  {
+   "note": "upsert unsupported nested object type (json.Number) #1",
+   "erase": false,
+   "path": "/input/foo/bar",
+   "event": {
+    "input": {
+     "foo": 1
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": 1
+    }
+   }
+  },
+  {
+   "note": "upsert unsupported nested object type (string) #1",
+   "erase": false,
+   "path": "/input/foo/bar",
+   "event": {
+    "input": {
+     "foo": "bar"
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": "bar"
+    }
+   }
+  },
+  {
+   "note": "erase: undefined object: missing key",
+   "erase": true,
+   "path": "/input/foo/bar/baz",
+   "event": {
+    "input": {
+     "foo": {}
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": {}
+    }
+   }
+  },
+  {
+   "note": "upsert: undefined object: missing key, no value",
+   "erase": false,
+   "path": "/input/foo/bar/baz",
+   "event": {
+    "input": {
+     "foo": {}
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": {
+      "bar": {
+       "baz": null
+      }
+     }
+    },
+    "masked": [
+     "/input/foo/bar/baz"
+    ]
+   }
+  },
+  {
+   "note": "upsert: undefined object: missing key, provided value",
+   "erase": false,
+   "path": "/input/foo/bar/baz",
+   "event": {
+    "input": {
+     "foo": {}
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": {
+      "bar": {
+       "baz": 100
+      }
+     }
+    },
+    "masked": [
+     "/input/foo/bar/baz"
+    ]
+   }
+  },
+  {
+   "note": "erase: undefined scalar",
+   "erase": true,
+   "path": "/input/foo/bar/baz",
+   "event": {
+    "input": {
+     "foo": 1
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": 1
+    }
+   }
+  },
+  {
+   "note": "upsert: unsupported nested object type (json.Number) #2",
+   "erase": false,
+   "path": "/input/foo/bar/baz",
+   "event": {
+    "input": {
+     "foo": 1
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": 1
+    }
+   }
+  },
+  {
+   "note": "erase: undefined array: non-int index",
+   "erase": true,
+   "path": "/input/foo/bar/baz",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "note": "upsert: unsupported type: []interface {}",
+   "erase": false,
+   "path": "/input/foo/bar/baz",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "note": "erase: undefined array: negative index",
+   "erase": true,
+   "path": "/input/foo/-1/baz",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "note": "upsert: undefined array: negative index",
+   "erase": false,
+   "path": "/input/foo/-1/baz",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "note": "erase: undefined array: index out of range",
+   "erase": true,
+   "path": "/input/foo/1/baz",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "note": "upsert: unsupported nested object type (array) #1",
+   "erase": false,
+   "path": "/input/foo/1/baz",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "note": "erase: array: remove element",
+   "erase": true,
+   "path": "/input/foo/0",
+   "event": {
+    "input": {
+     "foo": [
+      1
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": []
+    },
+    "erased": [
+     "/input/foo/0"
+    ]
+   }
+  },
+  {
+   "note": "erase: array: remove element with deeper nesting",
+   "erase": true,
+   "path": "/input/foo/0/bar/1",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "bar": [
+        1,
+        2
+       ]
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "bar": [
+        1
+       ]
+      }
+     ]
+    },
+    "erased": [
+     "/input/foo/0/bar/1"
+    ]
+   }
+  },
+  {
+   "note": "erase: array: remove element that does not exist",
+   "erase": true,
+   "path": "/input/foo/0/bar/9",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "bar": [
+        1,
+        2
+       ]
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "bar": [
+        1,
+        2
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "note": "upsert: array: upsert element",
+   "erase": false,
+   "path": "/input/foo/0",
+   "event": {
+    "input": {
+     "foo": [
+      1
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      2
+     ]
+    },
+    "masked": [
+     "/input/foo/0"
+    ]
+   }
+  },
+  {
+   "note": "upsert: array: upsert nested array element",
+   "erase": false,
+   "path": "/input/foo/0/bar/0",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "bar": [
+        1
+       ]
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "bar": [
+        2
+       ]
+      }
+     ]
+    },
+    "masked": [
+     "/input/foo/0/bar/0"
+    ]
+   }
+  },
+  {
+   "note": "upsert: array: upsert element in 2d array",
+   "erase": false,
+   "path": "/input/foo/0/0",
+   "event": {
+    "input": {
+     "foo": [
+      [
+       1
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      [
+       2
+      ]
+     ]
+    },
+    "masked": [
+     "/input/foo/0/0"
+    ]
+   }
+  },
+  {
+   "note": "upsert: array: upsert element that does not exist",
+   "erase": false,
+   "path": "/input/foo/1",
+   "event": {
+    "input": {
+     "foo": [
+      1
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      1
+     ]
+    }
+   }
+  },
+  {
+   "note": "erase: object key",
+   "erase": true,
+   "path": "/input/foo",
+   "event": {
+    "input": {
+     "bar": 1,
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "bar": 1
+    },
+    "erased": [
+     "/input/foo"
+    ]
+   }
+  },
+  {
+   "note": "upsert: object key",
+   "erase": false,
+   "path": "/input/foo",
+   "event": {
+    "input": {
+     "bar": 1,
+     "foo": [
+      {
+       "baz": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "bar": 1,
+     "foo": [
+      {
+       "nabs": 1
+      }
+     ]
+    },
+    "masked": [
+     "/input/foo"
+    ]
+   }
+  },
+  {
+   "note": "erase: object key (multiple)",
+   "erase": true,
+   "path": "/input/bar",
+   "event": {
+    "input": {
+     "bar": 1
+    },
+    "erased": [
+     "/input/foo"
+    ]
+   },
+   "expected": {
+    "input": {},
+    "erased": [
+     "/input/foo",
+     "/input/bar"
+    ]
+   }
+  },
+  {
+   "note": "erase: object key (nested array)",
+   "erase": true,
+   "path": "/input/foo/0/bar",
+   "event": {
+    "input": {
+     "foo": [
+      {
+       "bar": 1,
+       "baz": 2
+      }
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "foo": [
+      {
+       "baz": 2
+      }
+     ]
+    },
+    "erased": [
+     "/input/foo/0/bar"
+    ]
+   }
+  },
+  {
+   "note": "erase input: special character in path",
+   "erase": true,
+   "path": "/input/:path",
+   "event": {
+    "input": {
+     "bar": 1,
+     ":path": "token"
+    }
+   },
+   "expected": {
+    "input": {
+     "bar": 1
+    },
+    "erased": [
+     "/input/:path"
+    ]
+   }
+  },
+  {
+   "note": "upsert input: special character in path",
+   "erase": false,
+   "path": "/input/:path",
+   "event": {
+    "input": {
+     "bar": 1,
+     ":path": "token"
+    }
+   },
+   "expected": {
+    "input": {
+     "bar": 1,
+     ":path": "upserted"
+    },
+    "masked": [
+     "/input/:path"
+    ]
+   }
+  },
+  {
+   "note": "erase array-rooted input element",
+   "erase": true,
+   "path": "/input/0",
+   "event": {
+    "input": [
+     "secret",
+     "public"
+    ]
+   },
+   "expected": {
+    "input": [
+     "public"
+    ],
+    "erased": [
+     "/input/0"
+    ]
+   }
+  },
+  {
+   "note": "erase array-rooted result element",
+   "erase": true,
+   "path": "/result/1",
+   "event": {
+    "result": [
+     "a",
+     "secret",
+     "c"
+    ]
+   },
+   "expected": {
+    "result": [
+     "a",
+     "c"
+    ],
+    "erased": [
+     "/result/1"
+    ]
+   }
+  },
+  {
+   "note": "upsert array-rooted result element",
+   "erase": false,
+   "path": "/result/0",
+   "event": {
+    "result": [
+     "secret",
+     "public"
+    ]
+   },
+   "expected": {
+    "result": [
+     "**REDACTED**",
+     "public"
+    ],
+    "masked": [
+     "/result/0"
+    ]
+   }
+  },
+  {
+   "note": "erase element of array nested under object root",
+   "erase": true,
+   "path": "/input/users/0",
+   "event": {
+    "input": {
+     "users": [
+      "secret",
+      "public"
+     ]
+    }
+   },
+   "expected": {
+    "input": {
+     "users": [
+      "public"
+     ]
+    },
+    "erased": [
+     "/input/users/0"
+    ]
+   }
+  },
+  {
+   "note": "erase array-rooted input element: index out of range",
+   "erase": true,
+   "path": "/input/5",
+   "event": {
+    "input": [
+     "a"
+    ]
+   },
+   "expected": {
+    "input": [
+     "a"
+    ]
+   }
+  },
+  {
+   "note": "erase array-rooted input element: index out of range, fail undefined path on",
+   "erase": true,
+   "path": "/input/5",
+   "event": {
+    "input": [
+     "a"
+    ]
+   },
+   "expected": {
+    "input": [
+     "a"
+    ]
+   }
+  },
+  {
+   "note": "erase array-rooted input element: non-numeric key",
+   "erase": true,
+   "path": "/input/notanindex",
+   "event": {
+    "input": [
+     "a"
+    ]
+   },
+   "expected": {
+    "input": [
+     "a"
+    ]
+   }
+  }
+ ]
+}

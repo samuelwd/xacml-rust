@@ -1,0 +1,7 @@
+# The Rust toolchain every checkout builds with:
+# a fixed release, so rustup's moving stable never changes a pass. Raise it
+# on purpose, in a change of its own.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NOT an OASIS case. Written for xacml-rust, in the format of the OASIS
+  XACML 3.0 conformance suite, and counted apart from it.
+  Case: XR-legacy-deny-overrides
+  Rests on: XACML 3.0 core specification, C.10
+  Needed because: no OASIS case uses the legacy deny-overrides, which differs from the 3.0 one: an Indeterminate policy is a Deny, whatever it could have been.
+  Kept on purpose: a unit test holds the same rows of the algorithm, and this case alone holds it from the XML of a policy to the XML of the answer.
+-->
+<Response xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17">
+  <Result>
+    <Decision>Deny</Decision>
+    <Status>
+      <StatusCode Value="urn:oasis:names:tc:xacml:1.0:status:ok"/>
+    </Status>
+  </Result>
+</Response>

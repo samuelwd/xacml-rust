@@ -1,0 +1,76 @@
+audit-log
+Copyright 2026 samuelwd
+
+Licensed under the Apache License, Version 2.0.
+
+The tests have cases of these projects. None of them is part of the library.
+
+go-audit, https://github.com/axonops/audit
+  commit 01b27a0cf88d74947e104726058f648b8c7f93e6, tests/bdd/features
+  Copyright 2026 AxonOps Limited. Apache License 2.0.
+  Rewritten for this crate in tests/ported/axonops.
+
+Open Policy Agent, https://github.com/open-policy-agent/opa
+  commit 229de47370d1f7b118a06d6cf7108cccdaef9edf, v1/plugins/logs
+  Copyright The OPA Authors. Apache License 2.0.
+  Rewritten in tests/ported/opa.rs; cases in tests/fixtures/ported/opa-mask.json.
+
+Elastic Common Schema, https://github.com/elastic/ecs
+  tag v9.6.0, commit 275f65aabcd2c9ffbb6d6fd47b4e8f60d3145662, generated/csv/fields.csv
+  Copyright 2018-2021 Elasticsearch B.V. Apache License 2.0.
+  A part, as tests/fixtures/ported/ecs-fields.json.
+
+ecs-logging, https://github.com/elastic/ecs-logging
+  commit eabe5290f66632aa3cd7b275907570b1f1d19988, spec/spec.json
+  Copyright Elasticsearch B.V. Apache License 2.0.
+  Unchanged, as tests/fixtures/ported/ecs-logging-spec.json.
+
+opentelemetry-proto, https://github.com/open-telemetry/opentelemetry-proto
+  commit 0373fe874d44dc914aff4d7e9bc1e064d4a10a50, examples/logs.json
+  Copyright The OpenTelemetry Authors. Apache License 2.0.
+  Unchanged, as tests/fixtures/ported/otlp-logs.json.
+
+splunk-library-javalogging, https://github.com/splunk/splunk-library-javalogging
+  commit 19a3ea050f0a849365f8eabd54153c885931c016
+  Copyright Splunk Inc. Apache License 2.0.
+  Rewritten in tests/ported/splunk.rs.
+
+falcosidekick, https://github.com/falcosecurity/falcosidekick
+  commit 84c0f1da4ef33a2f14f42cc8bf7450297927043d, internal/outputs/elasticsearch
+  Copyright 2026 The Falco Authors. Apache License 2.0.
+  Rewritten in tests/ported/falcosidekick.rs.
+
+OCSF schema, https://github.com/ocsf/ocsf-schema
+  version 1.10.0. Copyright OCSF. Apache License 2.0.
+  A part, as tests/fixtures/ocsf/schema.json.
+
+go-syslog, https://github.com/leodido/go-syslog
+  commit 3fd54b1cd30355a667471a294fa4eb981c4eaea1, rfc5424 and octetcounting
+  Copyright (c) 2018 Leonardo Di Donato. MIT License, below.
+  Cases in tests/fixtures/ported/rfc5424.json and octetcounting.json.
+
+cefevent, https://github.com/kamushadenes/cefevent
+  commit c85e51dfac47a78544e8e6d78168bfaff4d5c72c, cefevent
+  Copyright (c) 2016 Kamus Hadenes. MIT License, below.
+  Rewritten in tests/ported/cefevent.rs; a part, as
+  tests/fixtures/ported/cef-extensions.json.
+
+The MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

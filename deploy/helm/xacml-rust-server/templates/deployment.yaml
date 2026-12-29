@@ -1,0 +1,247 @@
+{{- include "server.check" . -}}
+{{- $values := .Values -}}
+{{- $auditBytes := include "server.auditBytes" . | int64 -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "server.name" . }}
+  labels:
+    {{- include "server.labels" . | nindent 4 }}
+spec:
+  {{- if not $values.autoscaling.enabled }}
+  replicas: {{ $values.replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "server.selector" . | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "server.labels" . | nindent 8 }}
+        {{- with $values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if or $values.podAnnotations $values.audit.config }}
+      annotations:
+        {{- if $values.audit.config }}
+        # The server reads it when it starts, so a change needs new pods.
+        checksum/audit: {{ toJson $values.audit.config | sha256sum }}
+        {{- end }}
+        {{- with $values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # Can read the mounted Secrets.
+        fsGroup: 65532
+        # Otherwise the group can write the files of a volume that is mounted again, and the server
+        # refuses its audit log and spools there.
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      # Longer than the server needs to stop.
+      terminationGracePeriodSeconds: {{ add (index $values.settings "shutdown-delay") (index $values.settings "shutdown-timeout") (max 5 (index $values.settings "shutdown-timeout")) 5 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "server.selector" . | nindent 14 }}
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: server
+          image: {{ include "server.image" . | quote }}
+          imagePullPolicy: {{ $values.image.pullPolicy }}
+          env:
+            {{- if $values.tls.secret }}
+            - name: XACML_SERVER_TLS_CERT
+              value: /tls/tls.crt
+            - name: XACML_SERVER_TLS_KEY
+              value: /tls/tls.key
+            {{- else }}
+            - name: XACML_SERVER_INSECURE_LISTEN
+              value: "true"
+            {{- end }}
+            {{- if $values.tls.clientCASecret }}
+            - name: XACML_SERVER_CLIENT_CA
+              value: /client-ca/ca.crt
+            {{- end }}
+            {{- if $values.tokens.secret }}
+            - name: XACML_SERVER_TOKENS
+              value: /tokens/tokens
+            {{- end }}
+            {{- if $values.metrics.enabled }}
+            - name: XACML_SERVER_ADMIN_LISTEN
+              value: 0.0.0.0:8181
+            - name: XACML_SERVER_INSECURE_ADMIN_LISTEN
+              value: "true"
+            {{- end }}
+            {{- if $values.audit.config }}
+            - name: XACML_SERVER_AUDIT_CONFIG
+              value: /audit/config/audit.json
+            {{- end }}
+            {{- if $values.mallocArenaMax }}
+            - name: MALLOC_ARENA_MAX
+              value: {{ $values.mallocArenaMax | int64 | quote }}
+            {{- end }}
+            {{- range $name, $value := $values.settings }}
+            - name: XACML_SERVER_{{ $name | upper | replace "-" "_" }}
+              value: {{ if kindIs "float64" $value }}{{ $value | int64 | quote }}{{ else }}{{ $value | quote }}{{ end }}
+            {{- end }}
+          ports:
+            - name: decisions
+              containerPort: 8080
+            {{- if $values.metrics.enabled }}
+            - name: admin
+              containerPort: 8181
+            {{- end }}
+          # These ask the admin listener, also if it's only on the loopback address of the pod.
+          # With on_full "stop" in the audit log, a receiver that is down makes the pod not ready,
+          # and never restarts it.
+          startupProbe:
+            exec:
+              command: [/xacml-rust-server, --health-check, live]
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: [/xacml-rust-server, --health-check, ready]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [/xacml-rust-server, --health-check, live]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml $values.resources | nindent 12 }}
+          volumeMounts:
+            # Whole folders: a file that is mounted with subPath never changes.
+            - name: policies
+              mountPath: /policies
+              readOnly: true
+            {{- if $values.policies.referencesConfigMap }}
+            - name: references
+              mountPath: /policies/references
+              readOnly: true
+            {{- end }}
+            {{- if $values.tls.secret }}
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            {{- end }}
+            {{- if $values.tls.clientCASecret }}
+            - name: client-ca
+              mountPath: /client-ca
+              readOnly: true
+            {{- end }}
+            {{- if $values.tokens.secret }}
+            - name: tokens
+              mountPath: /tokens
+              readOnly: true
+            {{- end }}
+            {{- if $values.audit.config }}
+            - name: audit-config
+              mountPath: /audit/config
+              readOnly: true
+            {{- end }}
+            {{- if $values.audit.secret }}
+            - name: audit-secrets
+              mountPath: /audit/secrets
+              readOnly: true
+            {{- end }}
+            {{- if or $values.audit.volume $auditBytes }}
+            - name: audit-data
+              mountPath: /audit/data
+            {{- end }}
+      volumes:
+        - name: policies
+          {{- if $values.policies.configMap }}
+          configMap:
+            name: {{ $values.policies.configMap }}
+          {{- else }}
+          {{- toYaml $values.policies.volume | nindent 10 }}
+          {{- end }}
+        {{- with $values.policies.referencesConfigMap }}
+        - name: references
+          configMap:
+            name: {{ . }}
+        {{- end }}
+        {{- with $values.tls.secret }}
+        - name: tls
+          secret:
+            secretName: {{ . }}
+            defaultMode: 0440
+        {{- end }}
+        {{- with $values.tls.clientCASecret }}
+        - name: client-ca
+          secret:
+            secretName: {{ . }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- with $values.tokens.secret }}
+        - name: tokens
+          secret:
+            secretName: {{ . }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if $values.audit.config }}
+        - name: audit-config
+          configMap:
+            name: {{ include "server.name" . }}-audit
+        {{- end }}
+        {{- with $values.audit.secret }}
+        - name: audit-secrets
+          secret:
+            secretName: {{ . }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if $values.audit.volume }}
+        - name: audit-data
+          {{- toYaml $values.audit.volume | nindent 10 }}
+        {{- else if $auditBytes }}
+        # A pod that writes more is evicted, so this is an eighth more than audit.config allows.
+        - name: audit-data
+          emptyDir:
+            sizeLimit: {{ $auditBytes }}
+        {{- end }}
+      {{- with $values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -1,0 +1,85 @@
+#![cfg_attr(all(feature = "decision", feature = "ocsf", feature = "syslog-tls"), doc = include_str!("../README.md"))]
+#![cfg_attr(
+    not(all(feature = "decision", feature = "ocsf", feature = "syslog-tls")),
+    doc = "Audit records and decision logs for Rust services. The \
+           [README](https://github.com/samuelwd/audit-log-rust#readme) has an example."
+)]
+// What only some features read.
+#![cfg_attr(
+    not(all(
+        feature = "decision",
+        feature = "ocsf",
+        feature = "ecs",
+        feature = "cef",
+        feature = "leef",
+        feature = "splunk",
+        feature = "elasticsearch",
+        feature = "otlp",
+        feature = "syslog-tls"
+    )),
+    allow(dead_code, unused_imports)
+)]
+
+mod builder;
+mod catalog;
+mod chain;
+#[cfg(feature = "decision")]
+mod decision;
+mod destination;
+mod disk;
+mod event;
+mod file;
+mod format;
+#[cfg(feature = "forward")]
+mod forward;
+#[cfg(all(
+    any(fuzzing, test),
+    feature = "decision",
+    feature = "ocsf",
+    feature = "ecs",
+    feature = "cef",
+    feature = "leef",
+    feature = "syslog"
+))]
+#[doc(hidden)]
+pub mod fuzzing;
+mod json;
+mod log;
+mod path;
+mod privacy;
+mod record;
+mod secrets;
+mod sink;
+mod status;
+mod text;
+mod time;
+mod worker;
+
+pub use builder::{Builder, StartError};
+pub use catalog::{Catalog, CatalogError, Category, EventType, Field, Severity};
+pub use chain::{Checkpoint, CheckpointError, Problem, Verified, VerifyError, verify};
+#[cfg(feature = "decision")]
+pub use decision::{
+    CALLER_REFUSED, DATA_CHANGED, DECIDED, Decision, Document, Effect, LOADED, POLICY_CHANGED,
+    POLICY_DELETED, STARTED, STOPPED, decision_server_events,
+};
+pub use destination::{Destination, Item, OnFull};
+pub use event::{Event, Outcome, Party, RecordId, Trace, TraceError};
+pub use file::{LogFile, Sync, rotated_files};
+pub use format::Format;
+#[cfg(feature = "elasticsearch")]
+pub use forward::elasticsearch::Elasticsearch;
+#[cfg(feature = "http")]
+pub use forward::http::Endpoint;
+#[cfg(feature = "splunk")]
+pub use forward::splunk::Splunk;
+#[cfg(feature = "syslog")]
+pub use forward::syslog::Syslog;
+#[cfg(feature = "forward")]
+pub use forward::{Delivery, Fate, Spool, Transport};
+pub use log::{AuditLog, ChainEnd, Logger, Refused, Shutdown};
+pub use path::{Path, PathError};
+pub use privacy::{HashKey, Privacy};
+pub use record::Service;
+pub use status::{DestinationStatus, LastTrouble, Status, Trouble};
+pub use text::Text;

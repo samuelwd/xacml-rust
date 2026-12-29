@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NOT an OASIS case. Written for xacml-rust, in the format of the OASIS
+  XACML 3.0 conformance suite, and counted apart from it.
+  Case: XR-address-bags
+  Rests on: XACML 3.0 core specification, A.3.10
+  Needed because: no OASIS case calls a bag function of ipAddress or dnsName.
+-->
+<Policy xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" PolicyId="urn:xacml-rust:conformance:XR-address-bags:policy" Version="1.0"
+    RuleCombiningAlgId="urn:oasis:names:tc:xacml:3.0:rule-combining-algorithm:deny-overrides">
+  <Description>Permit if bags of addresses and names have the right size and give up their one value.</Description>
+  <Target/>
+  <Rule RuleId="urn:xacml-rust:conformance:XR-address-bags:rule" Effect="Permit">
+    <Condition>
+      <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:and">
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:integer-equal">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:ipAddress-bag-size">
+            <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:ipAddress-bag">
+              <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:ipAddress">192.0.2.7</AttributeValue>
+              <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:ipAddress">[2001:db8::1]</AttributeValue>
+            </Apply>
+          </Apply>
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#integer">2</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:integer-equal">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:ipAddress-bag-size">
+            <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:ipAddress-bag">
+            </Apply>
+          </Apply>
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#integer">0</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:3.0:function:string-from-ipAddress">
+            <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:ipAddress-one-and-only">
+              <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:ipAddress-bag">
+                <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:ipAddress">192.0.2.7</AttributeValue>
+              </Apply>
+            </Apply>
+          </Apply>
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">192.0.2.7</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:integer-equal">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:dnsName-bag-size">
+            <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:dnsName-bag">
+              <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:dnsName">www.example.com</AttributeValue>
+              <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:dnsName">*.example.org</AttributeValue>
+            </Apply>
+          </Apply>
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#integer">2</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:integer-equal">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:dnsName-bag-size">
+            <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:dnsName-bag">
+            </Apply>
+          </Apply>
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#integer">0</AttributeValue>
+        </Apply>
+        <Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+          <Apply FunctionId="urn:oasis:names:tc:xacml:3.0:function:string-from-dnsName">
+            <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:dnsName-one-and-only">
+              <Apply FunctionId="urn:oasis:names:tc:xacml:2.0:function:dnsName-bag">
+                <AttributeValue DataType="urn:oasis:names:tc:xacml:2.0:data-type:dnsName">www.example.com</AttributeValue>
+              </Apply>
+            </Apply>
+          </Apply>
+          <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">www.example.com</AttributeValue>
+        </Apply>
+      </Apply>
+    </Condition>
+  </Rule>
+</Policy>

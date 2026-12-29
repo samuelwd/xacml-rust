@@ -1,0 +1,41 @@
+# Changelog
+
+This project follows [Semantic Versioning](https://semver.org). Before 1.0, a minor version can contain breaking API changes.
+
+## 0.1.0
+
+First release.
+
+### Records
+
+- `Catalog` with the event types of the application and their details: texts, integers, Booleans, and lists of texts
+- `Event::decision`, with the Cargo feature `decision`, and the [event types of a decision server](docs/audit-log.md#decision-servers). The details `decision_id`, `index`, `answer`, and `advice` have what the caller was told.
+- `Decision::erased` and `Decision::masked` name [what the application removed](docs/audit-log.md#what-the-application-removes) from the input or result.
+- `Event::repeats` [counts equal events](docs/audit-log.md#repeated-events) in one record each minute.
+- W3C `traceparent`, request ID, and a UUID for each record
+- Formats: JSON, OPA's decision log event, OCSF 1.10.0, ECS 9.6.0, CEF, and LEEF 2.0
+
+### Privacy
+
+- `Privacy` allows, masks, or hashes values [by path](docs/audit-log.md#privacy). A decision's subject, action, resource, input, and result are left out by default.
+- [Secrets](docs/audit-log.md#secrets) with a known name or form are replaced with `[secret]`.
+
+### Destinations
+
+- Standard output, any `Write`, and files with rotation
+- HTTP, OPA's decision log service, Splunk HTTP Event Collector, Elasticsearch, and OTLP/HTTP
+- Syslog over TLS, TCP, and Unix sockets. `Syslog::longest_message` limits a message to 8,000 bytes by default.
+- `Transport` for [your own](docs/audit-log.md#your-own-transport)
+
+### Delivery
+
+- `Spool` keeps records on disk over an outage and a restart. Syslog has no confirmation, so it can still lose some.
+- Retries with backoff and `Retry-After`. Records over which a receiver fails repeatedly are [set aside](docs/audit-log.md#records-set-aside), and `refused_records` keeps those that it will never take.
+- `OnFull::Drop` counts lost records and reports them to every destination. `OnFull::Stop` returns an error from `record`.
+- `record_and_wait` returns once the record is [kept](docs/audit-log.md#confirmation).
+- `status` and `ready` for [metrics and readiness checks](docs/audit-log.md#status-and-errors)
+
+### Hash chain
+
+- `LogFile::chain` adds a [SHA-256 chain](docs/audit-log.md#hash-chain) over rotated files and restarts. Checkpoints go to the other destinations.
+- `verify` and `examples/verify.rs` find changed, removed, added, and moved lines.

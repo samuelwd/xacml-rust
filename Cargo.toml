@@ -1,0 +1,65 @@
+# Workspace members share a lockfile and build directory.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Copies of other repositories, which are workspaces of their own.
+exclude = ["vendor"]
+
+# Less debug information in dev builds: line tables only for the
+# workspace's crates (backtraces keep file and line), none for
+# dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependencies optimised in debug builds, the workspace's crates left
+# unoptimised: tests spend most of their time in the dependencies.
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+audit-log = { path = "vendor/audit-log", default-features = false }
+authzen-rust = { path = "vendor/authzen-rust/crates/authzen-rust" }
+authzen-rust-conformance = { path = "vendor/authzen-rust/crates/authzen-rust-conformance" }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.23.1"
+http-body-util = "0.1.5"
+hyper = "1.13.1"
+hyper-util = "0.1.22"
+libc = "0.2.192"
+num-bigint = { version = "0.5.1", default-features = false }
+num-traits = { version = "0.2.19", default-features = false }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+regex-automata = "0.4.19"
+roxmltree = "0.21.2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_core = "1.0.230"
+serde_json = "1.0.157"
+tokio = "1.55.0"
+tokio-rustls = { version = "0.26.6", default-features = false }
+tower-service = "0.3.3"
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json"] }
+unicode-normalization = "0.1.26"
+x509-cert = { version = "0.3.2", default-features = false }
+xacml-rust = { path = "crates/xacml-rust" }
+
+# Benchmarks and the conformance runner are judged by what they measure.
+[profile.release]
+debug = "line-tables-only"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+# `clippy.toml` says which, and why.
+disallowed_methods = "deny"
+dbg_macro = "deny"
+todo = "deny"

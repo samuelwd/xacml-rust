@@ -1,0 +1,10 @@
+# For pods with 1 GiB of memory (docs/deployment.md, "Sizes"):
+#   helm install ... --values deploy/helm/xacml-rust-server/sizes/1g.yaml
+# Without it, an attack with large requests can exceed the limit.
+mallocArenaMax: 2
+settings:
+  threads: 1
+resources:
+  limits:
+    cpu: "1"
+    memory: 1Gi

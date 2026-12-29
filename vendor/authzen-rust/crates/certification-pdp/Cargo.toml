@@ -1,0 +1,27 @@
+[package]
+name = "certification-pdp"
+version = "0.0.0"
+edition.workspace = true
+license = "Apache-2.0"
+rust-version.workspace = true
+description = "A PDP with the fixture of the AuthZEN certification scenario, for the OpenID conformance suite"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+authzen-rust = { path = "../authzen-rust", features = ["server"] }
+base64 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+jsonwebtoken = { workspace = true, features = ["use_pem"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+
+[dev-dependencies]
+authzen-rust = { path = "../authzen-rust", features = ["client", "server"] }
