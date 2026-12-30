@@ -11,6 +11,7 @@
 - [Hash chain](#hash-chain): [verify](#verify), [checkpoints](#checkpoints)
 - [SIEMs](#siems): [Splunk](#splunk), [Elasticsearch](#elasticsearch), [OpenTelemetry Collector](#opentelemetry-collector), [IBM QRadar](#ibm-qradar), [ArcSight](#arcsight), [Microsoft Sentinel](#microsoft-sentinel), [Google SecOps](#google-secops), [Datadog](#datadog), [OPA decision log service](#opa-decision-log-service)
 - [Kubernetes](#kubernetes)
+- [FIPS mode](fips.md)
 - [Performance](#performance)
 - [What's tested](#whats-tested)
 
@@ -267,7 +268,7 @@ A path is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into the reco
 
 Names are compared byte for byte. HTTP header names have no fixed case, so convert them to lowercase before you put them in an input. The names of members above an allowed, masked, or hashed value are written: `mask("/decision/input/users/*/email")` writes the names of the members of `users`.
 
-The hash key has at least 32 bytes: `openssl rand -hex 32`. Keep it from the readers of the log, who could otherwise hash guesses and compare. A reader who can also send requests can do so without the key: a request with the guess gives its hash. Neither the mode of the key's file nor that of a credential's file is checked: make them readable for the service alone.
+The hash key has at least 32 bytes: `openssl rand -hex 32`. Its file has at most 1 MiB. Keep it from the readers of the log, who could otherwise hash guesses and compare. A reader who can also send requests can do so without the key: a request with the guess gives its hash. Neither the mode of the key's file nor that of a credential's file is checked: make them readable for the service alone.
 
 ### What the application removes
 
@@ -472,8 +473,9 @@ Destination::transport(Topic(client)).name("topic").spool(Spool::new("/var/lib/a
 | `dropped` | Dropped because the queue or spool was full, or lost in a damaged spool |
 | `refused` | Records that the receiver will never take, also those in `refused_records` |
 | `skipped` | Events that the format has no form for |
-| `failing` | Whether the last attempt failed, or the destination's thread panicked |
+| `failing` | Whether the last attempt failed, the destination's thread panicked, or values are written as [`[unhashed]`](fips.md#when-the-module-fails-later) |
 | `trouble` | The last `Trouble`, and its time |
+| `fips_error` | The text of the last `Trouble::Fips`, which says which check of the module failed |
 | `chain` | Last line of a chained file |
 
 | `Trouble` | Cause |
@@ -489,6 +491,7 @@ Destination::transport(Topic(client)).name("topic").spool(Spool::new("/var/lib/a
 | `Refused` | The receiver refused records for their content |
 | `Unconfirmed` | No acknowledgment from Splunk in time |
 | `Answer` | The answer can't be read |
+| `Fips` | The OpenSSL FIPS module can't be used. See [FIPS mode](fips.md#when-the-module-fails-later). |
 
 For a readiness check, call `Logger::ready`. It returns the error that `record` would return now.
 
@@ -507,6 +510,7 @@ For a readiness check, call `Logger::ready`. It returns the error that `record` 
 | `Settings` | A setting of a destination, such as `http://` to another host without `plain_http`, a credential file that can't be read, or a spool that is smaller than two of the longest records |
 | `Open` | A file or spool can't be opened, or another process has it |
 | `Thread` | The operating system has no more threads |
+| `Fips` | The OpenSSL FIPS module can't be used. See [FIPS mode](fips.md). |
 
 ## Failures
 
@@ -576,7 +580,7 @@ match verify(&files, &[kept])? {
 
 `Verified::first` is the number of the first line. If it's above 1, the lines before it aren't in the files that were read: they were in older files, or somebody removed them. `verify` can't tell which.
 
-[`verify`](../examples/verify.rs) reads the log and its rotated files, and returns the first problem, with the file and line, in `VerifyError::Broken`. A file that can't be read is `VerifyError::Io`.
+[`verify`](../examples/verify.rs) reads the log and its rotated files, and returns the first problem, with the file and line, in `VerifyError::Broken`. A file that can't be read is `VerifyError::Io`. In [FIPS mode](fips.md), `VerifyError::Fips` says that the hashes couldn't be checked.
 
 | Problem | Cause |
 |---|---|
@@ -713,11 +717,11 @@ One thread makes the records of all destinations, so its speed limits the whole 
 - **Figures:** the median of five rounds. For the calls, that's the median of each round's percentile.
 - **Not measured:** receivers over a network, several destinations, several calling threads, and `Sync::Always`
 
-To repeat it, run `cargo bench --all-features --bench cost`.
+To repeat it, run `cargo bench --features decision,ocsf,forward --bench cost`.
 
 ## What's tested
 
-- 498 tests and the 16 examples in the API comments run on each change. 236 of the tests come from other projects, in `tests/ported`. [NOTICE](../NOTICE) has their sources and licenses.
+- 508 tests and the 16 examples in the API comments run on each change. 236 of the tests come from other projects, in `tests/ported`. [NOTICE](../NOTICE) has their sources and licenses.
 - Formats: OCSF against the JSON schema of version 1.10.0, ECS against its field list, OPA against events recorded from OPA 1.22.2, OTLP against the example of `opentelemetry-proto`, and syslog messages against a strict reader that passes the cases of `go-syslog`
 - Real receivers (`tests/live/run.sh`): Elasticsearch 9.6.0, the OpenTelemetry Collector 0.167.0, rsyslog 8.2504.0, and syslog-ng 4.8.1, each of which stores every record, and [`ocsf-server`](https://github.com/ocsf/ocsf-server), which reports no error or warning for the OCSF events. rsyslog and syslog-ng run with their default limit for the length of a message.
 - Splunk: a stand-in made from Splunk's documentation, not Splunk itself

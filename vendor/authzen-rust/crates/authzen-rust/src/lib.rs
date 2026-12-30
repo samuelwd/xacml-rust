@@ -5,8 +5,10 @@
 //! |---|---|
 //! | None | Types, a strict JSON parser, and metadata validation. No async runtime. |
 //! | `server` | [`server`]: the HTTPS binding over your [`Pdp`](server::Pdp), as a tower `Service` |
+//! | `server-fips` | The same server, with the cryptography of page tokens from an OpenSSL [FIPS module][fips]. Replaces `server` |
 //! | `client` | [`client`]: an async and a [blocking](client::blocking::Client) client |
 //! | `signed-metadata` | Verification of `signed_metadata` in the client |
+//! | `fips` | Nothing. A build with it and `server`, `client`, or `signed-metadata` fails |
 //!
 //! ```
 //! use authzen_rust::{EvaluationRequest, ParseErrorCode};
@@ -32,9 +34,22 @@
 //!
 //! [spec]: https://openid.net/specs/authorization-api-1_0.html
 //! [guide]: https://github.com/samuelwd/authzen-rust/blob/main/docs/guide.md
+//! [fips]: https://github.com/samuelwd/authzen-rust/blob/main/docs/fips.md
 //! [reference]: https://github.com/samuelwd/authzen-rust/blob/main/docs/reference.md
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+
+// The FIPS build may contain no other cryptography, used or not.
+#[cfg(all(feature = "fips", feature = "server"))]
+compile_error!(
+    "the feature `fips` can't be used with `server`, whose page tokens don't use the FIPS \
+     module: use `server-fips` in its place"
+);
+#[cfg(all(feature = "fips", feature = "client"))]
+compile_error!(
+    "the feature `fips` can't be used with `client` or `signed-metadata`, whose TLS and \
+     signatures don't use the FIPS module"
+);
 
 mod batch;
 mod error;
@@ -46,11 +61,11 @@ mod search;
 
 #[cfg(feature = "client")]
 pub mod client;
-#[cfg(feature = "server")]
+#[cfg(any(feature = "server", feature = "server-fips"))]
 pub mod server;
 
 pub use serde_json;
-#[cfg(feature = "server")]
+#[cfg(any(feature = "server", feature = "server-fips"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "server")))]
 pub use {bytes, http, http_body, tower_service};
 

@@ -11,9 +11,10 @@ use crate::catalog::own;
 use crate::destination::{Ack, End, Item};
 use crate::json::Charset;
 use crate::log::{Line, Message, Shared};
+use crate::primitives::{self, Unready};
 use crate::record::{Record, Recorder};
 use crate::status::hold;
-use crate::{Event, Format, Outcome};
+use crate::{Event, Format, Outcome, RecordId};
 
 /// How often the log's thread looks for events while there are some now and then.
 const LOOK: Duration = Duration::from_millis(5);
@@ -57,6 +58,8 @@ pub(crate) struct Worker {
     told: Vec<Option<Instant>>,
     /// Of how many records that each lost each of the others was told.
     told_others: Vec<Vec<u64>>,
+    /// Records went out without a hash, as none can be made.
+    unhashed: bool,
 }
 
 impl Worker {
@@ -69,6 +72,7 @@ impl Worker {
             repeated_bytes: 0,
             told: vec![None; destinations],
             told_others: vec![vec![0; destinations]; destinations],
+            unhashed: false,
         }
     }
 
@@ -114,6 +118,21 @@ impl Worker {
         }
     }
 
+    /// Makes a record, and tells the destinations if it lacks a hash.
+    fn record(&mut self, event: &Event, id: RecordId, time: SystemTime) -> Record {
+        let record = self.recorder.record(event, id, time);
+        if let Some(unready) = self.recorder.unhashed.take() {
+            self.unhashed = true;
+            self.tell_hashes(Some(&unready));
+        }
+        record
+    }
+
+    fn tell_hashes(&self, unready: Option<&Unready>) {
+        let lines = self.shared.destinations.iter();
+        lines.for_each(|line| line.state.hashes(unready));
+    }
+
     fn take(&mut self, message: Message) {
         let Message {
             event,
@@ -127,7 +146,7 @@ impl Worker {
         // One that a caller waits for is written by itself: counted, it would be safe only
         // a minute later.
         let counted = event.is_counted() && ack.is_none() && !self.is_first(&event, time);
-        let record = (!counted).then(|| self.recorder.record(&event, id, time));
+        let record = (!counted).then(|| self.record(&event, id, time));
         // An input holds memory until here.
         drop(event);
         self.shared
@@ -184,6 +203,11 @@ impl Worker {
 
     /// What it does by itself: the counted repetitions, and the dropped records.
     fn chores(&mut self, last: bool) {
+        // Looked for here, as no event comes that would show it while all are refused.
+        if self.unhashed && primitives::ready().is_ok() {
+            self.unhashed = false;
+            self.tell_hashes(None);
+        }
         let mut due = Vec::new();
         let bytes = &mut self.repeated_bytes;
         self.repeated.retain(|_, repeated| {
@@ -200,7 +224,7 @@ impl Worker {
             !last
         });
         for (event, time) in due {
-            let record = self.recorder.record(&event, self.shared.ids.next(), time);
+            let record = self.record(&event, self.shared.ids.next(), time);
             let _moving = hold(&self.shared.moving);
             self.shared
                 .repeated
@@ -243,9 +267,7 @@ impl Worker {
                 .outcome(Outcome::Failure)
                 .detail("destination", loser.state.name.clone())
                 .detail("records", owed);
-            let record = self
-                .recorder
-                .record(&event, shared.ids.next(), SystemTime::now());
+            let record = self.record(&event, shared.ids.next(), SystemTime::now());
             let Some(bytes) = self.render(&record, line) else {
                 continue;
             };
@@ -300,9 +322,7 @@ impl Worker {
                 continue;
             }
             let event = chain.event(line.state.name.clone());
-            let record = self
-                .recorder
-                .record(&event, shared.ids.next(), SystemTime::now());
+            let record = self.record(&event, shared.ids.next(), SystemTime::now());
             let _moving = hold(&shared.moving);
             for other in others() {
                 if let Some(bytes) = self.render(&record, other) {

@@ -2,7 +2,7 @@
 //! second the log writes.
 //!
 //! ```sh
-//! cargo bench --all-features --bench cost
+//! cargo bench --features decision,ocsf,forward --bench cost
 //! ```
 
 use std::hint::black_box;

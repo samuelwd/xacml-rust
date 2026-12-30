@@ -69,6 +69,7 @@ The suite uses 212 of the 253 functions in the specification, and 116 of them in
 | Load errors | Unknown elements, type errors, circular references, and documents over a limit |
 | Step limit | An evaluation that runs out of steps never returns `Permit`, with any combining algorithm |
 | JSON | Requests of the JSON Profile compared with the same requests in XML, every member missing, repeated, renamed, or `null`, and responses |
+| Dependencies | The library is built only from packages without cryptography or random number generation |
 | Command line | Output, error messages, and exit codes of the `xacml-rust` program |
 | [HTTP server](server.md) | The program over real sockets: status codes, media types, slow and oversized requests, connection and queue limits, shares of clients, turns at the threads, memory for bodies in small pieces, reloads under load and with one invalid part, client certificates that expire or whose CA is replaced, bearer tokens, host names, requests from web pages, Unix sockets, shutdown, and logs. For the [audit log](audit-log.md): what records have and leave out, loads and refused callers, and full queues with `drop` and `stop`. Every conformance case must get the same response as from the library. For [AuthZEN](authzen.md), the conformance suite of authzen-rust, obligations, and the limits that a batch shares. |
 | Documentation | The Rust examples in the README, the guide, and the API documentation |
@@ -114,7 +115,7 @@ The programs that compare XPath expressions are in [tools/xpath](../tools/xpath/
 
 ## Comparison with a second evaluator
 
-`tests/it/specification.rs` has a second evaluator, written from the text of the core specification, that evaluates every rule in order. The test compares its decisions and number of obligations with those of xacml-rust, for 1,500 generated policies with 6 requests each. They cover targets, conditions, nested policy sets, the combining algorithms, obligations, custom functions that fail, custom data types, integers of more than 64 bits, `current-time`, and combined decisions.
+`tests/it/specification.rs` has a second evaluator, written from the text of the core specification, that evaluates every rule in order. The test compares its decisions and number of obligations with those of xacml-rust, for 1,500 generated policies with 6 requests each. They cover targets, conditions, nested policy sets, the combining algorithms, obligations, custom functions that fail, custom data types, integers of more than 64 bits, `current-time`, and combined decisions. The test also compares `Outcome::covered_error` with the errors that the second evaluator meets, and with those that it finds when it evaluates every rule and never stops early.
 
 To compare more policies:
 

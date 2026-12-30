@@ -10,9 +10,10 @@ use crate::catalog::own;
 use crate::chain::{self, Checkpoint, LONGEST_LINE, Problem};
 use crate::destination::Item;
 use crate::disk::{self, DiskFile};
+use crate::primitives::Unready;
 use crate::sink::{Done, Sink};
 use crate::status::State;
-use crate::{Event, Trouble, time};
+use crate::{Event, time};
 
 /// When `fdatasync` is called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,10 +236,10 @@ impl FileSink {
             io::Error::new(io::ErrorKind::InvalidData, text)
         };
         let tail = match last_line(file, self.len)? {
-            Some(line) => Some(Checkpoint::from(chain::read(&line).map_err(broken)?)),
+            Some(line) => Some(Checkpoint::from(chain::read(&line)?.map_err(broken)?)),
             // Nothing was written since the rotation, and `.head` may be older than the
             // last line before it if the power failed.
-            None => match last_rotated(&self.settings.path) {
+            None => match last_rotated(&self.settings.path)? {
                 Some(Ok(link)) => Some(link.into()),
                 Some(Err(Problem::NoChain)) | None => None,
                 Some(Err(problem)) if head.is_none() => return Err(broken(problem)),
@@ -422,10 +423,16 @@ impl FileSink {
         self.buffer.clear();
         self.ends.clear();
         let mut chain = self.chain.clone();
+        let mut hashed = Ok(());
         for item in items {
             let start = self.buffer.len();
             if self.settings.chain {
-                chain::append(&mut self.buffer, &item.bytes, &mut chain);
+                hashed = chain::append(&mut self.buffer, &item.bytes, &mut chain);
+                if hashed.is_err() {
+                    // No line goes out without its hash. This one comes again, and the ones
+                    // before it are written.
+                    break;
+                }
             } else {
                 self.buffer.extend_from_slice(&item.bytes);
                 self.buffer.push(b'\n');
@@ -447,6 +454,9 @@ impl FileSink {
                 break;
             }
         }
+        if self.ends.is_empty() {
+            return Ok(hashed?);
+        }
         let before = (self.len, self.chain.clone());
         let written = self.write_buffer();
         let lines = self.unsettled(&before);
@@ -455,7 +465,7 @@ impl FileSink {
         } else {
             done.safe += lines;
         }
-        written
+        written.and_then(|()| Ok(hashed?))
     }
 
     /// How many lines were written since then.
@@ -485,10 +495,9 @@ impl FileSink {
         self.len += end as u64;
         if self.settings.chain {
             let start = whole.checked_sub(2).map_or(0, |last| self.ends[last]);
-            let last = chain::read(self.buffer[start..end].trim_ascii_end());
-            self.chain = last
-                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?
-                .into();
+            // Its hash isn't made again: the line is in the file, whatever comes.
+            let last = chain::appended(self.buffer[start..end].trim_ascii_end());
+            self.chain = last.ok_or(io::ErrorKind::InvalidData)?.into();
             self.write_head();
         }
         self.unsynced.get_or_insert((Instant::now(), 0)).1 += whole as u64;
@@ -546,13 +555,14 @@ fn take_name(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// The last line of the rotated files that has something to say.
-fn last_rotated(path: &Path) -> Option<Result<chain::Link, Problem>> {
-    rotated(path).iter().rev().find_map(|(_, path)| {
+fn last_rotated(path: &Path) -> Result<Option<Result<chain::Link, Problem>>, Unready> {
+    let last = rotated(path).iter().rev().find_map(|(_, path)| {
         let mut file = disk::open_to_read(path).ok()?;
         let len = file.len().ok()?;
         let good = end_of_lines(&mut file, len).ok()?;
         Some(chain::read(&last_line(&mut file, good).ok()??))
-    })
+    });
+    last.transpose()
 }
 
 /// The files that a log was rotated into, the oldest first.
@@ -675,10 +685,6 @@ impl Sink for FileSink {
         if self.settings.chain {
             state.set_chain(&self.chain);
         }
-    }
-
-    fn trouble(&self) -> Trouble {
-        Trouble::Write
     }
 }
 

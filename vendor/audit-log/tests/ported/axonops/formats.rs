@@ -2,14 +2,16 @@
 
 use std::time::Duration;
 
+#[cfg(feature = "http")]
+use audit_log::Endpoint;
 use audit_log::{
-    Destination, Endpoint, Event, Format, LogFile, Outcome, Party, Service, StartError, Syslog,
-    Trouble,
+    Destination, Event, Format, LogFile, Outcome, Party, Service, StartError, Syslog, Trouble,
 };
 use serde_json::Value;
 
 use super::{auditor, builder, markers, numbered, user_create, write};
 use crate::common::{Folder, Gate, LONG, records, wait};
+#[cfg(feature = "http")]
 use crate::server::{Http, Reply, listen, ok};
 
 fn text(format: Format, service: Service, event: Event) -> String {
@@ -273,10 +275,12 @@ mod multi_output_fanout {
         Destination::file(LogFile::new(folder.path("audit.log")))
     }
 
+    #[cfg(feature = "http")]
     fn web(server: &Http) -> Destination {
         Destination::http_lines(Endpoint::new(server.url("http"))).linger(Duration::from_millis(50))
     }
 
+    #[cfg(feature = "http")]
     fn received(server: &Http) -> Vec<Value> {
         let lines = |body: String| -> Vec<Value> {
             body.lines()
@@ -290,6 +294,7 @@ mod multi_output_fanout {
             .collect()
     }
 
+    #[cfg(feature = "http")]
     #[test]
     fn event_delivered_to_all_three_outputs_simultaneously() {
         let (folder, server) = (Folder::new(), Http::new(None, |_, _| ok("")));
@@ -315,6 +320,7 @@ mod multi_output_fanout {
         assert!(seen.lock().unwrap()[0].contains("\"marker\":\"three\""));
     }
 
+    #[cfg(feature = "http")]
     #[test]
     fn multiple_events_delivered_to_all_outputs() {
         let (folder, server) = (Folder::new(), Http::new(None, |_, _| ok("")));
@@ -331,6 +337,7 @@ mod multi_output_fanout {
         assert_eq!(markers(&received(&server)), numbered(20));
     }
 
+    #[cfg(feature = "http")]
     #[test]
     fn webhook_failure_does_not_block_file_delivery() {
         let (folder, server) = (
@@ -420,6 +427,7 @@ mod multi_output_fanout {
         assert_eq!(markers(&bad.records()), numbered(10));
     }
 
+    #[cfg(feature = "http")]
     #[test]
     fn all_fields_present_in_both_file_and_webhook_output() {
         let (folder, server) = (Folder::new(), Http::new(None, |_, _| ok("")));
@@ -436,6 +444,7 @@ mod multi_output_fanout {
         assert_eq!(records(&folder.path("audit.log")), received(&server));
     }
 
+    #[cfg(feature = "http")]
     fn auditor_of(one: Destination, two: Destination) -> audit_log::AuditLog {
         builder().to(one).to(two).start().unwrap()
     }

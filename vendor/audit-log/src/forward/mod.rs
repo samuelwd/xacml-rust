@@ -179,7 +179,7 @@ impl Forwarder {
     ) -> Result<Self, StartError> {
         let prepared = remote.transport.prepare(service, format);
         prepared.map_err(|problem| StartError::Settings(name.to_owned(), problem))?;
-        let failed = |error| StartError::Open(name.to_owned(), error);
+        let failed = |error| StartError::open(name.to_owned(), error);
         let spool = remote
             .spool
             .clone()

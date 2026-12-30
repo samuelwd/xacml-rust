@@ -389,13 +389,12 @@ impl Backoff {
     }
 
     pub fn next(&mut self) -> Duration {
-        use std::hash::BuildHasher as _;
         let full = self
             .first
             .saturating_mul(1 << self.attempts.min(16))
             .min(self.longest);
         self.attempts = self.attempts.saturating_add(1);
-        let random = std::hash::RandomState::new().hash_one(self.attempts) % 512;
+        let random = crate::primitives::jitter() % 512;
         full / 1024 * (512 + u32::try_from(random).unwrap_or_default())
     }
 

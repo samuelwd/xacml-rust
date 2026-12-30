@@ -4,53 +4,15 @@ use std::fs;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use audit_log::{AuditLog, Destination, Endpoint, Service, StartError, Trouble};
+#[cfg(feature = "decision")]
+use audit_log::{AuditLog, Service};
+use audit_log::{Destination, Endpoint, StartError, Trouble};
 use serde_json::Value;
 
-use crate::common::{Folder, LONG, builder, catalog, event, records, wait};
-use crate::server::{Certificates, Http, Reply, Request, ok};
-
-/// Short waits, and all that is there in one batch.
-pub fn quick(destination: Destination) -> Destination {
-    let short = Duration::from_millis(2);
-    destination
-        .linger(Duration::from_millis(100))
-        .retry(short, short * 4)
-}
-
-pub fn start(destination: Destination) -> AuditLog {
-    start_as_it_is(quick(destination))
-}
-
-/// All of so many records go in one batch, however slowly they come.
-pub fn start_batch(destination: Destination, records: usize) -> AuditLog {
-    start_as_it_is(quick(destination).batch(records, 1 << 20).linger(LONG))
-}
-
-fn start_as_it_is(destination: Destination) -> AuditLog {
-    let service = Service::new("doors", "1.2.3")
-        .host("node-1")
-        .instance("pod-7")
-        .label("region", "eu-1");
-    AuditLog::builder(service)
-        .catalog(catalog())
-        .to(destination)
-        .start()
-        .unwrap()
-}
-
-pub fn give(log: &AuditLog, count: i64) {
-    for number in 0..count {
-        log.logger().record(event(number)).unwrap();
-    }
-}
-
-pub fn numbers<'v>(records: impl IntoIterator<Item = &'v Value>) -> Vec<i64> {
-    records
-        .into_iter()
-        .map(|record| record["details"]["number"].as_i64().unwrap())
-        .collect()
-}
+use crate::common::{Folder, LONG, builder, event, records, wait};
+#[cfg(feature = "decision")]
+use crate::server::quick;
+use crate::server::{Certificates, Http, Reply, Request, give, numbers, ok, start, start_batch};
 
 fn array(request: &Request) -> Vec<i64> {
     numbers(request.json().as_array().unwrap())

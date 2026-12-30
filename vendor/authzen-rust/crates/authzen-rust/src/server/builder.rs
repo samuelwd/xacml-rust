@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use http::HeaderValue;
 use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
 use super::page::Pager;
 use super::service::{Document, PdpService, Shared};
-use super::{Limits, Pdp};
+use super::{Limits, Pdp, primitives};
 use crate::{Api, InvalidUrl, Metadata, PdpIdentifier, Scheme};
 
 /// Settings that can't work together, or can't work at all.
@@ -41,7 +42,7 @@ pub struct PdpServiceBuilder<P> {
     signed_metadata: Option<String>,
     metadata_max_age: Duration,
     challenge: String,
-    page_token_key: Option<[u8; 32]>,
+    page_token_key: Option<Zeroizing<[u8; 32]>>,
 }
 
 impl<P> fmt::Debug for PdpServiceBuilder<P> {
@@ -162,12 +163,16 @@ impl<P: Pdp> PdpServiceBuilder<P> {
     /// one refuses the tokens of the other.
     #[must_use]
     pub fn page_token_key(mut self, key: [u8; 32]) -> Self {
-        self.page_token_key = Some(key);
+        self.page_token_key = Some(Zeroizing::new(key));
         self
     }
 
     /// Checks the settings and builds the service.
+    ///
+    /// With the feature `server-fips`, it first checks that the OpenSSL FIPS
+    /// module is the default of the process, and returns an error if not.
     pub fn build(self) -> Result<PdpService<P>, BuildError> {
+        primitives::ready().map_err(|e| BuildError(e.to_string()))?;
         let fail = |why: &str| Err(BuildError(why.to_string()));
         let limits = self.limits;
         for (name, zero) in [
@@ -250,11 +255,7 @@ impl<P: Pdp> PdpServiceBuilder<P> {
         };
         let key = match self.page_token_key {
             Some(key) => key,
-            None => {
-                let mut key = [0; 32];
-                getrandom::fill(&mut key).map_err(|e| BuildError(format!("no random key: {e}")))?;
-                key
-            }
+            None => primitives::random_key().map_err(|e| BuildError(e.to_string()))?,
         };
         let requests = Arc::new(Semaphore::new(limits.max_concurrent_requests));
         let threads = Arc::new(Semaphore::new(limits.max_concurrent_requests / 2));

@@ -110,7 +110,7 @@ audit-include = /details/error
 |---|---|---|
 | `destinations` | [Destinations](#members-of-a-destination), at least one | Required |
 | `include`, `mask`, `hash` | Paths whose values are [written, replaced with `[masked]`, or hashed](../vendor/audit-log/docs/audit-log.md#privacy). `mask` wins over `hash`, and `hash` over `include`. | None |
-| `hash_key` | File with the key for `hash`, of at least 32 bytes. Required for `hash`. | None |
+| `hash_key` | File with the key for `hash`, of at least 32 bytes. The file can have at most 1 MiB. Required for `hash`. | None |
 | `attributes` | Attributes as for `--audit-attribute`. Without them, a path below `/decision/input` is an error. | None |
 | `labels` | Object with up to 16 texts for each record, written as they are | None |
 | `instance` | Name of this server for each record | A random ID |

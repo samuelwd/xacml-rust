@@ -103,7 +103,7 @@ echo "ok: values that the chart refuses"
 
 echo "== Cluster"
 quietly kind create cluster --name "$cluster" --image "$node" --config deploy/test/kind.yaml --wait 120s
-docker tag "$image" registry.example.com/xacml-rust-server:0.1.0
+docker tag "$image" registry.example.com/xacml-rust-server:0.1.1
 docker image inspect "$python" > /dev/null 2>&1 || docker pull --quiet "$python"
 # Docker's containerd image store has one platform of an image, and saves the list of all if it isn't
 # told which. containerd in the nodes then misses the others. Older versions can't be told.
@@ -111,10 +111,10 @@ platform=()
 if docker save --help | grep -q -- --platform; then
   platform=(--platform "linux/$(docker version --format '{{.Server.Arch}}')")
 fi
-docker save "${platform[@]}" --output "$work/images.tar" registry.example.com/xacml-rust-server:0.1.0 "$python"
+docker save "${platform[@]}" --output "$work/images.tar" registry.example.com/xacml-rust-server:0.1.1 "$python"
 quietly kind load image-archive --name "$cluster" "$work/images.tar"
 rm "$work/images.tar"
-docker rmi registry.example.com/xacml-rust-server:0.1.0 > /dev/null
+docker rmi registry.example.com/xacml-rust-server:0.1.1 > /dev/null
 
 mkdir "$work/server" "$work/client" "$work/policies"
 names=(xacml-rust-server xacml-rust-server.pdp xacml-rust-server.pdp.svc)

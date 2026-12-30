@@ -56,7 +56,7 @@ Other errors, such as division by zero or a `LookupError`, also make the rule or
 | `Permit`, and a `Deny` rule that failed | `Indeterminate` |
 | `Permit`, and a `Permit` rule that failed | `Permit` |
 
-`outcome.status` has the [status code](reference.md#status-codes) and message for an `Indeterminate`. For the other decisions the code is `Ok`, even if a rule failed.
+`outcome.status` has the [status code](reference.md#status-codes) and message for an `Indeterminate`. For the other decisions the code is `Ok`, even if a rule failed. `outcome.covered_error` then has the first error. [Deny access after any error](guide.md#deny-access-after-any-error) describes what it includes.
 
 ## Evaluation steps
 
@@ -83,7 +83,7 @@ A comparison with a `CustomFunction` or a custom data type isn't indexed. A `Cus
 
 An index is built for a `Policy` or `PolicySet` with at least six such rules or children. Rules and policies that don't fit in the [size limit](reference.md#limits) are evaluated without it.
 
-The decision, status, obligations, and `outcome.policies` are the same with and without the index. `outcome.steps` is lower, because skipped rules and policies aren't counted.
+The decision, status, obligations, `outcome.covered_error`, and `outcome.policies` are the same with and without the index. `outcome.steps` is lower, because skipped rules and policies aren't counted.
 
 ### Attribute index
 

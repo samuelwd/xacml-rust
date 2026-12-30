@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
 use super::http::{Client, Endpoint};
 use crate::event::to_hex;
+use crate::primitives::sha256;
 use crate::{Delivery, Fate, Format, Item, Service, Transport, Trouble};
 
 /// An Elasticsearch data stream, which gets each record as a document with the names
@@ -100,7 +100,10 @@ impl Transport for Sender {
         for item in items {
             // A data stream takes no other action. An application may take the ID from its
             // caller: by the ID alone, a second record would count as there already.
-            let hash = to_hex(&Sha256::digest(item.bytes())[..8]);
+            let Ok(hash) = sha256(&[item.bytes()]) else {
+                return Delivery::Again(Trouble::Fips, None);
+            };
+            let hash = to_hex(&hash[..8]);
             body.extend_from_slice(
                 format!("{{\"create\":{{\"_id\":\"{}-{hash}\"}}}}\n", item.id()).as_bytes(),
             );

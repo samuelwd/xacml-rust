@@ -83,6 +83,64 @@ pub struct Outcome {
     /// [`return_policy_ids`](crate::Request::return_policy_ids) is set. The
     /// decision of each can differ from [`Outcome::decision`] (section 5.48).
     pub policies: Vec<Arc<PolicyName>>,
+    /// The first error that a combining algorithm covered, if any.
+    ///
+    /// It's `Some` if at least one rule, policy, or policy set was evaluated to
+    /// `Indeterminate`, and [`Outcome::decision`] still isn't
+    /// [`Decision::Indeterminate`]. For example, `permit-unless-deny` returns
+    /// `Permit` when a `Deny` rule fails. The decision itself doesn't depend on
+    /// this field. For [`Decision::Indeterminate`] it's `None`, because
+    /// [`Outcome::status`] has the error. If several failed, it's the error of the
+    /// rule or policy that became `Indeterminate` first, which isn't always the
+    /// first error inside that rule or policy.
+    ///
+    /// To deny access after any such error, check it beside the decision. It
+    /// can't tell you about:
+    ///
+    /// - Rules and policies that the algorithm didn't reach. `permit-overrides`,
+    ///   `deny-unless-permit`, and `first-applicable` stop at the first `Permit`.
+    ///   What follows is never tried, so an error in it isn't found, and the order
+    ///   of the rules decides whether this field is `Some`. `deny-overrides`,
+    ///   `permit-unless-deny`, and `first-applicable` stop at the first `Deny` in
+    ///   the same way.
+    /// - An error inside a target or condition whose result is the same without it,
+    ///   such as one argument of `or` that fails when another is true. The same
+    ///   applies to the target of a policy that fails when no rule of the policy
+    ///   applies.
+    ///
+    /// The [guide](https://github.com/samuelwd/xacml-rust/blob/main/docs/guide.md#deny-access-after-any-error)
+    /// lists the algorithms for which a `Permit` means that every rule was tried.
+    /// [`Response::to_xml`] and the JSON format don't include this field.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xacml_rust::{Decision, Pdp, Request};
+    ///
+    /// // A Deny rule that needs the attribute `suspended`.
+    /// let pdp = Pdp::builder().root(r#"
+    ///     <Policy xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" PolicyId="p" Version="1.0"
+    ///         RuleCombiningAlgId="urn:oasis:names:tc:xacml:3.0:rule-combining-algorithm:permit-unless-deny">
+    ///       <Target/>
+    ///       <Rule RuleId="suspended" Effect="Deny"><Target><AnyOf><AllOf>
+    ///         <Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+    ///           <AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">yes</AttributeValue>
+    ///           <AttributeDesignator AttributeId="suspended" MustBePresent="true"
+    ///             Category="urn:oasis:names:tc:xacml:1.0:subject-category:access-subject"
+    ///             DataType="http://www.w3.org/2001/XMLSchema#string"/>
+    ///         </Match>
+    ///       </AllOf></AnyOf></Target></Rule>
+    ///     </Policy>"#).build()?;
+    /// let outcome = pdp.decide(&Request::new())?;
+    /// assert_eq!(outcome.decision, Decision::Permit);
+    ///
+    /// let is_granted = outcome.is_unconditional_permit() && outcome.covered_error.is_none();
+    /// assert!(!is_granted);
+    /// let missing = outcome.covered_error.unwrap().missing.unwrap();
+    /// assert_eq!(missing.id, "suspended");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub covered_error: Option<Status>,
     /// The number of steps that the evaluation took. It doesn't count rules and
     /// policies that an index skipped, or the work to split a request into
     /// several decisions.
@@ -94,6 +152,8 @@ impl Outcome {
     ///
     /// Use this if you don't enforce obligations. A PEP must deny access if it
     /// doesn't recognize an obligation or can't enforce it (section 7.2.1).
+    ///
+    /// It doesn't look at [`Outcome::covered_error`].
     pub fn is_unconditional_permit(&self) -> bool {
         self.decision == Decision::Permit && self.obligations.is_empty()
     }
@@ -106,6 +166,7 @@ impl Outcome {
             advice: Vec::new(),
             attributes: Vec::new(),
             policies: Vec::new(),
+            covered_error: None,
             steps: 0,
         }
     }

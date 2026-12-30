@@ -12,6 +12,7 @@ use crate::builder::Builder;
 use crate::destination::{Ack, Destination, Queue};
 use crate::event::Ids;
 use crate::json::Charset;
+use crate::primitives::Unready;
 use crate::status::{State, hold};
 use crate::time::after;
 use crate::{Catalog, Checkpoint, Event, Format, Privacy, RecordId, Service, Status};
@@ -122,7 +123,7 @@ impl Shared {
         privacy: &Privacy,
         most: (usize, usize),
         destinations: &[Destination],
-    ) -> Self {
+    ) -> Result<Self, Unready> {
         let _ = privacy;
         #[cfg(feature = "decision")]
         let wanted = |name| privacy.wants(&["decision", name]);
@@ -133,8 +134,8 @@ impl Shared {
             charset: destination.charset,
             longest: destination.longest,
         };
-        Shared {
-            ids: Ids::new(),
+        Ok(Shared {
+            ids: Ids::new()?,
             kinds: catalog.names(),
             most: most.0,
             most_bytes: most.1,
@@ -154,7 +155,7 @@ impl Shared {
             #[cfg(feature = "decision")]
             result: wanted("result"),
             destinations: destinations.iter().map(line).collect(),
-        }
+        })
     }
 
     /// Names the log's thread, once it runs.

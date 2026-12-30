@@ -14,12 +14,13 @@
 
 mod written;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 
 use xacml_rust::{
     Arguments, Attribute, Attributes, CurrentTime, CustomDataType, CustomFunction, DataType, Decision, ExpressionType,
-    ExpressionValue, FunctionError, Integer, InvalidValue, Pdp, Request, Value, category,
+    ExpressionValue, FunctionError, Integer, InvalidValue, Outcome, Pdp, Request, Value, category,
 };
 
 use crate::differential::{Random, number};
@@ -221,6 +222,8 @@ struct Asked<'r> {
     /// How often the request says that it is noon.
     noons: usize,
     current_time: CurrentTime,
+    /// How many rules, policies and sets were "Indeterminate" so far.
+    unknown: Cell<usize>,
 }
 
 /// `None` is "Indeterminate".
@@ -379,6 +382,38 @@ impl Policy {
     }
 
     fn verdict(&self, asked: &Asked<'_>) -> Verdict {
+        let verdict = self.value(asked);
+        asked.unknown.set(asked.unknown.get() + usize::from(matches!(verdict, Verdict::Indeterminate { .. })));
+        verdict
+    }
+
+    /// Whether this or anything in it is "Indeterminate", also what an algorithm
+    /// never comes to. What is in a policy whose target doesn't match is no
+    /// part of the decision.
+    fn has_unknown(&self, asked: &Asked<'_>) -> bool {
+        let inside = match self {
+            Policy::Group { target, children, .. } if matches(target, asked) != Some(false) => &children[..],
+            _ => &[],
+        };
+        matches!(self.verdict(asked), Verdict::Indeterminate { .. })
+            || inside.iter().any(|child| child.has_unknown(asked))
+    }
+
+    /// Whether a Permit of this means that all in it was tried: no algorithm in
+    /// it ends at a Permit.
+    fn tries_all_for_a_permit(&self) -> bool {
+        match self {
+            Policy::Rule(..) => true,
+            Policy::Group { algorithm, children, .. } => {
+                matches!(
+                    algorithm,
+                    Algorithm::DenyOverrides | Algorithm::PermitUnlessDeny | Algorithm::OnlyOneApplicable
+                ) && children.iter().all(Policy::tries_all_for_a_permit)
+            }
+        }
+    }
+
+    fn value(&self, asked: &Asked<'_>) -> Verdict {
         match self {
             // 7.11, table 4.
             Policy::Rule(permit, target, condition, duties) => match matches(target, asked) {
@@ -475,22 +510,30 @@ fn unless(winning: bool, children: &[Policy], asked: &Asked<'_>) -> Verdict {
     Verdict::Decided(!winning, others)
 }
 
-/// The decision, and the number of obligations.
-type Answer = (Decision, usize);
+/// The decision, the number of obligations, and whether an algorithm covered
+/// an error.
+type Answer = (Decision, usize, bool);
 
-fn answer(verdict: Verdict) -> Answer {
+fn answer(root: &Policy, asked: &Asked<'_>) -> Answer {
+    let verdict = root.verdict(asked);
+    let covered = asked.unknown.get() > 0;
     match verdict {
-        Verdict::NotApplicable => (Decision::NotApplicable, 0),
-        Verdict::Decided(true, duties) => (Decision::Permit, duties),
-        Verdict::Decided(false, duties) => (Decision::Deny, duties),
-        Verdict::Indeterminate { .. } => (Decision::Indeterminate, 0),
+        Verdict::NotApplicable => (Decision::NotApplicable, 0, covered),
+        Verdict::Decided(true, duties) => (Decision::Permit, duties, covered),
+        Verdict::Decided(false, duties) => (Decision::Deny, duties, covered),
+        Verdict::Indeterminate { .. } => (Decision::Indeterminate, 0, false),
     }
+}
+
+fn found(outcome: &Outcome) -> Answer {
+    (outcome.decision, outcome.obligations.len(), outcome.covered_error.is_some())
 }
 
 /// The Multiple Decision Profile, 4.
 fn one_for_all(answers: &[Answer]) -> Answer {
-    let is_one = answers.iter().all(|one| *one == (answers[0].0, 0));
-    if is_one { answers[0] } else { (Decision::Indeterminate, 0) }
+    let is_one = answers.iter().all(|one| (one.0, one.1) == (answers[0].0, 0));
+    let covered = answers.iter().any(|one| one.2);
+    if is_one { (answers[0].0, 0, covered) } else { (Decision::Indeterminate, 0, false) }
 }
 
 impl Given {
@@ -544,11 +587,25 @@ fn the_engine_decides_as_the_specification_says() {
             let resources: Vec<Vec<Given>> = (0..several).map(|_| written::given(&mut random, 0)).collect();
             let other = written::given(&mut random, 1);
             let noons = if random.chance(50) { 0 } else { 1 + random.below(5) / 4 };
-            let verdict = |resource: &Vec<Given>| {
-                let attributes = resource.iter().chain(&other).collect();
-                answer(root.verdict(&Asked { attributes, noons, current_time }))
+            let asked = |resource| {
+                let attributes = std::iter::chain(resource, &other).collect();
+                Asked { attributes, noons, current_time, unknown: Cell::new(0) }
             };
-            let mut expected: Vec<Answer> = resources.iter().map(verdict).collect();
+            let mut expected: Vec<Answer> = resources.iter().map(|resource| answer(&root, &asked(resource))).collect();
+            // Held to an evaluation that ends nowhere: every error that is told
+            // of is there, and the ones that are not are of what was never tried.
+            for (resource, (decision, _, covered)) in resources.iter().zip(&expected) {
+                if *decision == Decision::Indeterminate {
+                    continue;
+                }
+                let has_unknown = root.has_unknown(&asked(resource));
+                assert!(has_unknown || !covered, "case {case}\n{xml}");
+                if *decision == Decision::Permit && root.tries_all_for_a_permit() {
+                    assert_eq!(has_unknown, *covered, "case {case}\n{xml}");
+                    *seen.entry("covered, all tried".into()).or_default() += usize::from(*covered);
+                }
+                *seen.entry("never tried".into()).or_default() += usize::from(has_unknown && !covered);
+            }
             let mut request = request(&resources, &other, noons);
             request.combined_decision = random.chance(40);
             if request.combined_decision {
@@ -556,26 +613,26 @@ fn the_engine_decides_as_the_specification_says() {
             }
             for (way, pdp) in pdps.iter().enumerate() {
                 let response = pdp.respond(&request).unwrap();
-                let found: Vec<Answer> =
-                    response.results.iter().map(|one| (one.decision, one.obligations.len())).collect();
+                let all: Vec<Answer> = response.results.iter().map(found).collect();
                 let what = || format!("case {case}, way {way}, {current_time:?}\n{xml}\n{request:#?}");
-                assert!(found == expected, "found {found:?}, not {expected:?}: {}", what());
+                assert!(all == expected, "found {all:?}, not {expected:?}: {}", what());
                 if several == 1 {
                     let one = pdp.decide(&request).unwrap();
-                    assert_eq!((one.decision, one.obligations.len()), expected[0], "{}", what());
+                    assert_eq!(found(&one), expected[0], "{}", what());
                 }
             }
-            for (decision, duties) in expected {
+            for (decision, duties, covered) in expected {
                 let combined = if request.combined_decision { ", combined" } else { "" };
                 *seen.entry(format!("{decision:?}{combined}")).or_default() += 1;
                 *seen.entry("with obligations".into()).or_default() += usize::from(duties > 0);
+                *seen.entry(format!("covered{combined}")).or_default() += usize::from(covered);
             }
         }
     }
     println!("{seen:?}");
     if count >= 1000 {
-        assert_eq!(seen.len(), 9, "{seen:?}");
-        assert!(seen.values().all(|times| *times as u64 > count / 10), "{seen:?}");
+        assert_eq!(seen.len(), 13, "{seen:?}");
+        assert!(seen.values().all(|times| *times as u64 > count / 15), "{seen:?}");
     }
 }
 

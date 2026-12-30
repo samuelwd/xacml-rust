@@ -8,8 +8,7 @@ use audit_log::{Destination, Elasticsearch, Endpoint, Format, Splunk, StartError
 use serde_json::{Value, json};
 
 use crate::common::{Folder, LONG, builder, records, wait};
-use crate::http::{give, numbers, start, start_batch};
-use crate::server::{Http, Reply, ok};
+use crate::server::{Http, Reply, give, numbers, ok, start, start_batch};
 
 #[test]
 fn elasticsearch_takes_each_document_or_not() {

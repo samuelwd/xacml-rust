@@ -13,7 +13,9 @@ use serde_json::Value;
 
 use super::{auditor, builder, markers, numbered, user_create, write};
 use crate::common::{LONG, wait};
-use crate::server::{Certificates, Stream, listen};
+#[cfg(feature = "syslog-tls")]
+use crate::server::Certificates;
+use crate::server::{Stream, listen};
 
 const NO_TIME: Duration = Duration::from_millis(100);
 
@@ -195,6 +197,7 @@ mod syslog_output {
         assert_eq!(all_markers(&seen.wait(10)), numbered(10));
     }
 
+    #[cfg(feature = "syslog-tls")]
     fn tls(server: Arc<rustls::ServerConfig>) -> (Seen, String) {
         let seen = Seen::default();
         let reader = seen.clone();
@@ -202,6 +205,7 @@ mod syslog_output {
         (seen, format!("localhost:{}", address.port()))
     }
 
+    #[cfg(feature = "syslog-tls")]
     #[test]
     fn deliver_event_over_tls_with_ca_certificate() {
         let certificates = Certificates::new();
@@ -213,6 +217,7 @@ mod syslog_output {
         assert_eq!(all_markers(&seen.wait(1)), ["0"]);
     }
 
+    #[cfg(feature = "syslog-tls")]
     #[test]
     fn deliver_event_over_mtls_with_client_certificate() {
         let certificates = Certificates::new();
@@ -250,6 +255,7 @@ mod syslog_output {
         assert_eq!(record["time"], parts(&message)[1]);
     }
 
+    #[cfg(feature = "syslog-tls")]
     #[test]
     fn invalid_ca_certificate_rejected_at_construction() {
         let certificates = Certificates::new();
@@ -273,6 +279,7 @@ mod syslog_output {
                 "{address}"
             );
         }
+        #[cfg(feature = "syslog-tls")]
         assert!(refused(Syslog::tls("siem.example")).contains("<host>:<port>"));
     }
 
@@ -444,6 +451,7 @@ mod syslog_output {
         assert!(seen.wait(1)[0].len() > 3000);
     }
 
+    #[cfg(feature = "syslog-tls")]
     fn untrusted(certificates: &Certificates, server: Arc<rustls::ServerConfig>) {
         let (seen, address) = tls(server);
         let log = auditor(quick(
@@ -458,18 +466,21 @@ mod syslog_output {
         assert_eq!((log.shutdown(NO_TIME).records, seen.all().len()), (1, 0));
     }
 
+    #[cfg(feature = "syslog-tls")]
     #[test]
     fn syslog_tls_rejects_an_expired_server_certificate() {
         let certificates = Certificates::new();
         untrusted(&certificates, certificates.expired("localhost"));
     }
 
+    #[cfg(feature = "syslog-tls")]
     #[test]
     fn syslog_tls_rejects_a_wrong_cn_server_certificate() {
         let certificates = Certificates::new();
         untrusted(&certificates, certificates.server("other.example", false));
     }
 
+    #[cfg(feature = "syslog-tls")]
     #[test]
     fn syslog_new_returns_bounded_under_a_stalled_tls_handshake() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

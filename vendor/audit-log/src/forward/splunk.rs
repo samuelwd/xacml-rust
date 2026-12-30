@@ -95,7 +95,10 @@ impl Sender {
             settings,
             json: true,
             metadata: Map::new(),
-            channel: Ids::new().next().to_string(),
+            channel: Ids::new()
+                .unwrap_or_else(|unready| unready.never())
+                .next()
+                .to_string(),
             pending: None,
         }
     }
@@ -240,6 +243,8 @@ impl Transport for Sender {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
     use crate::{Severity, Text};
 
@@ -259,8 +264,14 @@ mod tests {
 
     /// A sender that waits for the acknowledgment of the record 1, with nothing at the address.
     fn waiting(since: Instant) -> Sender {
-        let token = std::env::temp_dir().join(format!("audit-log-token-{}", std::process::id()));
-        std::fs::write(&token, "x").unwrap();
+        // Written once: another test would read it empty while this one writes it.
+        static TOKEN: LazyLock<std::path::PathBuf> = LazyLock::new(|| {
+            let name = format!("audit-log-token-{}", std::process::id());
+            let token = std::env::temp_dir().join(name);
+            std::fs::write(&token, "x").unwrap();
+            token
+        });
+        let token = &*TOKEN;
         let mut sender = Sender::new(Splunk::new(Endpoint::new("http://127.0.0.1:1"), token));
         sender.client.prepare().unwrap();
         sender.pending = Some(Pending {

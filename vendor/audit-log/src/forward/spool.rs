@@ -147,7 +147,7 @@ impl Spooled {
         }
         numbers.sort_unstable();
         let position = fs::read_to_string(folder.join("position")).ok();
-        let position = position.and_then(|text| read_position(&text));
+        let position = position.map(|text| read_position(&text)).transpose()?;
         let mut files = Files {
             header: format!("audit-log spool 1 {format}\n").into_bytes(),
             folder,
@@ -166,7 +166,7 @@ impl Spooled {
             lost: 0,
         };
         // After the last one that was delivered, as its number may be in `position`.
-        let (first, mut at) = position.unwrap_or((0, 0));
+        let (first, mut at) = position.flatten().unwrap_or((0, 0));
         for number in numbers {
             if number == first {
                 at = files.take_over(number, at)?;
@@ -227,19 +227,22 @@ impl Spooled {
     /// changed.
     pub fn keep_aside<'i>(
         &self,
-        items: impl ExactSizeIterator<Item = &'i Item>,
+        mut items: impl ExactSizeIterator<Item = &'i Item>,
         state: &State,
     ) -> bool {
         let mut files = hold(&self.files);
         let records = items.len() as u64;
         let mut bytes = files.header.clone();
-        items.for_each(|item| encode(&mut bytes, item));
+        let encoded = items.try_for_each(|item| encode(&mut bytes, item));
         let more = records > files.aside;
         let path = files.folder.join(ASIDE);
         let kept = if records == 0 {
             fs::remove_file(&path)
         } else {
-            disk::replace(&path, &bytes, true)
+            encoded
+                .inspect_err(|why| state.noted(state.unready(why)))
+                .map_err(io::Error::from)
+                .and_then(|()| disk::replace(&path, &bytes, true))
         };
         // If one that is settled can't be taken out, it's sent again after a restart.
         if kept.is_err() && more {
@@ -261,7 +264,11 @@ impl Spooled {
             return false;
         }
         let mut out = Vec::new();
-        items.iter().for_each(|item| encode(&mut out, item));
+        let encoded = items.iter().try_for_each(|item| encode(&mut out, item));
+        if let Err(why) = encoded {
+            state.noted(state.unready(&why));
+            return false;
+        }
         // The last segment is never removed.
         let next = files.segments.back().map_or(0, |last| last.number) + 1;
         let written = files
@@ -295,7 +302,17 @@ impl Spooled {
             while !items.is_empty() {
                 size = size.clamp(1, items.len());
                 out.clear();
-                items[..size].iter().for_each(|item| encode(&mut out, item));
+                let encoded = items[..size]
+                    .iter()
+                    .try_for_each(|item| encode(&mut out, item));
+                if let Err(why) = encoded {
+                    // They come again: nothing goes out that couldn't be told from damage.
+                    state.failed(state.unready(&why));
+                    if !queue.sleep(backoff.next()) {
+                        return self.close(queue);
+                    }
+                    continue;
+                }
                 let mut files = hold(&self.files);
                 if files.bytes + out.len() as u64 > self.settings.most {
                     files.make_room();
@@ -464,8 +481,13 @@ impl Files {
             .get(self.reading)
             .map_or(0, |segment| segment.number);
         // If this fails, a few records are sent twice after a restart.
-        let position = position(number, self.read);
-        let _ = disk::replace(&self.folder.join("position"), position.as_bytes(), false);
+        match position(number, self.read) {
+            Ok(position) => {
+                let path = self.folder.join("position");
+                let _ = disk::replace(&path, position.as_bytes(), false);
+            }
+            Err(why) => state.noted(state.unready(&why)),
+        }
         self.drop_delivered();
     }
 
@@ -716,8 +738,10 @@ impl Files {
                     state.lost(segment.unread);
                     (segment.unread, self.read) = (0, segment.end);
                 }
-                Err(_) => {
-                    state.unreachable(Trouble::SpoolUnreadable);
+                Err(error) => {
+                    // Nothing is given up: it may be whole.
+                    let trouble = state.trouble_of(&error, Trouble::SpoolUnreadable);
+                    state.unreachable(trouble);
                     break;
                 }
             }

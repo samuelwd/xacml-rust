@@ -688,6 +688,7 @@ impl Pdp {
             }
             None => evaluator.node(&self.root)?,
         };
+        let (policies, failed) = evaluator.finish();
         let mut outcome = match verdict {
             Verdict::Decided(effect, duties) => Outcome {
                 decision: match effect {
@@ -698,16 +699,17 @@ impl Pdp {
                 obligations: duties.obligations,
                 advice: duties.advice,
                 attributes: Vec::new(),
-                policies: evaluator.into_applied(),
+                policies,
+                // The decision is none of "Indeterminate", so an algorithm
+                // covered each one that there was.
+                covered_error: failed.map(|status| *status),
                 steps: 0,
             },
             Verdict::NotApplicable => {
                 Outcome { decision: Decision::NotApplicable, ..Outcome::indeterminate(Status::ok()) }
             }
             // Those that applied are listed here too (core spec 5.48).
-            Verdict::Indeterminate(_, status) => {
-                Outcome { policies: evaluator.into_applied(), ..Outcome::indeterminate(*status) }
-            }
+            Verdict::Indeterminate(_, status) => Outcome { policies, ..Outcome::indeterminate(*status) },
         };
         outcome.steps = budget.used() - before;
         // A combined result never has them (section 4 of the profile).

@@ -2,6 +2,12 @@
 
 This project uses [Semantic Versioning](https://semver.org). Before version 1.0, a minor version can break the API.
 
+## 0.1.1
+
+- `Outcome::covered_error`: the first error of a rule, policy, or policy set that a combining algorithm covered, so that the decision doesn't show it. Decisions and the XML and JSON formats are unchanged. See [Deny access after any error](https://github.com/samuelwd/xacml-rust/blob/main/docs/guide.md#deny-access-after-any-error).
+- A test that the library's dependencies contain no cryptography. See [Cryptography](https://github.com/samuelwd/xacml-rust/blob/main/docs/security.md#cryptography).
+- `xacml-rust-server` uses audit-log 0.2.0 and authzen-rust 0.2.0. It no longer starts with a `hash_key` file of more than 1 MiB. Before, the file had no limit.
+
 ## 0.1.0
 
 First release.

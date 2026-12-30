@@ -4,11 +4,10 @@ use std::io::{self, BufReader, Read as _, Seek as _, SeekFrom};
 use std::ops::Range;
 use std::time::{Duration, UNIX_EPOCH};
 
-use sha2::{Digest as _, Sha256};
-
 use crate::destination::Item;
 use crate::disk::DiskFile;
 use crate::event::to_hex;
+use crate::primitives::{Unready, sha256};
 use crate::{RecordId, Severity, Text, Trace};
 
 /// Bytes of a frame before its rest.
@@ -18,7 +17,8 @@ const FIXED: usize = 16 + 8 + 1 + 25 + 8 + 1;
 /// Longer than the longest record in any format.
 const LONGEST: usize = 16 << 20;
 
-pub(super) fn encode(out: &mut Vec<u8>, item: &Item) {
+/// Appends a record's frame. If its check can't be made, what is appended is no frame.
+pub(super) fn encode(out: &mut Vec<u8>, item: &Item) -> Result<(), Unready> {
     let start = out.len();
     out.extend_from_slice(&[0; HEAD]);
     out.extend_from_slice(&item.id.to_bytes());
@@ -35,12 +35,14 @@ pub(super) fn encode(out: &mut Vec<u8>, item: &Item) {
     out.extend_from_slice(&item.bytes);
     let rest = &out[start + HEAD..];
     let length = u32::try_from(rest.len()).unwrap_or(u32::MAX).to_be_bytes();
-    let check = Sha256::digest(rest);
+    let check = sha256(&[rest])?;
     out[start..start + 4].copy_from_slice(&length);
     out[start + 4..start + HEAD].copy_from_slice(&check[..8]);
+    Ok(())
 }
 
-/// The next frame, and its length. `None` if there's no whole one.
+/// The next frame, and its length. `None` if there's no whole one, and an error if that
+/// can't be told.
 fn decode(reader: &mut impl io::Read) -> io::Result<Option<(Item, u64)>> {
     let mut head = [0; HEAD];
     let mut whole = |bytes: &mut [u8]| match reader.read_exact(bytes) {
@@ -56,7 +58,7 @@ fn decode(reader: &mut impl io::Read) -> io::Result<Option<(Item, u64)>> {
         return Ok(None);
     }
     let mut rest = vec![0; length];
-    if !whole(&mut rest)? || Sha256::digest(&rest)[..8] != head[4..] {
+    if !whole(&mut rest)? || sha256(&[&rest])?[..8] != head[4..] {
         return Ok(None);
     }
     Ok(item(&rest).map(|item| (item, (HEAD + length) as u64)))
@@ -158,7 +160,7 @@ impl Frames {
             }
             self.budget = self.budget.saturating_sub(rest.len() as u64);
             let last = window == SEARCHED || (rest.len() as u64) < window;
-            match self.search(&rest, last) {
+            match self.search(&rest, last)? {
                 Found::Frame(at) => break (at, decode(&mut &rest[at..])?),
                 Found::Nothing if last => break (rest.len(), None),
                 Found::Nothing => {}
@@ -179,7 +181,7 @@ impl Frames {
     }
 
     /// Looks for a whole frame behind the first byte.
-    fn search(&mut self, bytes: &[u8], last: bool) -> Found {
+    fn search(&mut self, bytes: &[u8], last: bool) -> Result<Found, Unready> {
         // The first byte of a length is 0, which no record in any format has.
         for at in (1..bytes.len()).filter(|at| bytes[*at] == 0) {
             let Some((head, rest)) = bytes[at..].split_first_chunk::<HEAD>() else {
@@ -193,17 +195,17 @@ impl Frames {
                 if last {
                     continue;
                 }
-                return Found::Nothing;
+                return Ok(Found::Nothing);
             };
             if self.budget == 0 {
-                return Found::GaveUp;
+                return Ok(Found::GaveUp);
             }
             self.budget = self.budget.saturating_sub(length as u64);
-            if Sha256::digest(rest)[..8] == head[4..] {
-                return Found::Frame(at);
+            if sha256(&[rest])?[..8] == head[4..] {
+                return Ok(Found::Frame(at));
             }
         }
-        Found::Nothing
+        Ok(Found::Nothing)
     }
 
     /// Goes back over the last frame.
@@ -232,17 +234,20 @@ fn records_in(mut bytes: &[u8]) -> u64 {
 }
 
 /// What `position` has in it: the number of a segment and the byte in it.
-pub(super) fn position(number: u64, at: u64) -> String {
+pub(super) fn position(number: u64, at: u64) -> Result<String, Unready> {
     let text = format!("{number}:{at}");
-    let check = to_hex(&Sha256::digest(&text)[..8]);
-    format!("{text}:{check}\n")
+    let check = to_hex(&sha256(&[text.as_bytes()])?[..8]);
+    Ok(format!("{text}:{check}\n"))
 }
 
 /// Reads it. One that isn't whole is none, and records are sent twice.
-pub(super) fn read_position(text: &str) -> Option<(u64, u64)> {
+pub(super) fn read_position(text: &str) -> Result<Option<(u64, u64)>, Unready> {
     let mut parts = text.trim_end().split(':');
-    let (number, at) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-    (position(number, at) == text).then_some((number, at))
+    let mut number = || parts.next()?.parse().ok();
+    let (Some(number), Some(at)) = (number(), number()) else {
+        return Ok(None);
+    };
+    Ok((position(number, at)? == text).then_some((number, at)))
 }
 
 #[cfg(test)]
@@ -265,7 +270,7 @@ mod tests {
             tells: 90,
         };
         let mut frame = Vec::new();
-        encode(&mut frame, &item);
+        encode(&mut frame, &item).unwrap();
         let (read, size) = decode(&mut &frame[..]).unwrap().unwrap();
         assert_eq!(size, frame.len() as u64);
         // Were it refused, these would have to be told again.
@@ -287,7 +292,7 @@ mod tests {
             promised: false,
             tells: 0,
         };
-        encode(&mut frame, &item);
+        encode(&mut frame, &item).unwrap();
         frame
     }
 

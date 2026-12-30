@@ -2,7 +2,7 @@
 # Starts real receivers in containers, runs a command with their addresses in
 # variables, and removes them again:
 #
-#     bash tests/live/run.sh cargo test --all-features --test live -- --ignored
+#     bash tests/live/run.sh cargo test --features cef,decision,ecs,elasticsearch,leef,ocsf,otlp,splunk,syslog-tls --test live -- --ignored
 #
 # Every container listens on this machine alone. Needs Docker, curl, and openssl.
 set -euo pipefail

@@ -451,6 +451,8 @@ pub(crate) struct Combined {
     any_duties: bool,
     /// Why the first that is "Indeterminate" is so.
     first_error: Option<Text>,
+    /// The first error that a decision doesn't show.
+    covered_error: Option<Status>,
     policies: Vec<Arc<PolicyName>>,
     listed: HashSet<*const PolicyName>,
     steps: u64,
@@ -463,6 +465,7 @@ impl Combined {
                 .map(|decision| (decision, 0)),
             any_duties: false,
             first_error: None,
+            covered_error: None,
             policies: Vec::new(),
             listed: HashSet::new(),
             steps: 0,
@@ -475,6 +478,7 @@ impl Combined {
         if outcome.decision == Decision::Indeterminate {
             self.first_error.get_or_insert(outcome.status.message);
         }
+        self.covered_error = self.covered_error.take().or(outcome.covered_error);
         // The profile says nothing of the list, and core spec 5.48 asks for
         // "all policies which were found to be fully applicable". Each is
         // known by its place in memory, which it keeps as the list holds it.
@@ -505,6 +509,7 @@ impl Combined {
                 return Outcome {
                     decision: *decision,
                     policies: self.policies,
+                    covered_error: self.covered_error,
                     steps: self.steps,
                     ..Outcome::indeterminate(Status::ok())
                 };

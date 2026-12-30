@@ -9,8 +9,9 @@ use audit_log::{Destination, Syslog, Trouble};
 use serde_json::Value;
 
 use crate::common::{Folder, LONG, event, wait};
-use crate::http::{give, numbers, start, start_batch};
-use crate::server::{Certificates, Stream, listen};
+#[cfg(feature = "syslog-tls")]
+use crate::server::Certificates;
+use crate::server::{Stream, give, listen, numbers, start, start_batch};
 
 /// Reads one message by its length.
 fn frame(stream: &mut impl Read) -> Option<String> {
@@ -174,6 +175,7 @@ fn a_receiver_that_ends_each_connection_gets_a_record_twice_at_most() {
     log.shutdown(LONG);
 }
 
+#[cfg(feature = "syslog-tls")]
 #[test]
 fn a_handshake_ends_in_time_however_slowly_its_bytes_come() {
     let certificates = Certificates::new();
@@ -197,6 +199,7 @@ fn a_handshake_ends_in_time_however_slowly_its_bytes_come() {
     log.shutdown(Duration::from_millis(100));
 }
 
+#[cfg(feature = "syslog-tls")]
 #[test]
 fn over_tls() {
     let certificates = Certificates::new();

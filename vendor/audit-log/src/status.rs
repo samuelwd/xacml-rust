@@ -1,12 +1,14 @@
 //! What an operator watches.
 
 use std::fmt;
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::catalog::own;
 use crate::chain::Checkpoint;
+use crate::primitives::{Unready, unready};
 use crate::{Destination, Item, OnFull, Refused};
 
 /// Why a destination didn't take records, as a fixed code: never a text of the
@@ -49,6 +51,10 @@ pub enum Trouble {
     Unconfirmed,
     /// The answer of the receiver can't be read.
     Answer,
+    /// The OpenSSL FIPS module can't be used, so that no hash can be made. A file with a
+    /// chain and a spool take no record until it can, and a value to hash is written as
+    /// `[unhashed]`. Only a build with the feature `fips` has it.
+    Fips,
 }
 
 impl fmt::Display for Trouble {
@@ -71,6 +77,7 @@ impl fmt::Display for Trouble {
             Trouble::Refused => "the receiver refused records",
             Trouble::Unconfirmed => "the receiver didn't confirm the records",
             Trouble::Answer => "the receiver's answer can't be read",
+            Trouble::Fips => "the OpenSSL FIPS module can't be used",
         })
     }
 }
@@ -105,10 +112,14 @@ pub struct DestinationStatus {
     pub skipped: u64,
     /// The age of the oldest record that waits.
     pub oldest: Option<Duration>,
-    /// Whether the last attempt failed, or its thread ended by a panic.
+    /// Whether the last attempt failed, its thread ended by a panic, or values that the
+    /// privacy settings hash are written as `[unhashed]`, for [`Trouble::Fips`].
     pub failing: bool,
     /// The last trouble.
     pub trouble: Option<LastTrouble>,
+    /// The text of the last [`Trouble::Fips`], which says what check of the OpenSSL FIPS
+    /// module failed. It stays when the module works again.
+    pub fips_error: Option<String>,
     /// The last line of a chained file.
     pub chain: Option<Checkpoint>,
 }
@@ -167,6 +178,8 @@ pub(crate) struct State {
     unreachable: AtomicBool,
     /// Its thread ended by a panic. Nothing brings it back.
     dead: AtomicBool,
+    /// Values can't be hashed, and records go out without them.
+    unhashed: AtomicBool,
     pub sent: AtomicU64,
     pub dropped: AtomicU64,
     /// Of the dropped, those that no record tells of yet.
@@ -186,6 +199,7 @@ pub(crate) struct State {
     /// Held while a record in the spool goes from one count to another.
     counting: Mutex<()>,
     trouble: Mutex<Option<LastTrouble>>,
+    fips_error: Mutex<Option<String>>,
     chain: Mutex<Option<Checkpoint>>,
     /// Whether it's a file with a hash chain.
     pub chained: bool,
@@ -209,6 +223,7 @@ impl State {
             blocked: AtomicBool::new(false),
             unreachable: AtomicBool::new(false),
             dead: AtomicBool::new(false),
+            unhashed: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             untold: AtomicU64::new(0),
@@ -221,6 +236,7 @@ impl State {
             doubled: AtomicU64::new(0),
             counting: Mutex::new(()),
             trouble: Mutex::new(None),
+            fips_error: Mutex::new(None),
             chain: Mutex::new(None),
             chained: destination.is_chained(),
             told_chain: AtomicU64::new(0),
@@ -233,6 +249,23 @@ impl State {
     pub fn failed(&self, trouble: Trouble) {
         self.noted(trouble);
         self.blocked.store(true, Ordering::SeqCst);
+    }
+
+    /// The same for an operation on a file or spool.
+    pub fn failed_by(&self, error: &io::Error) {
+        let trouble = self.trouble_of(error, Trouble::Write);
+        self.failed(trouble);
+    }
+
+    /// The FIPS module can't be used, and why. The trouble to tell of.
+    pub fn unready(&self, why: &Unready) -> Trouble {
+        *hold(&self.fips_error) = Some(why.to_string());
+        Trouble::Fips
+    }
+
+    /// The trouble behind an error: the FIPS module's, or else this one.
+    pub fn trouble_of(&self, error: &io::Error, other: Trouble) -> Trouble {
+        unready(error).map_or(other, |why| self.unready(&why))
     }
 
     /// The receiver doesn't take records, which a spool may keep safe. If the spool
@@ -278,7 +311,7 @@ impl State {
     /// Why a destination that stops takes no record now, if so.
     pub fn refuses(&self) -> Option<Refused> {
         let is = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
-        if is(&self.blocked) || is(&self.dead) {
+        if is(&self.blocked) || is(&self.dead) || is(&self.unhashed) {
             Some(Refused::Unwritable)
         } else if self.promised.load(Ordering::SeqCst) >= self.capacity.0
             || self.promised_bytes.load(Ordering::SeqCst) >= self.capacity.1
@@ -290,9 +323,17 @@ impl State {
     }
 
     pub fn is_failing(&self) -> bool {
-        [&self.blocked, &self.unreachable, &self.dead]
-            .iter()
-            .any(|flag| flag.load(Ordering::SeqCst))
+        let flags = [&self.blocked, &self.unreachable, &self.dead, &self.unhashed];
+        flags.iter().any(|flag| flag.load(Ordering::SeqCst))
+    }
+
+    /// Whether values are hashed, or records go out without them: a destination that stops
+    /// takes no more then.
+    pub fn hashes(&self, unready: Option<&Unready>) {
+        if let Some(why) = unready {
+            self.noted(self.unready(why));
+        }
+        self.unhashed.store(unready.is_some(), Ordering::SeqCst);
     }
 
     /// A thread that it needs ended by a panic.
@@ -350,6 +391,7 @@ impl State {
             oldest: None,
             failing: self.is_failing(),
             trouble: *hold(&self.trouble),
+            fips_error: hold(&self.fips_error).clone(),
             chain: self.chain(),
         }
     }

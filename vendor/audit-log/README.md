@@ -53,6 +53,7 @@ Its own JSON, OPA's decision log event (`decision`), [OCSF](https://schema.ocsf.
 - Verifies TLS certificates and follows no redirect
 - Refuses link-local addresses and the addresses of the metadata services of Alibaba Cloud, AWS, Azure, Google Cloud, and Oracle Cloud as receivers, whatever name leads to them
 - Creates files with mode 600
+- Uses a FIPS 140-3 validated module, the OpenSSL FIPS Provider, for all cryptography in a build with the [`fips` feature](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md). Such a build has no destination with TLS.
 - Contains no `unsafe` code. Some dependencies do.
 
 ### Tests and tools
@@ -89,14 +90,17 @@ Measured on three cores of an Intel Xeon Platinum 8375C on December 25, 2026, wi
 
 - Rust 1.100 or later
 - A C compiler for the features `http`, `splunk`, `elasticsearch`, `otlp`, and `syslog-tls`
+- OpenSSL 3.5 or later for the feature `fips`
 - Tested on Linux x86-64
 
 ## Usage
 
 ```toml
 [dependencies]
-audit-log = { version = "0.1", features = ["decision", "ocsf", "syslog-tls"] }
+audit-log = { version = "0.2", features = ["decision", "ocsf", "syslog-tls"] }
 ```
+
+The default feature `digests` has SHA-256 and HMAC-SHA-256 by the RustCrypto crates. With `default-features = false`, add `digests` or [`fips`](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md).
 
 A server that makes decisions, with a chained file that it can't do without, and a SIEM:
 
@@ -159,6 +163,7 @@ In your own code, call [`verify`](https://github.com/samuelwd/audit-log-rust/blo
 ## Documentation
 
 - [Reference](https://github.com/samuelwd/audit-log-rust/blob/main/docs/audit-log.md): settings, events, the record, privacy, formats, delivery, errors, failures, SIEMs, Kubernetes
+- [FIPS mode](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md)
 - [API docs](https://docs.rs/audit-log)
 - [Changelog](https://github.com/samuelwd/audit-log-rust/blob/main/CHANGELOG.md)
 
@@ -179,7 +184,7 @@ sh scripts/check.sh
 To run the tests with real receivers, you need Docker, curl, and openssl:
 
 ```sh
-bash tests/live/run.sh cargo test --all-features --test live -- --ignored
+bash tests/live/run.sh cargo test --features cef,decision,ecs,elasticsearch,leef,ocsf,otlp,splunk,syslog-tls --test live -- --ignored
 ```
 
 ## License

@@ -63,6 +63,8 @@ pub(crate) struct Evaluator<'c> {
     functions: &'c [Registered],
     /// The policies that applied, when the request asks for them.
     applied: Option<RefCell<Vec<Arc<PolicyName>>>>,
+    /// The error of the first rule, policy or set that was "Indeterminate".
+    failed: OnceCell<Box<Status>>,
     /// The values that indexes have read.
     read: Cell<usize>,
 }
@@ -101,11 +103,24 @@ fn all<T>(
 
 impl<'c> Evaluator<'c> {
     pub fn new(context: &'c Context<'c>, functions: &'c [Registered], list_policies: bool) -> Self {
-        Evaluator { context, functions, applied: list_policies.then(RefCell::default), read: Cell::new(0) }
+        let applied = list_policies.then(RefCell::default);
+        Evaluator { context, functions, applied, failed: OnceCell::new(), read: Cell::new(0) }
     }
 
-    pub fn into_applied(self) -> Vec<Arc<PolicyName>> {
-        self.applied.map(RefCell::into_inner).unwrap_or_default()
+    /// The policies that applied, and the error of the first rule, policy or set
+    /// that was "Indeterminate".
+    pub fn finish(self) -> (Vec<Arc<PolicyName>>, Option<Box<Status>>) {
+        (self.applied.map(RefCell::into_inner).unwrap_or_default(), self.failed.into_inner())
+    }
+
+    /// The value of a rule, policy or set that could not be evaluated. Every
+    /// "Indeterminate" of this evaluator is made here, so that the first is
+    /// kept whatever a combining algorithm then makes of it. An index passes
+    /// over no child that would have been one: see [`crate::guard`].
+    #[cold]
+    fn unknown(&self, extent: Extent, status: Box<Status>) -> Verdict {
+        self.failed.get_or_init(|| status.clone());
+        Verdict::Indeterminate(extent, status)
     }
 
     /// The children to evaluate: all, or those the index does not pass over.
@@ -123,7 +138,7 @@ impl<'c> Evaluator<'c> {
         let verdict = match node {
             PolicyNode::Policy(policy) => self.policy(policy)?,
             PolicyNode::Set(set) => self.policy_set(set)?,
-            PolicyNode::Broken(status) => Verdict::Indeterminate(Extent::Both, Box::new(status.clone())),
+            PolicyNode::Broken(status) => self.unknown(Extent::Both, Box::new(status.clone())),
         };
         if let (Some(applied), Verdict::Decided(..)) = (&self.applied, &verdict) {
             let name = match node {
@@ -173,7 +188,7 @@ impl<'c> Evaluator<'c> {
     /// Core spec C.9: asks each child's target alone, then evaluates the
     /// one that applies.
     fn only_one_applicable(&self, set: &'c PolicySet) -> Result<Verdict, BudgetExceeded> {
-        let unknown = |status| Ok(Verdict::Indeterminate(Extent::Both, status));
+        let unknown = |status| Ok(self.unknown(Extent::Both, status));
         let mut selected = None;
         for index in self.order(set.index.as_ref(), set.children.len()) {
             let child = &set.children[index?];
@@ -214,8 +229,8 @@ impl<'c> Evaluator<'c> {
         if let Matched::Unknown(status) = matched {
             return Ok(match combined {
                 Verdict::NotApplicable => Verdict::NotApplicable,
-                Verdict::Decided(effect, _) => Verdict::Indeterminate(effect.into(), status),
-                Verdict::Indeterminate(extent, _) => Verdict::Indeterminate(extent, status),
+                Verdict::Decided(effect, _) => self.unknown(effect.into(), status),
+                Verdict::Indeterminate(extent, _) => self.unknown(extent, status),
             });
         }
         match combined {
@@ -227,7 +242,7 @@ impl<'c> Evaluator<'c> {
     /// Core spec 7.11, Table 4.
     fn rule(&self, rule: &'c Rule, variables: &Variables<'c>) -> Result<Verdict, BudgetExceeded> {
         self.context.budget.step()?;
-        let unknown = |status| Ok(Verdict::Indeterminate(rule.effect.into(), status));
+        let unknown = |status| Ok(self.unknown(rule.effect.into(), status));
         match self.target(&rule.target)? {
             Matched::Yes => {}
             Matched::No => return Ok(Verdict::NotApplicable),
@@ -257,7 +272,7 @@ impl<'c> Evaluator<'c> {
             match self.duty(expression, variables) {
                 Ok(duty) if expression.is_obligation => duties.obligations.push(duty),
                 Ok(duty) => duties.advice.push(duty),
-                Err(failure) => return Ok(Verdict::Indeterminate(effect.into(), failure.status()?)),
+                Err(failure) => return Ok(self.unknown(effect.into(), failure.status()?)),
             }
         }
         Ok(Verdict::Decided(effect, duties))

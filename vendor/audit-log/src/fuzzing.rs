@@ -174,8 +174,10 @@ pub fn check(bytes: &[u8]) {
         let (mut own, mut line) = (Vec::new(), Vec::new());
         record.write_json(&mut own, Charset::Utf8);
         let before = last.clone();
-        chain::append(&mut line, &own, &mut last);
-        let link = chain::read(line.trim_ascii_end()).unwrap_or_else(|problem| panic!("{problem}"));
+        chain::append(&mut line, &own, &mut last).expect("a hash");
+        let link = chain::read(line.trim_ascii_end())
+            .expect("a hash")
+            .unwrap_or_else(|problem| panic!("{problem}"));
         assert!(
             before.to_string().ends_with(&link.previous) && last.to_string().ends_with(&link.hash)
         );

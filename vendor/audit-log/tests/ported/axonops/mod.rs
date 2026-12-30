@@ -31,8 +31,10 @@ use crate::common::Gate;
 mod delivery;
 mod files;
 mod formats;
+#[cfg(feature = "http")]
 mod http;
 mod privacy;
+#[cfg(feature = "splunk")]
 mod splunk;
 mod syslog;
 

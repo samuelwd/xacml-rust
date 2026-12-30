@@ -1,7 +1,6 @@
 //! The record of one event, as the application fills it in.
 
 use std::fmt;
-use std::hash::{BuildHasher as _, RandomState};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -10,6 +9,7 @@ use serde_json::Value;
 
 use crate::Text;
 use crate::catalog::EventType;
+use crate::primitives::{Scatter, Unready};
 
 /// The ID of a record: 128 bits, written as a UUID (version 8, RFC 9562).
 ///
@@ -54,26 +54,26 @@ impl fmt::Debug for RecordId {
     }
 }
 
-/// Makes IDs without a system call: a counter through SipHash with keys from the
-/// system's random source, so that an ID doesn't tell how many came before it.
+/// Makes IDs without a system call: a counter through SipHash with random keys, so that an
+/// ID doesn't tell how many came before it. Once it's made, it always has a next one.
 pub(crate) struct Ids {
-    high: RandomState,
-    low: RandomState,
+    high: Scatter,
+    low: Scatter,
     next: AtomicU64,
 }
 
 impl Ids {
-    pub fn new() -> Self {
-        Ids {
-            high: RandomState::new(),
-            low: RandomState::new(),
+    pub fn new() -> Result<Self, Unready> {
+        Ok(Ids {
+            high: Scatter::new()?,
+            low: Scatter::new()?,
             next: AtomicU64::new(0),
-        }
+        })
     }
 
     pub fn next(&self) -> RecordId {
         let count = self.next.fetch_add(1, Ordering::Relaxed);
-        let (high, low) = (self.high.hash_one(count), self.low.hash_one(count));
+        let (high, low) = (self.high.number(count), self.low.number(count));
         let bits = (u128::from(high) << 64) | u128::from(low);
         // The version, 8, and the variant, binary 10.
         let bits = bits & !(0xf << 76) & !(0x3 << 62) | (0x8 << 76) | (0x2 << 62);
@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn ids_are_uuids_and_differ() {
-        let ids = Ids::new();
+        let ids = Ids::new().unwrap();
         let made: HashSet<_> = (0..100_000).map(|_| ids.next()).collect();
         assert_eq!(made.len(), 100_000);
         for id in made.iter().take(1000) {

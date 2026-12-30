@@ -8,8 +8,10 @@ Types and methods are in the [API docs](https://docs.rs/authzen-rust).
 |---|---|---|
 | None | Types, `json`, `Metadata`, `PdpIdentifier` | `serde`, `serde_json` |
 | `server` | `server` | `tokio`, `http`, `http-body`, `tower-service`, `hmac`, `sha2` |
+| `server-fips` | `server`, in [FIPS mode](fips.md). Replaces `server`. | The same with `openssl` instead of `hmac` and `sha2` |
 | `client` | `client` | `reqwest` with rustls, `tokio`, `http` |
 | `signed-metadata` | `client::SignedMetadataKeys`. Includes `client`. | `jsonwebtoken` |
+| `fips` | Nothing. A build with it and `server`, `client`, or `signed-metadata` fails. Included in `server-fips`. | |
 
 No feature is enabled by default. `client` and `signed-metadata` need a C compiler for [AWS-LC](https://github.com/aws/aws-lc-rs).
 
@@ -78,7 +80,7 @@ Each request goes through these steps, and stops at the first that fails:
 | `Content-Type` is `application/json`, and `Content-Encoding` is missing or `identity` | 415 |
 | Body | 413, 408 |
 | [Strict parsing](#strict-parsing), required members, options | 400 |
-| Page token and `page.limit` | 400 |
+| Page token and `page.limit` | 400. In [FIPS mode](fips.md#checks-of-the-module), 500 if the FIPS module can't be used. |
 | `max_concurrent_searches` | 503, with `Retry-After: 1` |
 | `Pdp::validate`, `evaluate`, or a search method | 500, or the error that it returns. A search method that returns more results than `page.limit`, or a result of another type or without an ID, is a 500. |
 

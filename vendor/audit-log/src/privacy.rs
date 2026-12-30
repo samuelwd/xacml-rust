@@ -1,20 +1,25 @@
 //! What gets into a record, and what doesn't.
 
 use std::fmt;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path as FilePath;
 
-use hmac::{Hmac, KeyInit as _, Mac as _};
 use serde_json::{Map, Value};
-use sha2::Sha256;
+use zeroize::Zeroizing;
 
 use crate::catalog::{Catalog, FieldKind};
 use crate::event::to_hex;
 use crate::json::{self, Charset};
 use crate::path::{Path, PathError, Relation, pointer};
+use crate::primitives::{self, MacKey, Unready};
 use crate::secrets::{self, SECRET};
 
 const MASKED: &str = "[masked]";
+/// In place of a value whose hash can't be made, as the FIPS module can't be used.
+/// This is final: the value is nowhere, so its hash can't be made later.
+const UNHASHED: &str = "[unhashed]";
+/// The longest file that a key is read from.
+const LONGEST_KEY: usize = 1 << 20;
 
 /// A key for the keyed hashes (HMAC-SHA-256) that stand in place of values.
 ///
@@ -22,7 +27,7 @@ const MASKED: &str = "[masked]";
 /// name and compare. Keep the key away from the readers of the log.
 #[derive(Clone)]
 pub struct HashKey {
-    mac: Hmac<Sha256>,
+    mac: MacKey,
     name: String,
 }
 
@@ -32,50 +37,78 @@ impl HashKey {
     ///
     /// # Errors
     ///
-    /// The file can't be read, or the key has less than 32 bytes.
+    /// The file can't be read or is longer than 1 MiB, or as
+    /// [`from_bytes`](Self::from_bytes).
     pub fn from_file(path: impl AsRef<FilePath>) -> io::Result<Self> {
-        let bytes = std::fs::read(path)?;
-        Self::new(bytes.trim_ascii_end()).ok_or_else(|| {
+        primitives::ready()?;
+        let key = read_key(std::fs::File::open(path)?)?;
+        Self::from_bytes(key.trim_ascii_end())
+    }
+
+    /// A key of at least 32 bytes. `None` if there are fewer, or if
+    /// [`from_bytes`](Self::from_bytes) has another error.
+    #[must_use]
+    pub fn new(key: &[u8]) -> Option<Self> {
+        Self::from_bytes(key).ok()
+    }
+
+    /// The same key as [`new`](Self::new), or why there's none.
+    ///
+    /// # Errors
+    ///
+    /// The key has less than 32 bytes. With the feature `fips`, also if the OpenSSL FIPS
+    /// module can't be used.
+    pub fn from_bytes(key: &[u8]) -> io::Result<Self> {
+        let short = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "a hash key has at least 32 bytes",
             )
-        })
-    }
-
-    /// A key of at least 32 bytes. `None` if there are fewer.
-    #[must_use]
-    pub fn new(key: &[u8]) -> Option<Self> {
+        };
         if key.len() < 32 {
-            return None;
+            return Err(short());
         }
-        let mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
-        let name = to_hex(
-            &mac.clone()
-                .chain_update(b"audit-log key name")
-                .finalize()
-                .into_bytes()[..4],
-        );
-        Some(HashKey { mac, name })
+        primitives::ready()?;
+        let mac = MacKey::new(key)?.ok_or_else(short)?;
+        let name = to_hex(&mac.mac(b"audit-log key name")?[..4]);
+        Ok(HashKey { mac, name })
     }
 
     /// `hmac-sha256:<key name>:<hash>`. The hash of a text is that of its UTF-8
     /// bytes, and of any other value that of its JSON.
-    fn hash(&self, value: &Value) -> String {
-        let mut mac = self.mac.clone();
-        if let Value::String(text) = value {
-            mac.update(text.as_bytes());
+    fn hash(&self, value: &Value) -> Result<String, Unready> {
+        let mac = if let Value::String(text) = value {
+            self.mac.mac(text.as_bytes())?
         } else {
             let mut bytes = Vec::new();
             json::write(&mut bytes, value, Charset::Utf8);
-            mac.update(&bytes);
-        }
-        format!(
-            "hmac-sha256:{}:{}",
-            self.name,
-            to_hex(&mac.finalize().into_bytes())
-        )
+            self.mac.mac(&bytes)?
+        };
+        Ok(format!("hmac-sha256:{}:{}", self.name, to_hex(&mac)))
     }
+}
+
+/// Reads all of a key into a buffer that is cleared when it goes. It never grows, as the
+/// memory that it left would keep a part of the key.
+fn read_key(mut file: impl Read) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut key = Zeroizing::new(vec![0; LONGEST_KEY + 1]);
+    let mut length = 0;
+    loop {
+        match file.read(&mut key[length..]) {
+            Ok(0) => break,
+            Ok(read) => length += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if length > LONGEST_KEY {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file of a hash key has at most 1 MiB",
+        ));
+    }
+    key.truncate(length);
+    Ok(key)
 }
 
 impl fmt::Debug for HashKey {
@@ -299,6 +332,8 @@ pub(crate) struct Intake<'r> {
     pub withheld: Notes,
     pub masked: Notes,
     pub cut: Notes,
+    /// Whether a value stands there without its hash, as none could be made.
+    pub unhashed: Option<Unready>,
 }
 
 /// Places, at most [`MOST_NOTES`] of them by name.
@@ -351,6 +386,7 @@ impl<'r> Intake<'r> {
             withheld,
             masked,
             cut,
+            unhashed: None,
         }
     }
 
@@ -458,12 +494,16 @@ impl<'r> Intake<'r> {
         if hashed == Relation::Covers {
             self.masked.add(pointer(place));
             // Without a key the builder refuses the settings. A mask is what is left.
-            return Some(
-                self.rules
-                    .key
-                    .as_ref()
-                    .map_or_else(|| MASKED.into(), |key| key.hash(value).into()),
-            );
+            let Some(key) = &self.rules.key else {
+                return Some(MASKED.into());
+            };
+            return Some(key.hash(value).map_or_else(
+                |unready| {
+                    self.unhashed = Some(unready);
+                    UNHASHED.into()
+                },
+                Value::from,
+            ));
         }
         let private = private && allowed != Relation::Covers;
         match value {
@@ -589,6 +629,52 @@ mod tests {
         HashKey::new(&[7; 32]).unwrap()
     }
 
+    /// Gives a key in pieces, as a pipe does.
+    struct Pieces<'k>(&'k [u8]);
+
+    impl Read for Pieces<'_> {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            let (now, later) = self.0.split_at(self.0.len().min(7_000));
+            self.0 = later;
+            into[..now.len()].copy_from_slice(now);
+            Ok(now.len())
+        }
+    }
+
+    #[test]
+    fn a_key_is_read_into_memory_that_never_grows() {
+        let most: Vec<u8> = (0..=LONGEST_KEY).map(|at| (at % 251) as u8).collect();
+        for length in [0, 32, 7_000, 100_000, LONGEST_KEY] {
+            let key = read_key(Pieces(&most[..length])).unwrap();
+            assert!(*key == most[..length], "{length} bytes");
+            // Another capacity would mean another place in memory before.
+            assert_eq!(key.capacity(), LONGEST_KEY + 1);
+        }
+        let error = read_key(Pieces(&most)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the file of a hash key has at most 1 MiB"
+        );
+        assert!(read_key(io::repeat(b'a')).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_key_can_come_through_a_pipe() {
+        use std::os::fd::AsRawFd as _;
+        let bytes = vec![b'k'; 200_000];
+        let (reader, mut writer) = io::pipe().unwrap();
+        let path = format!("/proc/self/fd/{}", reader.as_raw_fd());
+        let given = bytes.clone();
+        let giver = std::thread::spawn(move || {
+            io::Write::write_all(&mut writer, &given).unwrap();
+            io::Write::write_all(&mut writer, b" \r\n").unwrap();
+        });
+        let key = HashKey::from_file(path).unwrap();
+        giver.join().unwrap();
+        assert_eq!(key.name, HashKey::new(&bytes).unwrap().name);
+    }
+
     #[test]
     fn nothing_private_by_default() {
         let taken = take(
@@ -649,14 +735,16 @@ mod tests {
         let hash = key.hash(&json!(
             "Test Using Larger Than Block-Size Key - Hash Key First"
         ));
+        let hash = hash.unwrap();
         assert!(
             hash.ends_with(":60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"),
             "{hash}"
         );
-        assert_eq!(key.hash(&json!(12)), key.hash(&json!("12")));
+        let hash = |key: &HashKey, value| key.hash(&value).unwrap();
+        assert_eq!(hash(&key, json!(12)), hash(&key, json!("12")));
         assert_ne!(
-            HashKey::new(&[1; 32]).unwrap().hash(&json!("a")),
-            HashKey::new(&[2; 32]).unwrap().hash(&json!("a"))
+            hash(&HashKey::new(&[1; 32]).unwrap(), json!("a")),
+            hash(&HashKey::new(&[2; 32]).unwrap(), json!("a"))
         );
         assert!(HashKey::new(&[1; 31]).is_none());
         assert!(!format!("{key:?}").contains("170"));

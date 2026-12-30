@@ -14,7 +14,7 @@ spec:
   initContainers:
     # An init container with restartPolicy Always starts before the application and stops after it.
     - name: pdp
-      image: registry.example.com/xacml-rust-server:0.1.0
+      image: registry.example.com/xacml-rust-server:0.1.1
       restartPolicy: Always
       env:
         - name: XACML_SERVER_LISTEN

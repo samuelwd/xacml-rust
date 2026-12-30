@@ -6,11 +6,10 @@ use std::io::{self, BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use sha2::{Digest as _, Sha256};
-
 use crate::catalog::own;
 use crate::disk;
 use crate::event::{Event, to_hex};
+use crate::primitives::{self, Unready, sha256};
 
 /// Before the bytes of a line, so that a hash of the chain is a hash of nothing else.
 const DOMAIN: &[u8] = b"audit-log chain 1\n";
@@ -91,17 +90,17 @@ impl FromStr for Checkpoint {
     }
 }
 
-fn digest(bytes: &[u8]) -> String {
-    to_hex(
-        &Sha256::new()
-            .chain_update(DOMAIN)
-            .chain_update(bytes)
-            .finalize(),
-    )
+fn digest(bytes: &[u8]) -> Result<String, Unready> {
+    Ok(to_hex(&sha256(&[DOMAIN, bytes])?))
 }
 
-/// Appends a record, a JSON object, as the line after `last`, and moves `last` on.
-pub(crate) fn append(out: &mut Vec<u8>, record: &[u8], last: &mut Checkpoint) {
+/// Appends a record, a JSON object, as the line after `last`, and moves `last` on. If its
+/// hash can't be made, neither has changed.
+pub(crate) fn append(
+    out: &mut Vec<u8>,
+    record: &[u8],
+    last: &mut Checkpoint,
+) -> Result<(), Unready> {
     let start = out.len();
     // The highest number isn't reached: a log doesn't start with it.
     let sequence = last.sequence.saturating_add(1);
@@ -110,12 +109,13 @@ pub(crate) fn append(out: &mut Vec<u8>, record: &[u8], last: &mut Checkpoint) {
     out.extend_from_slice(
         format!(",\"chain\":{{\"seq\":{sequence},\"prev\":\"{}\"", last.hash).as_bytes(),
     );
-    let hash = digest(&out[start..]);
+    let hash = digest(&out[start..]).inspect_err(|_| out.truncate(start))?;
     out.extend_from_slice(BEFORE_HASH.as_bytes());
     out.extend_from_slice(hash.as_bytes());
     out.extend_from_slice(AFTER_HASH.as_bytes());
     out.push(b'\n');
     *last = Checkpoint { sequence, hash };
+    Ok(())
 }
 
 /// What a line says of itself, if its own hash is right.
@@ -134,42 +134,52 @@ impl From<Link> for Checkpoint {
     }
 }
 
-pub(crate) fn read(line: &[u8]) -> Result<Link, Problem> {
-    let cut = |line: &[u8]| -> Option<(usize, String)> {
-        let rest = line.strip_suffix(AFTER_HASH.as_bytes())?;
-        let (rest, hash) = rest.split_at_checked(rest.len().checked_sub(64)?)?;
-        let hash = std::str::from_utf8(hash)
-            .ok()
-            .filter(|hash| is_hash(hash))?;
-        Some((
-            rest.strip_suffix(BEFORE_HASH.as_bytes())?.len(),
-            hash.to_owned(),
-        ))
-    };
-    let (covered, hash) = cut(line).ok_or(Problem::NoChain)?;
-    let covered = &line[..covered];
-    if digest(covered) != hash {
-        return Err(Problem::Changed);
-    }
-    let parse = || {
-        const MEMBER: &[u8] = b",\"chain\":{\"seq\":";
-        // The last one: a text in the record can't hold a bare quote.
-        let at = covered
-            .windows(MEMBER.len())
-            .rposition(|window| window == MEMBER)?;
-        let member = std::str::from_utf8(&covered[at + MEMBER.len()..]).ok()?;
-        let (sequence, previous) = member.split_once(",\"prev\":\"")?;
-        let previous = previous
-            .strip_suffix('"')
-            .filter(|previous| is_hash(previous))?;
-        Some((sequence.parse().ok()?, previous.to_owned()))
-    };
-    let (sequence, previous) = parse().ok_or(Problem::NoChain)?;
-    Ok(Link {
-        sequence,
-        previous,
+/// A line's bytes that its hash covers, and the hash that it has.
+fn cut(line: &[u8]) -> Option<(&[u8], String)> {
+    let rest = line.strip_suffix(AFTER_HASH.as_bytes())?;
+    let (rest, hash) = rest.split_at_checked(rest.len().checked_sub(64)?)?;
+    let hash = std::str::from_utf8(hash)
+        .ok()
+        .filter(|hash| is_hash(hash))?;
+    let covered = rest.strip_suffix(BEFORE_HASH.as_bytes())?;
+    Some((covered, hash.to_owned()))
+}
+
+/// The chain's member at the end of what a hash covers.
+fn link(covered: &[u8], hash: String) -> Option<Link> {
+    const MEMBER: &[u8] = b",\"chain\":{\"seq\":";
+    // The last one: a text in the record can't hold a bare quote.
+    let at = covered
+        .windows(MEMBER.len())
+        .rposition(|window| window == MEMBER)?;
+    let member = std::str::from_utf8(&covered[at + MEMBER.len()..]).ok()?;
+    let (sequence, previous) = member.split_once(",\"prev\":\"")?;
+    let previous = previous
+        .strip_suffix('"')
+        .filter(|previous| is_hash(previous))?;
+    Some(Link {
+        sequence: sequence.parse().ok()?,
+        previous: previous.to_owned(),
         hash,
     })
+}
+
+/// What a line says of itself, if its hash is right. An error says nothing of the line:
+/// its hash couldn't be checked.
+pub(crate) fn read(line: &[u8]) -> Result<Result<Link, Problem>, Unready> {
+    let Some((covered, hash)) = cut(line) else {
+        return Ok(Err(Problem::NoChain));
+    };
+    if digest(covered)? != hash {
+        return Ok(Err(Problem::Changed));
+    }
+    Ok(link(covered, hash).ok_or(Problem::NoChain))
+}
+
+/// What a line of [`append`]'s says of itself. Its hash was made just before.
+pub(crate) fn appended(line: &[u8]) -> Option<Link> {
+    let (covered, hash) = cut(line)?;
+    link(covered, hash)
 }
 
 /// What is wrong at a line.
@@ -240,6 +250,15 @@ pub enum VerifyError {
     BeforeFirst(Checkpoint),
     /// A file can't be read.
     Io(PathBuf, io::Error),
+    /// The OpenSSL FIPS module can't be used, and why. It says nothing of the files. Only
+    /// a build with the feature `fips` returns it.
+    Fips(String),
+}
+
+impl From<Unready> for VerifyError {
+    fn from(unready: Unready) -> Self {
+        VerifyError::Fips(unready.to_string())
+    }
 }
 
 impl fmt::Display for VerifyError {
@@ -263,6 +282,7 @@ impl fmt::Display for VerifyError {
                 )
             }
             VerifyError::Io(file, error) => write!(f, "{}: {error}", file.display()),
+            VerifyError::Fips(problem) => f.write_str(problem),
         }
     }
 }
@@ -314,11 +334,13 @@ pub struct Verified {
 /// # Errors
 ///
 /// The first problem, or a file can't be read. A log that is being written can end
-/// in [`Problem::Unfinished`]: try again.
+/// in [`Problem::Unfinished`]: try again. With the feature `fips`, also
+/// [`VerifyError::Fips`], before a file is opened if the module isn't there.
 pub fn verify(
     files: &[impl AsRef<Path>],
     checkpoints: &[Checkpoint],
 ) -> Result<Option<Verified>, VerifyError> {
+    primitives::ready()?;
     let mut found = Vec::new();
     for file in files {
         let path = file.as_ref();
@@ -327,7 +349,7 @@ pub fn verify(
         // By its first line, or by the first that can be read if that one is broken.
         let (mut number, mut first) = (0, None);
         while let Some(line) = reader.next().map_err(io)? {
-            if let Ok(link) = read(line.bytes) {
+            if let Ok(link) = read(line.bytes)? {
                 first = Some(link.sequence.saturating_sub(number));
                 break;
             }
@@ -360,7 +382,7 @@ pub fn verify(
             if !line.ended {
                 return Err(broken(Problem::Unfinished));
             }
-            let link = read(line.bytes).map_err(broken)?;
+            let link = read(line.bytes)?.map_err(broken)?;
             if lines == 0 {
                 start = link.sequence;
                 last.sequence = link
@@ -473,7 +495,7 @@ mod tests {
     fn a_line_and_its_hash() {
         let mut last = Checkpoint::start();
         let mut out = Vec::new();
-        append(&mut out, br#"{"a":1}"#, &mut last);
+        append(&mut out, br#"{"a":1}"#, &mut last).unwrap();
         let line = String::from_utf8(out).unwrap();
         // printf 'audit-log chain 1\n%s' '{"a":1,"chain":{"seq":1,"prev":"<64 zeros>"' | sha256sum
         let covered = format!(r#"{{"a":1,"chain":{{"seq":1,"prev":"{}""#, "0".repeat(64));
@@ -481,11 +503,14 @@ mod tests {
             line,
             format!(
                 "{covered},\"hash\":\"{}\"}}}}\n",
-                digest(covered.as_bytes())
+                digest(covered.as_bytes()).unwrap()
             )
         );
         assert!(serde_json::from_str::<serde_json::Value>(&line).is_ok());
-        let link = read(line.trim_end().as_bytes()).unwrap();
+        let link = read(line.trim_end().as_bytes()).unwrap().unwrap();
+        let own = appended(line.trim_end().as_bytes()).unwrap();
+        assert_eq!((own.sequence, &own.hash), (1, &link.hash));
+        assert_eq!(own.previous, link.previous);
         assert_eq!((link.sequence, link.hash.as_str()), (1, last.hash.as_str()));
         assert_eq!(last.to_string().parse(), Ok(last));
     }
@@ -502,8 +527,9 @@ mod tests {
             &mut out,
             format!(r#"{{"a":"{text}"}}"#).as_bytes(),
             &mut last,
-        );
-        assert_eq!(read(out.trim_ascii_end()).unwrap().sequence, 42);
+        )
+        .unwrap();
+        assert_eq!(read(out.trim_ascii_end()).unwrap().unwrap().sequence, 42);
     }
 
     #[test]

@@ -8,7 +8,7 @@ mod blocking;
 mod client;
 #[cfg(all(feature = "client", feature = "server"))]
 mod round_trip;
-#[cfg(feature = "server")]
+#[cfg(any(feature = "server", feature = "server-fips"))]
 mod server;
 #[cfg(feature = "signed-metadata")]
 mod signed_metadata;

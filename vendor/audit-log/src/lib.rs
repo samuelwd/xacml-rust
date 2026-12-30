@@ -20,6 +20,24 @@
     allow(dead_code, unused_imports)
 )]
 
+#[cfg(not(any(feature = "digests", feature = "fips")))]
+compile_error!("audit-log needs the feature `digests`, which is a default one, or `fips`");
+// The FIPS build may contain no other cryptography, used or not.
+#[cfg(all(feature = "fips", feature = "digests"))]
+compile_error!(
+    "the feature `fips` takes the place of `digests`, which brings other cryptography: \
+     build audit-log with `default-features = false`"
+);
+#[cfg(all(feature = "fips", feature = "http"))]
+compile_error!(
+    "the feature `fips` can't be used with `http`, `splunk`, `elasticsearch`, or `otlp`, \
+     whose TLS isn't the FIPS module's"
+);
+#[cfg(all(feature = "fips", feature = "syslog-tls"))]
+compile_error!(
+    "the feature `fips` can't be used with `syslog-tls`, whose TLS isn't the FIPS module's"
+);
+
 mod builder;
 mod catalog;
 mod chain;
@@ -46,6 +64,7 @@ pub mod fuzzing;
 mod json;
 mod log;
 mod path;
+mod primitives;
 mod privacy;
 mod record;
 mod secrets;

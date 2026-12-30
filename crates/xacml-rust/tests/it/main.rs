@@ -6,6 +6,8 @@ mod clock;
 mod combined;
 mod content;
 mod costs;
+mod covered;
+mod dependencies;
 mod differential;
 mod examples;
 mod extension;

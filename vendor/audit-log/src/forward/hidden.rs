@@ -36,7 +36,10 @@ impl Hidden {
 
     /// Hides bytes, and returns their stand-in.
     pub fn put(&self, bytes: &[u8]) -> String {
-        let name = Ids::new().next().to_string();
+        let name = Ids::new()
+            .unwrap_or_else(|unready| unready.never())
+            .next()
+            .to_string();
         hold(&self.0).push(StandIn {
             name: name.clone(),
             real: bytes.to_owned(),

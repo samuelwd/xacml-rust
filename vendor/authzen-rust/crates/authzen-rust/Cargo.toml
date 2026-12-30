@@ -1,6 +1,6 @@
 [package]
 name = "authzen-rust"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 license = "Apache-2.0"
 repository = "https://github.com/samuelwd/authzen-rust"
@@ -9,11 +9,11 @@ keywords = ["authzen", "openid", "authorization", "pdp", "pep"]
 categories = ["authentication", "web-programming"]
 rust-version.workspace = true
 # It needs the conformance suite, which isn't published.
-exclude = ["tests/conformance.rs"]
+exclude = ["tests/conformance.rs", "tests/conformance"]
 description = "OpenID AuthZEN Authorization API 1.0: types, server, and client"
 
 [package.metadata.docs.rs]
-all-features = true
+features = ["server", "signed-metadata"]
 
 [lints]
 workspace = true
@@ -32,7 +32,26 @@ server = [
   "dep:sha2",
   "dep:tokio",
   "dep:tower-service",
+  "dep:zeroize",
 ]
+# The same server, whose page tokens use an OpenSSL FIPS module that the host has
+# made its process's default provider. It takes the place of `server`
+# (docs/fips.md).
+server-fips = [
+  "fips",
+  "dep:base64",
+  "dep:bytes",
+  "dep:futures-util",
+  "dep:http",
+  "dep:http-body",
+  "dep:openssl",
+  "dep:tokio",
+  "dep:tower-service",
+  "dep:zeroize",
+]
+# Adds nothing. A build with it and a feature that brings other cryptography,
+# which is each of the others but `server-fips`, fails.
+fips = []
 # The client for a PEP.
 client = ["dep:getrandom", "dep:http", "dep:reqwest", "dep:tokio"]
 # Verification of `signed_metadata` in the client.
@@ -47,21 +66,25 @@ hmac = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
+openssl = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt", "sync", "time"] }
 tower-service = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 authzen-rust-conformance = { path = "../authzen-rust-conformance" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "tokio"] }
 base64 = { workspace = true }
+hmac = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
 jsonwebtoken = { workspace = true, features = ["use_pem"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 tower-service = { workspace = true }

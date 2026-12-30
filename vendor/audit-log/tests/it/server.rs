@@ -1,25 +1,84 @@
-//! Receivers for the tests: HTTP and TLS on this machine.
+//! Receivers for the tests: TCP, TLS, and HTTP on this machine, and logs that send to them.
+//! TLS and HTTP are there in a build that has them, which none with the feature `fips` is.
 
-use std::io::{BufRead as _, BufReader, Read, Write};
+#[cfg(feature = "http")]
+use std::io::{BufRead as _, BufReader};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+#[cfg(any(feature = "http", feature = "syslog-tls"))]
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(feature = "http")]
+use std::sync::Mutex;
 use std::time::Duration;
 
+use audit_log::{AuditLog, Destination, Service};
 use serde_json::Value;
 
+#[cfg(any(feature = "http", feature = "syslog-tls"))]
 use crate::common::Folder;
+use crate::common::{LONG, catalog, event};
 
 pub trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
+/// The settings of a TLS server.
+#[cfg(any(feature = "http", feature = "syslog-tls"))]
+pub type Tls = Arc<rustls::ServerConfig>;
+#[cfg(not(any(feature = "http", feature = "syslog-tls")))]
+pub type Tls = std::convert::Infallible;
+
+/// Short waits, and all that is there in one batch.
+pub fn quick(destination: Destination) -> Destination {
+    let short = Duration::from_millis(2);
+    destination
+        .linger(Duration::from_millis(100))
+        .retry(short, short * 4)
+}
+
+pub fn start(destination: Destination) -> AuditLog {
+    start_as_it_is(quick(destination))
+}
+
+/// All of so many records go in one batch, however slowly they come.
+pub fn start_batch(destination: Destination, records: usize) -> AuditLog {
+    start_as_it_is(quick(destination).batch(records, 1 << 20).linger(LONG))
+}
+
+fn start_as_it_is(destination: Destination) -> AuditLog {
+    let service = Service::new("doors", "1.2.3")
+        .host("node-1")
+        .instance("pod-7")
+        .label("region", "eu-1");
+    AuditLog::builder(service)
+        .catalog(catalog())
+        .to(destination)
+        .start()
+        .unwrap()
+}
+
+pub fn give(log: &AuditLog, count: i64) {
+    for number in 0..count {
+        log.logger().record(event(number)).unwrap();
+    }
+}
+
+pub fn numbers<'v>(records: impl IntoIterator<Item = &'v Value>) -> Vec<i64> {
+    records
+        .into_iter()
+        .map(|record| record["details"]["number"].as_i64().unwrap())
+        .collect()
+}
+
 /// Certificates of a private authority, as files.
+#[cfg(any(feature = "http", feature = "syslog-tls"))]
 pub struct Certificates {
     folder: Folder,
     issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
     ca: rcgen::Certificate,
 }
 
+#[cfg(any(feature = "http", feature = "syslog-tls"))]
 impl Certificates {
     pub fn new() -> Self {
         let folder = Folder::new();
@@ -100,7 +159,7 @@ impl Certificates {
 
 /// Listens, and gives each connection to a function on a thread of its own.
 pub fn listen(
-    tls: Option<Arc<rustls::ServerConfig>>,
+    tls: Option<Tls>,
     serve: impl Fn(Box<dyn Stream>) + Send + Sync + 'static,
 ) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -112,8 +171,15 @@ pub fn listen(
             stream
                 .set_read_timeout(Some(Duration::from_secs(20)))
                 .unwrap();
+            #[allow(
+                clippy::clone_on_copy,
+                reason = "without TLS there is nothing to clone"
+            )]
             let (serve, tls) = (Arc::clone(&serve), tls.clone());
             std::thread::spawn(move || match tls {
+                #[cfg(not(any(feature = "http", feature = "syslog-tls")))]
+                Some(none) => match none {},
+                #[cfg(any(feature = "http", feature = "syslog-tls"))]
                 Some(config) => {
                     let connection = rustls::ServerConnection::new(config).unwrap();
                     serve(Box::new(rustls::StreamOwned::new(connection, stream)));
@@ -125,6 +191,7 @@ pub fn listen(
     address
 }
 
+#[cfg(feature = "http")]
 #[derive(Debug, Clone)]
 pub struct Request {
     pub path: String,
@@ -133,6 +200,7 @@ pub struct Request {
     pub body: String,
 }
 
+#[cfg(feature = "http")]
 impl Request {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -146,6 +214,7 @@ impl Request {
     }
 }
 
+#[cfg(feature = "http")]
 pub enum Reply {
     Status(u16, &'static str, String),
     /// Bytes as they are, and an end.
@@ -155,21 +224,24 @@ pub enum Reply {
     Hang,
 }
 
+#[cfg(feature = "http")]
 pub fn ok(body: impl ToString) -> Reply {
     Reply::Status(200, "", body.to_string())
 }
 
 /// An HTTP server that notes its requests.
+#[cfg(feature = "http")]
 #[derive(Clone)]
 pub struct Http {
     pub address: SocketAddr,
     seen: Arc<Mutex<Vec<Request>>>,
 }
 
+#[cfg(feature = "http")]
 impl Http {
     /// `reply` gets the number of the request, from 0, and the request.
     pub fn new(
-        tls: Option<Arc<rustls::ServerConfig>>,
+        tls: Option<Tls>,
         reply: impl FnMut(usize, &Request) -> Reply + Send + 'static,
     ) -> Self {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -222,6 +294,7 @@ impl Http {
     }
 }
 
+#[cfg(feature = "http")]
 fn read(stream: &mut BufReader<Box<dyn Stream>>) -> Option<Request> {
     let mut line = String::new();
     stream.read_line(&mut line).ok().filter(|read| *read > 0)?;

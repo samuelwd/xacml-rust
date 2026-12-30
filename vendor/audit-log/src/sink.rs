@@ -4,7 +4,6 @@ use std::io::{self, Write};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crate::Trouble;
 use crate::chain::Checkpoint;
 use crate::destination::{Backoff, End, Item, Queue};
 use crate::file::Recovery;
@@ -52,10 +51,6 @@ pub(crate) trait Sink: Send {
 
     /// Shows the state of the chain, if there is one.
     fn show_chain(&self, _state: &State) {}
-
-    fn trouble(&self) -> Trouble {
-        Trouble::Write
-    }
 }
 
 /// Lines to the standard output or another writer.
@@ -198,8 +193,8 @@ pub(crate) fn run(mut sink: Box<dyn Sink>, queue: &Queue, state: &State, tell: &
                     state.worked();
                     backoff.reset();
                 }
-                Err(_) => {
-                    state.failed(sink.trouble());
+                Err(error) => {
+                    state.failed_by(&error);
                     if all > 0 {
                         backoff.reset();
                     }
@@ -216,14 +211,14 @@ pub(crate) fn run(mut sink: Box<dyn Sink>, queue: &Queue, state: &State, tell: &
                     state.worked();
                 }
             }
-            Err(_) => state.failed(sink.trouble()),
+            Err(error) => state.failed_by(&error),
         }
         if let Some(checkpoint) = sink.checkpoint(state) {
             tell(Told::Checkpoint(checkpoint));
         }
     }
-    if sink.finish().is_err() {
-        state.failed(sink.trouble());
+    if let Err(error) = sink.finish() {
+        state.failed_by(&error);
     }
     tell_recovery(&mut *sink, tell);
     sink.show_chain(state);

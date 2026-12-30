@@ -48,6 +48,10 @@ Results on the OASIS conformance suite are in [Conformance](https://github.com/s
 
 ## Performance
 
+xacml-rust introduces notable performance gains by leveraging Rust and algorithmic improvements, such as an index of policies and rules, over the following implementation:
+
+- [AuthzForce Core](https://github.com/authzforce/core) 21.1.0: 2.8x to 262x in the tables below, and 1.8x to 8.6x over HTTP (with Core 21.0.1)
+
 Median time per decision, compared with [AuthzForce Core](https://github.com/authzforce/core) 21.1.0:
 
 | Request built in code | xacml-rust | AuthzForce Core | Speedup |

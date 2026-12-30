@@ -1,6 +1,6 @@
 [package]
 name = "xacml-rust-server"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 publish.workspace = true
 license = "Apache-2.0"
@@ -15,6 +15,7 @@ workspace = true
 audit-log = { workspace = true, features = [
     "cef",
     "decision",
+    "digests",
     "ecs",
     "elasticsearch",
     "http",

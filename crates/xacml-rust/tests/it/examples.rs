@@ -5,7 +5,9 @@
 
 use xacml_rust::{Decision, Request, category};
 
-use crate::support::{STRING, V1, apply, decide, policy, request, rule, set, string, subject, truth, typed, unknown};
+use crate::support::{
+    STRING, V1, apply, decide, load, policy, request, rule, set, string, subject, truth, typed, unknown,
+};
 
 /// The value of a rule, a policy or a policy set. The last three are an
 /// "Indeterminate" that could have been a Permit, a Deny, or either (7.10).
@@ -285,6 +287,29 @@ const ALGORITHMS: [(&str, &str, Combine, Combine); 11] = {
     ]
 };
 
+/// Whether an algorithm looks no further once it has met this child: "return"
+/// in the pseudo-code of appendix C.
+fn ends(version: &str, name: &str, of_policies: bool, child: Worth) -> bool {
+    match name {
+        "first-applicable" => child != NotApplicable,
+        "permit-overrides" | "ordered-permit-overrides" | "deny-unless-permit" => child == Permit,
+        // C.10 and C.11 for policies: "if (decision == Indeterminate) return Deny".
+        _ if version < "3.0" && of_policies && is_error(&child) => true,
+        _ => child == Deny,
+    }
+}
+
+/// `Outcome::covered_error` is the first error that the algorithm met, and only
+/// for a decision that isn't "Indeterminate" itself. The error of child 1 is
+/// that `never-there-1` is missing.
+fn check_covered(xml: &str, children: &[Worth], ends: impl Fn(Worth) -> bool) {
+    let outcome = load(xml).unwrap().decide(&request("there", &["x"])).unwrap();
+    let met = children.iter().position(|child| ends(*child)).map_or(children, |last| &children[..=last]);
+    let first = met.iter().position(is_error).filter(|_| outcome.decision != Decision::Indeterminate);
+    let found = outcome.covered_error.map(|error| error.missing.unwrap().id.to_string());
+    assert_eq!(found, first.map(|index| format!("never-there-{index}")), "{children:?}\n{xml}");
+}
+
 /// Each algorithm over every list of up to three children, of every value.
 #[test]
 fn algorithms_combine_as_appendix_c_says() {
@@ -299,14 +324,19 @@ fn algorithms_combine_as_appendix_c_says() {
                     _ => rule(if index % 2 == 0 { "Deny" } else { "Permit" }, &condition(Some(false))),
                 };
                 rule.replace("RuleId=\"", &format!("RuleId=\"{index}-"))
+                    .replace("never-there", &format!("never-there-{index}"))
             });
             let xml = older(&policy("p", "deny-overrides", &rules.collect::<String>()), name, version);
             assert_eq!(worth(&xml), of_rules(&children), "{version} {name} over the rules {children:?}");
+            check_covered(&xml, &children, |child| ends(version, name, false, child));
         }
         for children in lists(&ALL, 3) {
-            let policies = children.iter().enumerate().map(|(index, child)| policy_of(&format!("p{index}"), *child));
+            let policies = children.iter().enumerate().map(|(index, child)| {
+                policy_of(&format!("p{index}"), *child).replace("never-there", &format!("never-there-{index}"))
+            });
             let xml = older(&set("s", "deny-overrides", &policies.collect::<String>()), name, version);
             assert_eq!(worth(&xml), of_policies(&children), "{version} {name} over the policies {children:?}");
+            check_covered(&xml, &children, |child| ends(version, name, true, child));
         }
     }
 }

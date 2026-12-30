@@ -6,8 +6,7 @@ use std::process::Command;
 use audit_log::{Destination, Endpoint, StartError, Syslog};
 
 use crate::common::{Folder, LONG, builder, wait};
-use crate::http::{give, start};
-use crate::server::{Certificates, Http, ok};
+use crate::server::{Certificates, Http, give, ok, start};
 
 /// The variables that name the system's certificates are read by the whole process, so
 /// that each test needs one of its own.

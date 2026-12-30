@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::catalog::{Catalog, EventType, FieldKind, own};
 use crate::event::Party;
 use crate::json::{self, Charset};
+use crate::primitives::Unready;
 use crate::privacy::{Intake, Limits, Privacy, indexes, up_to};
 use crate::{Category, Event, RecordId, Severity, Text, Trace, time};
 
@@ -153,6 +154,8 @@ pub(crate) struct Recorder {
     limits: Limits,
     indexes: Vec<String>,
     longest: usize,
+    /// Whether a record that it made lacks a hash, as none could be made.
+    pub unhashed: Option<Unready>,
     scratch: Vec<u8>,
     #[cfg(feature = "decision")]
     wants_input: bool,
@@ -216,6 +219,7 @@ impl Recorder {
             limits,
             indexes: indexes(limits),
             longest,
+            unhashed: None,
             scratch: Vec::new(),
         }
     }
@@ -294,6 +298,7 @@ impl Recorder {
                 ),
             ));
         }
+        let unhashed = intake.unhashed;
         let notes = [
             ("withheld", intake.withheld),
             ("masked", intake.masked),
@@ -322,6 +327,9 @@ impl Recorder {
             scratch.len()
         });
         self.scratch = scratch;
+        if unhashed.is_some() {
+            self.unhashed = unhashed;
+        }
         record
     }
 }

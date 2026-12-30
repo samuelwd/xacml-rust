@@ -10,6 +10,7 @@ use std::thread::{self, JoinHandle};
 
 use crate::destination::{Destination, Kind};
 use crate::log::{Logger, Shared};
+use crate::primitives::{self, Unready, unready};
 use crate::privacy::Limits;
 use crate::record::Recorder;
 use crate::sink::{self, Told};
@@ -54,6 +55,25 @@ pub enum StartError {
     Open(String, io::Error),
     /// A thread can't be started.
     Thread(io::Error),
+    /// The OpenSSL FIPS module can't be used, and why. Only a build with the feature
+    /// `fips` returns it.
+    Fips(String),
+}
+
+impl StartError {
+    /// Why a destination can't be opened, which may be the FIPS module and not a file.
+    pub(crate) fn open(name: String, error: io::Error) -> Self {
+        match unready(&error) {
+            Some(unready) => unready.into(),
+            None => StartError::Open(name, error),
+        }
+    }
+}
+
+impl From<Unready> for StartError {
+    fn from(unready: Unready) -> Self {
+        StartError::Fips(unready.to_string())
+    }
 }
 
 impl fmt::Display for StartError {
@@ -74,6 +94,7 @@ impl fmt::Display for StartError {
             StartError::Settings(name, problem) => write!(f, "destination {name:?}: {problem}"),
             StartError::Open(name, error) => write!(f, "destination {name:?}: {error}"),
             StartError::Thread(error) => write!(f, "no thread for the log: {error}"),
+            StartError::Fips(problem) => f.write_str(problem),
         }
     }
 }
@@ -150,8 +171,11 @@ impl Builder {
     /// # Errors
     ///
     /// The settings contradict each other, or a file can't be opened or its hash
-    /// chain can't be continued. A receiver that can't be reached is no error.
+    /// chain can't be continued. A receiver that can't be reached is no error. With the
+    /// feature `fips`, also [`StartError::Fips`], before anything is opened if the module
+    /// isn't there.
     pub fn start(self) -> Result<AuditLog, StartError> {
+        primitives::ready()?;
         if self.destinations.is_empty() {
             return Err(StartError::NoDestination);
         }
@@ -192,7 +216,7 @@ impl Builder {
             &self.privacy,
             (self.queue, self.queue_bytes),
             &self.destinations,
-        ));
+        )?);
         // Everything that can fail comes before the first thread.
         let recorder = Recorder::new(self.service, catalog, self.privacy, limits, self.record);
         let mut opened = Vec::new();
@@ -239,7 +263,7 @@ impl Opened {
             }
             kind => match Destination::sink(kind) {
                 Ok(sink) => Ok(Opened::Local(sink)),
-                Err(error) => Err(StartError::Open(name, error)),
+                Err(error) => Err(StartError::open(name, error)),
             },
         }
     }

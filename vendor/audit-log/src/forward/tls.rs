@@ -9,7 +9,8 @@ use std::sync::Arc;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
-use sha2::{Digest as _, Sha256};
+
+use crate::primitives::sha256;
 
 /// A credential, certificate, or key is no longer than this.
 const LONGEST: u64 = 1 << 20;
@@ -88,11 +89,10 @@ fn certificates(pem: &[u8]) -> io::Result<Vec<CertificateDer<'static>>> {
 
 impl Tls {
     pub fn load(&self) -> io::Result<Material> {
-        let mut hash = Sha256::new();
+        let mut hashes = Vec::new();
         let mut file = |path: &PathBuf| {
             let bytes = read(path)?;
-            hash.update((bytes.len() as u64).to_be_bytes());
-            hash.update(&bytes);
+            hashes.extend(sha256(&[&bytes])?);
             io::Result::Ok(bytes)
         };
         let roots = self
@@ -110,7 +110,7 @@ impl Tls {
         Ok(Material {
             roots,
             identity,
-            fingerprint: hash.finalize().into(),
+            fingerprint: sha256(&[&hashes])?,
         })
     }
 }

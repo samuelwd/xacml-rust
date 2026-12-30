@@ -90,6 +90,7 @@ With `CombinedDecision="true"`, `respond`, `respond_with`, `respond_to_xml`, and
 |---|---|
 | `Response::single` | The only result, or `Err(NotOneResult)` if there isn't exactly one |
 | `Outcome::is_unconditional_permit` | `true` for a `Permit` without obligations |
+| `Outcome::covered_error` | The first error of a rule or policy that the decision doesn't show, or `None`. See [Deny access after any error](guide.md#deny-access-after-any-error). |
 | `Outcome::attributes` | The request attributes with `IncludeInResult="true"`, without `current-time`, `current-date`, and `current-dateTime` if `CurrentTime::System` is set |
 | `Outcome::policies` | The policies that applied, if `Request::return_policy_ids` is set |
 | `Outcome::steps` | The steps of this decision, without skipped rules and policies, and without the steps that split a request into decisions. For a combined decision, the total of all decisions. |

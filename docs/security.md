@@ -13,6 +13,7 @@
   - [Indexes and fast paths](#indexes-and-fast-paths)
   - [Unicode normalization](#unicode-normalization)
   - [Memory safety and arithmetic](#memory-safety-and-arithmetic)
+  - [Cryptography](#cryptography)
 - [Your responsibilities](#your-responsibilities)
 - [Deployment](#deployment)
 - [Report a vulnerability](#report-a-vulnerability)
@@ -132,19 +133,27 @@ Lookalike characters, such as Latin and Cyrillic `a`, are different. Identifiers
 - The library has no `unsafe` code, and the workspace forbids it. Some dependencies have `unsafe` code.
 - Integer arithmetic doesn't wrap. A result of more than 4,096 digits is `Indeterminate`, and arithmetic on values outside 64 bits counts steps in proportion to its time.
 
+### Cryptography
+
+The `xacml-rust` library contains no cryptography, with any of its Cargo features, so it needs no FIPS module. Signatures, encryption, and TLS are up to your program. The library's indexes use hash tables with random keys from the Rust standard library, which only protect against hash-flooding attacks.
+
+A test in [`dependencies.rs`](../crates/xacml-rust/tests/it/dependencies.rs) fails if a dependency is added that isn't on its list of packages without cryptography or random number generation.
+
+This doesn't apply to the [`xacml-rust-server`](server.md) program, which uses cryptography for TLS, tokens, and the audit log.
+
 ## Your responsibilities
 
 - **Grant access only for `Permit`:** Deny access for `Deny`, `NotApplicable`, `Indeterminate`, and `Err`.
 - **Enforce obligations:** Deny access if a `Permit` has an obligation that you don't recognize or can't fulfill ([section 7.18](https://docs.oasis-open.org/xacml/3.0/xacml-3.0-core-spec-os-en.html#_Toc325047195)). If you handle none, check `Outcome::is_unconditional_permit`.
 - **Check the number of decisions:** The client chooses how many decisions an XML or JSON request asks for, and their order. An attacker can put a permitted resource first and a denied one second. If you expect one decision, use `decide` or `Response::single`, not `results[0]`. With `CombinedDecision="true"`, there is one result, and it's `Permit` only if every decision is.
-- **Avoid `permit-unless-deny` if an error must deny access:** It returns `Permit` when a `Deny` rule is `Indeterminate` ([section C.7](https://docs.oasis-open.org/xacml/3.0/xacml-3.0-core-spec-os-en.html#_Toc325047275)).
+- **Avoid `permit-unless-deny` if an error must deny access:** It returns `Permit` when a `Deny` rule is `Indeterminate` ([section C.7](https://docs.oasis-open.org/xacml/3.0/xacml-3.0-core-spec-os-en.html#_Toc325047275)). If you can't choose the algorithm, also [check `Outcome::covered_error`](guide.md#deny-access-after-any-error).
 - **Restrict who can add policies:** A reference resolves to the newest matching version. A policy with the same ID and a higher version replaces the original.
 - **Protect the policy folder:** Only the account that deploys policies should have write access to a `PolicyFolder`, including the parent folders and the targets of links. The PDP needs only read access.
 - **Monitor reloads:** If `reload` fails, the PDP continues with the old policies. A new `Deny` isn't enforced until a reload succeeds.
 - **Lower the limits:** The defaults accept 16 MiB policies and 4 MiB requests. [Set limits](guide.md#set-limits) shows how to change them.
 - **Set timeouts in `AttributeProvider`, `ResourceHierarchy`, and `PolicyProvider`:** `budget` doesn't limit their time. A `PolicyProvider` that never returns blocks the load, and all reloads after it.
 - **Limit the time of `CustomFunction` and `CustomDataType`:** `budget` counts the calls and the size of the values, but not the time in your code. `CustomDataType::parse` gets text from clients. A function that takes time quadratic in the length of a string needs its own length limit.
-- **Protect status messages:** They can contain values from policies, requests, `LookupError`, `FunctionError`, and `CustomDataType::parse`. Don't return them to clients.
+- **Protect status messages:** Those in `Outcome::status` and `Outcome::covered_error` can contain values from policies, requests, `LookupError`, `FunctionError`, and `CustomDataType::parse`. Don't return them to clients.
 - **Use `CurrentTime::System` if clients can write request attributes:** By default, a `current-time`, `current-date`, or `current-dateTime` in the request replaces the system clock, as [section 10.2.5](https://docs.oasis-open.org/xacml/3.0/xacml-3.0-core-spec-os-en.html#_Toc325047231) requires. A client can then choose the time for a policy that permits access only during office hours or until a date. [`CurrentTime::System`](guide.md#compare-with-the-current-time) ignores these attributes. It doesn't apply to an `AttributeDesignator` with an `Issuer`, or to an `AttributeSelector`.
 - **Synchronize the system clock:** `current-time`, `current-date`, and `current-dateTime` use it. If it's before 1970, they're `Indeterminate`.
 - **Limit memory and concurrency:** `budget` limits work, not memory. Limit the memory of the process and the number of concurrent requests.

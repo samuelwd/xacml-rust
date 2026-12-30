@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use super::pdp::{Found, Next};
+use super::primitives::{Digest, Failed, Mac};
 use super::{Error, Limits};
 use crate::{
     Action, ActionSearchRequest, Api, Context, EntityType, PageRequest, PageResponse, Resource,
@@ -52,7 +52,8 @@ pub(super) struct Page {
 
 #[derive(Clone)]
 pub(super) struct Pager {
-    key: Arc<[u8; 32]>,
+    /// Overwritten when the last clone is dropped.
+    key: Arc<Zeroizing<[u8; 32]>>,
     pdp: Arc<str>,
 }
 
@@ -60,20 +61,24 @@ fn refused(why: &str) -> Error {
     Error::bad_request(format!("page: {why}"))
 }
 
+/// The server can't check or make a token. It isn't the PEP's fault, and the
+/// token could be a valid one, so this is no 400.
+fn failed(why: Failed) -> Error {
+    Error::internal("the server can't use page tokens").with_source(why)
+}
+
 impl Pager {
     /// `pdp` is the identifier or the path that tells this PDP from others
     /// with the same key.
-    pub(super) fn new(key: [u8; 32], pdp: &str) -> Pager {
+    pub(super) fn new(key: Zeroizing<[u8; 32]>, pdp: &str) -> Pager {
         Pager {
             key: Arc::new(key),
             pdp: pdp.into(),
         }
     }
 
-    fn mac<C: Hash>(&self, caller: &C, binding: &Binding, payload: &[u8]) -> Hmac<Sha256> {
-        let mac = Hmac::<Sha256>::new_from_slice(self.key.as_slice())
-            .expect("HMAC takes a key of any length");
-        let mut mac = MacHasher(mac);
+    fn mac<C: Hash>(&self, caller: &C, binding: &Binding, payload: &[u8]) -> Result<Mac, Failed> {
+        let mut mac = MacHasher(Mac::new(&self.key)?);
         mac.write(b"authzen-rust page token\0");
         mac.write(&(self.pdp.len() as u64).to_be_bytes());
         mac.write(self.pdp.as_bytes());
@@ -83,18 +88,13 @@ impl Pager {
         mac.write(payload);
         // Last, because its length isn't known.
         caller.hash(&mut mac);
-        mac.0
+        Ok(mac.0)
     }
 
-    fn token<C: Hash>(&self, caller: &C, page: &Page, place: &Place) -> String {
+    fn token<C: Hash>(&self, caller: &C, page: &Page, place: &Place) -> Result<String, Failed> {
         let payload = encode(page.limit, place);
-        let mut token = self
-            .mac(caller, &page.binding, &payload)
-            .finalize()
-            .into_bytes()
-            .to_vec();
-        token.extend(payload);
-        URL_SAFE_NO_PAD.encode(token)
+        let mac = self.mac(caller, &page.binding, &payload)?.finish()?;
+        Ok(URL_SAFE_NO_PAD.encode([&mac[..], &payload].concat()))
     }
 
     /// Checks the `page` of a request, and changes it to what the PDP gets:
@@ -112,7 +112,7 @@ impl Pager {
     ) -> Result<Page, Error> {
         let binding = Binding {
             api: R::API,
-            request: request.digest(),
+            request: request.digest().map_err(failed)?,
         };
         let asked = request.page().clone();
         let (limit, place) = match &asked.token {
@@ -121,9 +121,10 @@ impl Pager {
                 let not_ours = || refused("the token isn't valid for this request");
                 let token = URL_SAFE_NO_PAD.decode(token).map_err(|_| not_ours())?;
                 let (mac, payload) = token.split_at_checked(MAC_BYTES).ok_or_else(not_ours)?;
-                self.mac(caller, &binding, payload)
-                    .verify_slice(mac)
-                    .map_err(|_| not_ours())?;
+                let made = self.mac(caller, &binding, payload);
+                if !made.and_then(|made| made.verify(mac)).map_err(failed)? {
+                    return Err(not_ours());
+                }
                 let (limit, place) = decode(payload).ok_or_else(not_ours)?;
                 if asked.limit != limit {
                     return Err(refused("the limit must be that of the first request"));
@@ -201,6 +202,8 @@ impl Pager {
         let page = PageResponse {
             next_token: next
                 .map(|place| self.token(caller, page, &place))
+                .transpose()
+                .map_err(failed)?
                 .unwrap_or_default(),
             count: Some(results.len() as u64),
             total,
@@ -250,7 +253,7 @@ fn decode(payload: &[u8]) -> Option<(Option<u64>, Place)> {
 }
 
 /// Feeds what a caller hashes into the MAC.
-struct MacHasher(Hmac<Sha256>);
+struct MacHasher(Mac);
 
 impl Hasher for MacHasher {
     fn write(&mut self, bytes: &[u8]) {
@@ -266,15 +269,15 @@ impl Hasher for MacHasher {
 pub(super) trait Paged: SearchRequest {
     /// A hash of everything but `page.token` and `page.limit`. Members that
     /// the server ignores aren't in it.
-    fn digest(&self) -> [u8; 32];
+    fn digest(&self) -> Result<[u8; 32], Failed>;
     /// Whether `item` may be in the results.
     fn accepts(&self, item: &Self::Item) -> bool;
     fn order(a: &Self::Item, b: &Self::Item) -> Ordering;
 }
 
 impl Paged for SubjectSearchRequest {
-    fn digest(&self) -> [u8; 32] {
-        let digest = Canonical::new()
+    fn digest(&self) -> Result<[u8; 32], Failed> {
+        let digest = Canonical::new()?
             .entity(&self.subject)
             .action(&self.action)
             .resource(&self.resource);
@@ -289,8 +292,8 @@ impl Paged for SubjectSearchRequest {
 }
 
 impl Paged for ResourceSearchRequest {
-    fn digest(&self) -> [u8; 32] {
-        let digest = Canonical::new()
+    fn digest(&self) -> Result<[u8; 32], Failed> {
+        let digest = Canonical::new()?
             .subject(&self.subject)
             .action(&self.action)
             .entity(&self.resource);
@@ -305,8 +308,8 @@ impl Paged for ResourceSearchRequest {
 }
 
 impl Paged for ActionSearchRequest {
-    fn digest(&self) -> [u8; 32] {
-        let digest = Canonical::new()
+    fn digest(&self) -> Result<[u8; 32], Failed> {
+        let digest = Canonical::new()?
             .subject(&self.subject)
             .resource(&self.resource);
         digest.context(self.context.as_deref()).finish(&self.page)
@@ -322,22 +325,22 @@ impl Paged for ActionSearchRequest {
 /// A hash of JSON that doesn't depend on the order of members. Every value
 /// begins with its kind, and with its length where that varies, so two
 /// different requests are never the same input.
-struct Canonical(Sha256);
+struct Canonical(Digest);
 
 impl Canonical {
-    fn new() -> Canonical {
-        Canonical(Sha256::new())
+    fn new() -> Result<Canonical, Failed> {
+        Ok(Canonical(Digest::new()?))
     }
 
     fn text(&mut self, kind: u8, text: &str) {
-        self.0.update([kind]);
-        self.0.update((text.len() as u64).to_be_bytes());
-        self.0.update(text);
+        self.0.update(&[kind]);
+        self.0.update(&(text.len() as u64).to_be_bytes());
+        self.0.update(text.as_bytes());
     }
 
     fn object(&mut self, members: &Map<String, Value>) {
         self.0.update(b"{");
-        self.0.update((members.len() as u64).to_be_bytes());
+        self.0.update(&(members.len() as u64).to_be_bytes());
         // Sorted here, because serde_json's feature `preserve_order` keeps the
         // order of the document.
         let mut members: Vec<_> = members.iter().collect();
@@ -357,7 +360,7 @@ impl Canonical {
             Value::String(text) => self.text(b'"', text),
             Value::Array(items) => {
                 self.0.update(b"[");
-                self.0.update((items.len() as u64).to_be_bytes());
+                self.0.update(&(items.len() as u64).to_be_bytes());
                 items.iter().for_each(|item| self.value(item));
             }
             Value::Object(members) => self.object(members),
@@ -396,9 +399,9 @@ impl Canonical {
         self
     }
 
-    fn finish(mut self, page: &PageRequest) -> [u8; 32] {
+    fn finish(mut self, page: &PageRequest) -> Result<[u8; 32], Failed> {
         self.object(&page.properties);
-        self.0.finalize().into()
+        self.0.finish()
     }
 }
 
@@ -448,7 +451,7 @@ mod tests {
 
     #[test]
     fn pages_follow_the_example_of_section_8_2_3() {
-        let pager = Pager::new([1; 32], "pdp");
+        let pager = Pager::new([1; 32].into(), "pdp");
         let ids = ["789", "123", "456", "123"];
         let (first, token) = page(&pager, "app", request(json!({ "limit": 2 })), &ids).unwrap();
         assert_eq!(first, ["123", "456"]);
@@ -461,7 +464,7 @@ mod tests {
 
     #[test]
     fn a_token_is_only_for_its_request_caller_api_and_key() {
-        let pager = Pager::new([1; 32], "pdp");
+        let pager = Pager::new([1; 32].into(), "pdp");
         let ids = ["1", "2", "3"];
         let (_, token) = page(&pager, "app", request(json!({ "limit": 1 })), &ids).unwrap();
         let next = |limit: u64| request(json!({ "token": token, "limit": limit }));
@@ -472,8 +475,8 @@ mod tests {
             assert_eq!(error.code().status(), 400);
         };
         refused("other", &pager, next(1));
-        refused("app", &Pager::new([2; 32], "pdp"), next(1));
-        refused("app", &Pager::new([1; 32], "another"), next(1));
+        refused("app", &Pager::new([2; 32].into(), "pdp"), next(1));
+        refused("app", &Pager::new([1; 32].into(), "another"), next(1));
         refused("app", &pager, next(2));
         refused("app", &pager, request(json!({ "token": token })));
         refused(
@@ -510,7 +513,7 @@ mod tests {
 
     #[test]
     fn no_changed_byte_of_a_token_is_accepted() {
-        let pager = Pager::new([1; 32], "pdp");
+        let pager = Pager::new([1; 32].into(), "pdp");
         let (_, token) = page(&pager, "app", request(json!({ "limit": 1 })), &["1", "2"]).unwrap();
         let get = |token: &str| {
             let again = request(json!({ "token": token, "limit": 1 }));
@@ -538,9 +541,9 @@ mod tests {
     #[test]
     fn the_order_of_members_doesn_t_matter_and_everything_else_does() {
         let digest = |text: &str| {
-            let mut canonical = Canonical::new();
+            let mut canonical = Canonical::new().unwrap();
             canonical.value(&serde_json::from_str(text).unwrap());
-            canonical.finish(&PageRequest::default())
+            canonical.finish(&PageRequest::default()).unwrap()
         };
         assert_eq!(
             digest(r#"{"a":1,"b":{"y":2,"x":3}}"#),
@@ -572,9 +575,32 @@ mod tests {
         assert_eq!(digests.len(), different.len());
     }
 
+    /// Tokens that 0.1.0 made, for a page of `Found::all` and for a cursor.
+    #[test]
+    fn recorded_tokens_are_made_and_accepted() {
+        let pager = Pager::new([1; 32].into(), "pdp");
+        for (found, recorded) in [
+            (
+                accounts(&["1", "2", "3"]),
+                "8PapeoCDw_nn3AE9YkO_IPqaGoZuAyNmgCEeUQURbt0BAQAAAAAAAAABAAAAAAAAAAAB",
+            ),
+            (
+                Found::page([Resource::new("account", "1")], Some("row 7".into())),
+                "f5n18E5arUmLu4lnEKogY3B-NB5YQTmzNLN_kZvtCUkBAQAAAAAAAAABAXJvdyA3",
+            ),
+        ] {
+            let mut first = request(json!({ "limit": 1 }));
+            let page = pager.open(&"app", &mut first, &limits()).unwrap();
+            let response = pager.close(&"app", &first, &page, found).unwrap();
+            assert_eq!(response.page.unwrap().next_token, recorded);
+            let mut next = request(json!({ "token": recorded, "limit": 1 }));
+            pager.open(&"app", &mut next, &limits()).unwrap();
+        }
+    }
+
     #[test]
     fn a_page_has_at_most_the_limit() {
-        let pager = Pager::new([1; 32], "pdp");
+        let pager = Pager::new([1; 32].into(), "pdp");
         let ids = ["1", "2", "3", "4", "5", "6"];
         let count = |page_member: Value| {
             page(&pager, "app", request(page_member), &ids)
@@ -597,7 +623,7 @@ mod tests {
 
     #[test]
     fn a_pdp_s_own_cursor_comes_back_to_it() {
-        let pager = Pager::new([1; 32], "pdp");
+        let pager = Pager::new([1; 32].into(), "pdp");
         let mut first = request(json!({ "limit": 2, "properties": { "sort": "id" } }));
         let page = pager.open(&"app", &mut first, &limits()).unwrap();
         assert_eq!(
@@ -641,7 +667,7 @@ mod tests {
 
     #[test]
     fn results_of_another_type_are_an_error() {
-        let pager = Pager::new([1; 32], "pdp");
+        let pager = Pager::new([1; 32].into(), "pdp");
         let mut request = request(json!({}));
         let page = pager.open(&(), &mut request, &limits()).unwrap();
         for wrong in [Resource::new("document", "1"), Resource::new("account", "")] {

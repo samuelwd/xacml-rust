@@ -1,7 +1,7 @@
 //! PEPs that don't read what they asked for, with axum. A program of its own,
 //! because it measures the memory of the process.
 
-#![cfg(feature = "server")]
+#![cfg(any(feature = "server", feature = "server-fips"))]
 
 use std::time::{Duration, Instant};
 

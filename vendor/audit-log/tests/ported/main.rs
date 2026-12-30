@@ -6,6 +6,8 @@
 //! Where a case can't be put to this crate, the file's head says so.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
+// What only the tests of TLS and HTTP use.
+#![cfg_attr(not(feature = "http"), allow(unused_imports))]
 
 mod axonops;
 mod cefevent;
@@ -13,11 +15,15 @@ mod cefevent;
 #[allow(dead_code)]
 mod common;
 mod ecs_logging;
+#[cfg(feature = "elasticsearch")]
 mod falcosidekick;
 mod go_syslog;
+#[cfg(feature = "http")]
 mod opa;
+#[cfg(feature = "otlp")]
 mod otlp;
 #[path = "../it/server.rs"]
 #[allow(dead_code)]
 mod server;
+#[cfg(feature = "splunk")]
 mod splunk;

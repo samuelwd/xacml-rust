@@ -270,7 +270,48 @@ assert!(!is_granted(&pdp, &from("sales")));
 
 Deny access for `Deny`, `NotApplicable`, `Indeterminate`, and `Err(BudgetExceeded)`, as a [deny-biased PEP](https://docs.oasis-open.org/xacml/3.0/xacml-3.0-core-spec-os-en.html#_Toc325047171) does.
 
-> **Warning:** `status.message` can contain values from the policy, the request, and `LookupError`. Log it, but don't return it to the client.
+> **Warning:** `status.message` and [`covered_error.message`](#deny-access-after-any-error) can contain values from the policy, the request, and `LookupError`. Log them, but don't return them to the client.
+
+### Deny access after any error
+
+A combining algorithm can return a decision although a rule or policy failed. For example, `permit-unless-deny` returns `Permit` when a `Deny` rule needs an attribute that's missing. `outcome.covered_error` has the first error that the decision doesn't show. To deny access after such an error, check it too:
+
+```rust
+use xacml_rust::Outcome;
+
+fn is_granted(outcome: &Outcome) -> bool {
+    if let Some(error) = &outcome.covered_error {
+        eprintln!("a rule or policy failed: {} {}", error.code.uri(), error.message);
+        return false;
+    }
+    outcome.is_unconditional_permit()
+}
+```
+
+It's `Some` if a rule, `Policy`, or `PolicySet` was evaluated to `Indeterminate`, whatever the cause: its target, condition, variables, obligations, or advice, a failed `AttributeProvider`, or a broken policy reference. For an `Indeterminate` decision it's `None`, because `outcome.status` has the error. The decision and the other fields don't depend on it.
+
+If several failed, it's the error of the rule or policy that became `Indeterminate` first, which isn't always the first error inside that rule or policy.
+
+An algorithm that stops early doesn't find the errors in the rules that follow. With these algorithms, the order of the rules decides whether an error is found beside a `Permit`:
+
+| Algorithm | Before it returns `Permit` |
+|---|---|
+| `deny-overrides`, `permit-unless-deny` | Every rule or policy is evaluated |
+| `only-one-applicable` | Every target is evaluated, and the policy that applies |
+| `permit-overrides`, `deny-unless-permit`, `first-applicable` | Evaluation stops at the first `Permit`, so an error after it isn't found |
+
+To find every error before a `Permit`, use only algorithms of the first two rows, also in nested policies. `deny-overrides` and `permit-unless-deny` stop at the first `Deny`, so an error after a `Deny` isn't found.
+
+`covered_error` also doesn't report an error inside a target or condition whose result is the same without it, because the rule or policy isn't `Indeterminate` then. The same applies to the target of a policy that fails when no rule of the policy applies. For example:
+
+- **`or`, `and`, `n-of`:** One argument of `or` fails and another is true, one argument of `and` fails and another is false, or the arguments of `n-of` that don't fail already decide its result.
+- **Higher-order functions:** `any-of-any` with `string-regexp-match` gets an invalid pattern, and another pattern matches.
+- **`AllOf` and `AnyOf`:** One `AllOf` of an `AnyOf` needs a missing attribute and another matches, or one part of a target fails and another part doesn't match.
+- **`Match`:** The function fails for one value of the attribute and is true for another.
+
+The [policy index](concepts.md#policy-index) never skips a rule or policy that would be `Indeterminate`, so the report is the same with and without it.
+
+`Response::to_xml` and `Response::to_json` don't write `covered_error`. With `CombinedDecision="true"`, it's the first of all the decisions.
 
 ## Enforce obligations
 
@@ -422,7 +463,7 @@ assert_eq!(pdp.decide(&request).unwrap().decision, Decision::Permit);
 | `Ok` with a value of a type other than `wanted.data_type` | `Indeterminate` with `ProcessingError` |
 | `Err(LookupError)` | `Indeterminate` with `ProcessingError`. The text of the error is in `status.message`. |
 
-- `values` is called at most once per attribute and decision, and only when the evaluation reaches the attribute.
+- `values` is called at most once per attribute and decision, and only when the evaluation reaches the attribute. The [policy index](concepts.md#policy-index) can skip more attributes, and an `AttributeSelector` never calls it. The calls therefore don't list everything that a request lacks.
 - `values` blocks the evaluating thread, and `budget` doesn't limit its time. Set a timeout on database and network calls.
 - `MissingAttribute` has the category, ID, data type, and issuer, but not the request. Resolve attributes that depend on the subject or resource before you call `decide`, and add them to the request.
 
@@ -859,7 +900,7 @@ Cover at least these cases:
 
 - Print the request with `{:?}`, and compare `Category`, `AttributeId`, `DataType`, and `Issuer` with the policy.
 - Set `request.return_policy_ids = true`, and read `outcome.policies` for the policies that applied.
-- `deny-unless-permit` turns `Indeterminate` into `Deny` with the status code `Ok`. To see the error, load a test copy of the policy with `deny-overrides`.
+- `deny-unless-permit` turns `Indeterminate` into `Deny` with the status code `Ok`. To see the error, read [`outcome.covered_error`](#deny-access-after-any-error).
 
 ### `Indeterminate`
 

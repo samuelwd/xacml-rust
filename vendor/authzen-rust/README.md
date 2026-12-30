@@ -21,6 +21,7 @@ The server calls your policy engine through the `Pdp` trait. The client works wi
 |---|---|
 | None | Types, a strict JSON parser, and metadata validation. Depends on `serde` and `serde_json`. |
 | `server` | `PdpService`, a tower `Service` for axum, hyper, and other servers |
+| `server-fips` | The same server in [FIPS mode](https://github.com/samuelwd/authzen-rust/blob/main/docs/fips.md). Replaces `server`. |
 | `client` | `client::Client` (async) and `client::blocking::Client`, over `reqwest` with rustls |
 | `signed-metadata` | Verification of `signed_metadata` in the client |
 
@@ -50,13 +51,29 @@ The server calls your policy engine through the `Pdp` trait. The client works wi
 - Limits the size, number of values, nesting, and time of requests, the time to send a response, the evaluations in a batch, and concurrent requests ([limits](https://github.com/samuelwd/authzen-rust/blob/main/docs/reference.md#server-limits))
 - Returns 500, or a denial in a batch, if a `Pdp` panics or misses its deadline
 - Protects page tokens with HMAC-SHA256, and binds them to the caller and the request
+- Uses a FIPS 140-3 validated module, the OpenSSL FIPS Provider, for all cryptography of the server in a build with the [`server-fips` feature](https://github.com/samuelwd/authzen-rust/blob/main/docs/fips.md)
 - The client returns an `Err` for a redirect, a status other than 200, a wrong media type, a non-boolean `decision`, or a batch response of the wrong length
 - The client requires `https`, except for loopback addresses if you allow it
 - Contains no `unsafe` code
 
 ## Performance
 
-Time of one call of `PdpService` in one thread, without a network:
+Servers built on authzen-rust introduce notable performance gains by leveraging Rust, and the algorithmic improvements of their policy engines, over the following implementations with the same policy:
+
+- [OPA](https://github.com/open-policy-agent/opa) 1.23.3 with [opa-authzen-plugin](https://github.com/dyokto/opa-authzen-plugin) 0.14.0: 4.5x for an evaluation, and 15.0x for a batch of 50
+- [AuthzForce AuthZEN PDP](https://github.com/authzforce/authzen) 0.2.0: 1.8x for an evaluation
+
+<!-- summary: written by bench/table.py -->
+| Requests per second over HTTP | With authzen-rust | Compared with | Speedup |
+|---|---|---|---|
+| Evaluation, Rego policy | 18,775 (rego-rust-server) | 4,147 (OPA) | 4.5x |
+| Batch of 50, Rego policy | 1,936 (rego-rust-server) | 129 (OPA) | 15.0x |
+| Evaluation, XACML policy | 25,826 (xacml-rust-server) | 13,758 (AuthzForce) | 1.8x |
+<!-- end of summary -->
+
+Measured on an Intel Xeon Platinum 8375C, with one CPU for each server and 32 connections. The figures include the HTTP server and the policy engine. [rego-rust-server](https://github.com/samuelwd/rego-rust/blob/main/docs/server.md) and [xacml-rust-server](https://github.com/samuelwd/xacml-rust/blob/main/docs/server.md) use `PdpService` with a policy engine of their own.
+
+Time that authzen-rust adds to your policy engine, for one call in one thread without a network:
 
 <!-- calls: written by bench/table.py -->
 | Call | Median, µs | 99th percentile, µs |
@@ -66,30 +83,9 @@ Time of one call of `PdpService` in one thread, without a network:
 | `PdpService`, resource search | 6.28 | 10.56 |
 <!-- end of calls -->
 
-This includes the JSON parser, a tokio task with a deadline for each evaluation, and a policy that is a Rust function.
+This includes the JSON parser, a tokio task with a deadline for each evaluation, and a policy that is a Rust function (0.07 µs).
 
-Requests per second over HTTP, with one CPU for each server:
-
-<!-- summary: written by bench/table.py -->
-| Server | Evaluation | Batch of 50 | Resource search |
-|---|---|---|---|
-| HTTP only | 111,642 | 83,552 | 112,679 |
-| authzen-rust | 65,718 | 4,839 | 57,944 |
-| AuthzForce | 13,758 |  |  |
-| Cerbos | 4,115 | 805 |  |
-| Keycloak | 2,826 | 1,302 |  |
-| OPA | 4,147 | 129 | 4,220 |
-| OpenFGA | 5,950 | 944 | 4,670 |
-| rego-rust-server | 18,775 | 1,936 |  |
-| Topaz | 8,683 | 1,078 | 6,902 |
-| xacml-rust-server | 25,826 | 1,438 |  |
-<!-- end of summary -->
-
-- A figure is for the HTTP server and the policy engine of a product together. **authzen-rust runs without a policy engine here**, with the same Rust function as above. An empty cell means that the server doesn't have the API.
-- [rego-rust-server](https://github.com/samuelwd/rego-rust/blob/main/docs/server.md) and [xacml-rust-server](https://github.com/samuelwd/xacml-rust/blob/main/docs/server.md) use `PdpService` with a policy engine, and evaluate the same policies as OPA and AuthzForce.
-- "HTTP only" returns the same bytes for each request.
-
-Measured on an Intel Xeon Platinum 8375C with 32 connections, after a warm-up of each server until three loads in a row differed by less than 5%, and of at least 60 seconds for AuthzForce and Keycloak, which run on a JVM. [Benchmarks](https://github.com/samuelwd/authzen-rust/blob/main/docs/speed.md) has the versions, latencies, CPU time, memory, and method.
+[Benchmarks](https://github.com/samuelwd/authzen-rust/blob/main/docs/speed.md) has the method, latencies, CPU time, and memory, and the figures of Cerbos, Keycloak, OpenFGA, and Topaz, which had policies of their own.
 
 ## Limitations
 
@@ -105,6 +101,7 @@ Not supported:
 
 - Rust 1.88 or later
 - A C compiler for the features `client` and `signed-metadata`, which use [AWS-LC](https://github.com/aws/aws-lc-rs)
+- OpenSSL 3.5 or later, and its FIPS module, for the feature `server-fips`
 - Tested on Linux x86-64
 
 ## Usage
@@ -113,7 +110,7 @@ Not supported:
 
 ```toml
 [dependencies]
-authzen-rust = { version = "0.1", features = ["server"] }
+authzen-rust = { version = "0.2", features = ["server"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
@@ -173,7 +170,7 @@ curl http://127.0.0.1:8080/access/v1/evaluation \
 
 ```toml
 [dependencies]
-authzen-rust = { version = "0.1", features = ["client"] }
+authzen-rust = { version = "0.2", features = ["client"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -207,6 +204,7 @@ See the [guide](https://github.com/samuelwd/authzen-rust/blob/main/docs/guide.md
 - [Guide](https://github.com/samuelwd/authzen-rust/blob/main/docs/guide.md)
 - [Reference](https://github.com/samuelwd/authzen-rust/blob/main/docs/reference.md): APIs, settings, limits, errors, strict parsing
 - [Security](https://github.com/samuelwd/authzen-rust/blob/main/docs/security.md)
+- [FIPS mode](https://github.com/samuelwd/authzen-rust/blob/main/docs/fips.md)
 - [Conformance](https://github.com/samuelwd/authzen-rust/blob/main/docs/conformance.md)
 - [OpenID conformance suite](https://github.com/samuelwd/authzen-rust/blob/main/docs/openid-suite.md)
 - [Testing](https://github.com/samuelwd/authzen-rust/blob/main/docs/testing.md): test methods, results, fuzz targets, and injected faults

@@ -343,7 +343,9 @@ fn the_file_of_refused_records_is_the_one_at_its_path() {
     let refuse = |number: i64| {
         give(&log, number..number + 1);
         wait("the refusal", || {
-            log.status().destinations[0].waiting == 0 && log.status().waiting == 0
+            // At once: between two looks it goes from one queue to the other.
+            let status = log.status();
+            status.waiting == 0 && status.destinations[0].waiting == 0
         });
     };
     refuse(1);
