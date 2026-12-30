@@ -255,8 +255,8 @@ pub enum VerifyError {
     BeforeFirst(Checkpoint),
     /// A file can't be read.
     Io(PathBuf, io::Error),
-    /// The OpenSSL FIPS module can't be used, so the hashes couldn't be checked. The text has
-    /// the reason. Only a build with the feature `fips` returns this.
+    /// The FIPS module can't be used, so the hashes couldn't be checked. The text has the
+    /// reason. Only a build with the feature `fips` or `fips-aws-lc` returns this.
     Fips(String),
 }
 
@@ -342,7 +342,7 @@ pub struct Verified {
 /// Returns the first problem in the chain, or an error if a file can't be read. A log
 /// that is being written can end in [`Problem::Unfinished`]. In that case, try again.
 ///
-/// With the feature `fips`, also returns [`VerifyError::Fips`] if the OpenSSL FIPS module
+/// With `fips` or `fips-aws-lc`, also returns [`VerifyError::Fips`] if the FIPS module
 /// can't be used. This is checked before a file is opened, and again for each line.
 pub fn verify(
     files: &[impl AsRef<Path>],

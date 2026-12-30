@@ -10,6 +10,7 @@ mod connections;
 mod decide;
 mod events;
 mod files;
+mod fips;
 mod hosts;
 mod listen;
 mod load;
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
 }
 
 fn run(config: Config) -> Result<(), String> {
+    fips::check()?;
     // This file exists only on Linux.
     check_open_files(&std::fs::read_to_string("/proc/self/limits").unwrap_or_default(), config.connections)?;
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
@@ -153,6 +155,9 @@ async fn serve(config: Config, audit: Option<Audit>) -> Result<(), String> {
         server.events.report(&Event::Loaded(server.files.loaded(part)));
     }
     let config = &server.config;
+    if fips::ON {
+        server.events.report(&Event::Fips);
+    }
     warn_of_exposure(config);
 
     let (stop, stopped) = watch::channel(false);

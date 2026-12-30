@@ -1,4 +1,4 @@
-//! The client against the server, over HTTP.
+//! Tests of the client against the server, over HTTP.
 
 use authzen_rust::client::{Client, ErrorKind};
 use authzen_rust::server::PdpService;
@@ -112,7 +112,7 @@ async fn searches() {
         found,
         ["alice", "bob", "carol"].map(|id| Subject::new("user", id))
     );
-    // The PDP doesn't name this search in its metadata.
+    // The metadata of the PDP doesn't name this search.
     let actions = authzen_rust::ActionSearchRequest::new(
         Subject::new("user", "alice"),
         Resource::new("record", "1"),
@@ -121,7 +121,7 @@ async fn searches() {
         *client.search(&actions).await.unwrap_err().kind(),
         ErrorKind::NotOffered
     );
-    // The answer has another type than the request.
+    // The PDP returns entities of another type than the request asks for.
     let mut wrong = request;
     wrong.action = Action::new("wrong-type").into();
     assert_eq!(

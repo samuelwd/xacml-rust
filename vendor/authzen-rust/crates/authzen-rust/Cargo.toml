@@ -1,6 +1,6 @@
 [package]
 name = "authzen-rust"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 license = "Apache-2.0"
 repository = "https://github.com/samuelwd/authzen-rust"
@@ -8,7 +8,7 @@ readme = "README.md"
 keywords = ["authzen", "openid", "authorization", "pdp", "pep"]
 categories = ["authentication", "web-programming"]
 rust-version.workspace = true
-# It needs the conformance suite, which isn't published.
+# tests/conformance.rs needs the conformance suite, which isn't published.
 exclude = ["tests/conformance.rs", "tests/conformance"]
 description = "OpenID AuthZEN Authorization API 1.0: types, server, and client"
 
@@ -34,9 +34,9 @@ server = [
   "dep:tower-service",
   "dep:zeroize",
 ]
-# The same server, whose page tokens use an OpenSSL FIPS module that the host has
-# made its process's default provider. It takes the place of `server`
-# (docs/fips.md).
+# Replaces `server`. The same server, but page tokens use the OpenSSL FIPS
+# module, which the host must load and select with the default properties of its
+# process (docs/fips.md).
 server-fips = [
   "fips",
   "dep:base64",
@@ -49,15 +49,46 @@ server-fips = [
   "dep:tower-service",
   "dep:zeroize",
 ]
-# Adds nothing. A build with it and a feature that brings other cryptography,
-# which is each of the others but `server-fips`, fails.
+# Replaces `server`. The same server, but page tokens use the FIPS module of AWS-LC,
+# which is linked into the program (docs/fips.md).
+server-fips-aws-lc = [
+  "fips-aws-lc",
+  "dep:aws-lc-rs",
+  "dep:base64",
+  "dep:bytes",
+  "dep:futures-util",
+  "dep:http",
+  "dep:http-body",
+  "dep:tokio",
+  "dep:tower-service",
+  "dep:zeroize",
+]
+# Adds no code. The build fails if `fips` is combined with `server`, `client`, or
+# `signed-metadata`, because they use cryptography outside the FIPS module.
 fips = []
-# The client for a PEP.
-client = ["dep:getrandom", "dep:http", "dep:reqwest", "dep:tokio"]
+# `client` and `signed-metadata` use the FIPS module of AWS-LC. Without them, this
+# feature adds no code. The build fails if it is combined with `server`, `fips`, or
+# `server-fips`.
+fips-aws-lc = ["aws-lc-rs?/fips", "rustls?/fips"]
+# The client for a PEP. Only builds with `fips-aws-lc` use `rustls` and
+# `rustls-platform-verifier` directly. Cargo can't enable a dependency only if two
+# features are both on, so `client` always enables them. This adds no crate,
+# because `reqwest` depends on both anyway. `ring-io` adds the function that
+# returns the modulus of an RSA key, which the FIPS build checks.
+client = [
+  "aws-lc-rs/ring-io",
+  "dep:aws-lc-rs",
+  "dep:http",
+  "dep:reqwest",
+  "dep:rustls",
+  "dep:rustls-platform-verifier",
+  "dep:tokio",
+]
 # Verification of `signed_metadata` in the client.
 signed-metadata = ["client", "dep:base64", "dep:jsonwebtoken"]
 
 [dependencies]
+aws-lc-rs = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
@@ -68,6 +99,8 @@ http-body = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
 openssl = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true, optional = true }

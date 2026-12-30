@@ -13,7 +13,7 @@ use crate::{Api, ParseError, ParseErrorCode};
 
 const WELL_KNOWN: &str = "/.well-known/authzen-configuration";
 
-/// Which URLs are accepted besides `https`.
+/// The URLs that are accepted besides `https` URLs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Scheme {
@@ -27,8 +27,9 @@ pub enum Scheme {
 
 /// The identifier of a PDP, `policy_decision_point` in its metadata
 /// ([section 9.1.1]): an `https` URL without a query or a fragment.
+/// [`Scheme::HttpOnLoopback`] also allows `http` for the loopback interface.
 ///
-/// Two identifiers are equal only if their text is.
+/// Two identifiers are equal only if their text is identical.
 ///
 /// ```
 /// use authzen_rust::PdpIdentifier;
@@ -41,11 +42,11 @@ pub enum Scheme {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PdpIdentifier {
     url: String,
-    /// Where the path begins in `url`.
+    /// The index in `url` at which the path begins.
     path: usize,
 }
 
-/// A URL that isn't accepted, and why.
+/// The reason why a URL isn't accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidUrl(&'static str);
 
@@ -57,9 +58,9 @@ impl fmt::Display for InvalidUrl {
 
 impl std::error::Error for InvalidUrl {}
 
-/// Checks a URL and returns where its path begins. A user name or password is
-/// refused, because it would end up in metadata, errors, and logs. So are
-/// characters and path segments that URL libraries rewrite.
+/// Checks a URL, and returns the index at which its path begins. A user name or
+/// password is an error, because it would appear in metadata, errors, and logs.
+/// Characters and path segments that URL libraries rewrite are errors too.
 fn check_url(url: &str, scheme: Scheme) -> Result<usize, InvalidUrl> {
     let err = |why| Err(InvalidUrl(why));
     let (start, secure) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
@@ -81,7 +82,8 @@ fn check_url(url: &str, scheme: Scheme) -> Result<usize, InvalidUrl> {
     if authority.contains('@') {
         return err("a user name or password isn't allowed");
     }
-    // The colon of a port comes after the bracket of an IPv6 address.
+    // A colon before the closing bracket is part of an IPv6 address, not the
+    // start of a port.
     let (host, port) = match authority.rfind(':') {
         Some(at) if !authority[at..].contains(']') => {
             (&authority[..at], Some(&authority[at + 1..]))
@@ -125,7 +127,10 @@ fn check_url(url: &str, scheme: Scheme) -> Result<usize, InvalidUrl> {
     Ok(end)
 }
 
-/// The scheme, host, and port of a URL that passed [`check_url`], in one form.
+/// Returns the scheme, host, and port of a URL that passed [`check_url`]. The
+/// result is in lowercase and without a default port, so that two origins can
+/// be compared as text. Two spellings of the same IPv6 address count as
+/// different origins.
 #[cfg(feature = "client")]
 pub(crate) fn origin(url: &str) -> String {
     let start = url.find("://").map_or(0, |at| at + 3);
@@ -145,7 +150,7 @@ pub(crate) fn origin(url: &str) -> String {
 }
 
 impl PdpIdentifier {
-    /// Checks an identifier. [`str::parse`] does the same with
+    /// Checks an identifier. [`str::parse`] does the same check with
     /// [`Scheme::HttpsOnly`].
     pub fn new(url: impl Into<String>, scheme: Scheme) -> Result<PdpIdentifier, InvalidUrl> {
         let url = url.into();
@@ -156,20 +161,20 @@ impl PdpIdentifier {
         Ok(PdpIdentifier { url, path })
     }
 
-    /// The identifier as it was given.
+    /// Returns the identifier exactly as it was given.
     pub fn as_str(&self) -> &str {
         &self.url
     }
 
-    /// The path, without a slash at its end: empty for
-    /// `https://pdp.example.com/`.
+    /// Returns the path without a slash at the end. The path of
+    /// `https://pdp.example.com/` is empty.
     pub fn path(&self) -> &str {
         self.url[self.path..].trim_end_matches('/')
     }
 
-    /// The path of the metadata document ([section 9.2]): the well-known
-    /// string, and then the path of the identifier. A path that is only `/`
-    /// adds nothing.
+    /// Returns the path of the metadata document ([section 9.2]): the
+    /// well-known string, followed by the path of the identifier. If that path
+    /// is only `/`, it is omitted.
     ///
     /// [section 9.2]: https://openid.net/specs/authorization-api-1_0.html#section-9.2
     pub fn metadata_path(&self) -> String {
@@ -177,12 +182,12 @@ impl PdpIdentifier {
         format!("{WELL_KNOWN}{}", if path == "/" { "" } else { path })
     }
 
-    /// The URL of the metadata document.
+    /// Returns the URL of the metadata document.
     pub fn metadata_url(&self) -> String {
         format!("{}{}", &self.url[..self.path], self.metadata_path())
     }
 
-    /// The URL of an API at its default path ([section 10.1]).
+    /// Returns the URL of an API at its default path ([section 10.1]).
     ///
     /// [section 10.1]: https://openid.net/specs/authorization-api-1_0.html#section-10.1
     pub fn default_endpoint(&self, api: Api) -> String {
@@ -217,10 +222,12 @@ impl fmt::Debug for PdpIdentifier {
 
 /// The metadata document ([section 9.1]).
 ///
-/// [`from_slice`](Self::from_slice) checks its form. Whether it belongs to the
-/// PDP that you asked is what [`validate`](Self::validate) checks, and it
-/// doesn't check [`signed_metadata`](Self::signed_metadata). The client does
-/// all of it.
+/// [`from_slice`](Self::from_slice) checks the form of the document.
+/// [`validate`](Self::validate) checks that the document belongs to the PDP
+/// that you requested it from. Neither function verifies
+/// [`signed_metadata`](Self::signed_metadata). The client does both checks, and
+/// rejects a document with `signed_metadata` unless you give it the keys to
+/// verify the signature or set it to ignore the member.
 ///
 /// [section 9.1]: https://openid.net/specs/authorization-api-1_0.html#section-9.1
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -251,8 +258,9 @@ pub struct Metadata {
 }
 
 impl Metadata {
-    /// The metadata of a PDP that has these APIs at their default paths. The
-    /// Access Evaluation API is always there, because the document requires it.
+    /// Returns the metadata of a PDP that has these APIs at their default
+    /// paths. The Access Evaluation API is always included, because the
+    /// specification requires its endpoint.
     pub fn new(identifier: &PdpIdentifier, apis: &[Api]) -> Metadata {
         let endpoint = |api: Api| {
             apis.contains(&api)
@@ -279,8 +287,7 @@ impl Metadata {
         Metadata::from_members(document)
     }
 
-    /// Reads the parameters, and ignores the ones that it doesn't know
-    /// (section 9.2.2).
+    /// Reads the parameters, and ignores unknown ones (section 9.2.2).
     pub(crate) fn from_members(members: Map<String, Value>) -> Result<Metadata, ParseError> {
         let mut object = Object::new(Value::Object(members), Path::Root)?;
         Ok(Metadata {
@@ -301,7 +308,7 @@ impl Metadata {
         })
     }
 
-    /// The URL of an API. `None` means that the PDP doesn't have it.
+    /// Returns the URL of an API, or `None` if the PDP doesn't have the API.
     pub fn endpoint(&self, api: Api) -> Option<&str> {
         match api {
             Api::Evaluation => Some(&self.access_evaluation_endpoint),
@@ -312,9 +319,9 @@ impl Metadata {
         }
     }
 
-    /// Checks that `policy_decision_point` is exactly the identifier that the
-    /// document was asked for ([section 9.2.3]), and that every endpoint is a
-    /// URL that `scheme` allows. Don't use a document that fails.
+    /// Checks that `policy_decision_point` is exactly the identifier for which
+    /// the document was requested ([section 9.2.3]), and that `scheme` allows
+    /// the URL of every endpoint. Don't use a document that fails this check.
     ///
     /// [section 9.2.3]: https://openid.net/specs/authorization-api-1_0.html#section-9.2.3
     pub fn validate(&self, identifier: &PdpIdentifier, scheme: Scheme) -> Result<(), ParseError> {

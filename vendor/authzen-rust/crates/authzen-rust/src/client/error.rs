@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use crate::{InvalidUrl, ParseError};
 
-/// Why a call has no answer.
+/// The reason why an operation of the client failed.
 ///
-/// None of them is a decision: deny access. Neither [`Display`](fmt::Display)
-/// nor [`Debug`] shows a credential of yours or the text of a response. `Debug`
-/// shows an error of your own function for bearer tokens.
+/// No error is a decision, so deny access. Neither [`Display`](fmt::Display)
+/// nor [`Debug`] shows your credentials or the body of a response. `Debug`
+/// shows the request ID and the error of your function for bearer tokens, so
+/// keep secrets out of both.
 ///
-/// [`source`](std::error::Error::source) returns the error of the HTTP
-/// library, which can have bytes that the PDP sent.
+/// [`source`](std::error::Error::source) returns the underlying error, if there
+/// is one. An error of the HTTP library can contain bytes that the PDP sent.
 #[derive(Clone)]
 pub struct Error {
     kind: ErrorKind,
@@ -31,10 +32,10 @@ pub enum ErrorKind {
     Request(String),
     /// The metadata of the PDP has no endpoint for this API.
     NotOffered,
-    /// The function that you gave for bearer tokens failed.
+    /// Your function for bearer tokens failed.
     Token,
-    /// There is no connection to the PDP. This includes TLS errors, and a
-    /// connection that took longer than
+    /// The client couldn't connect to the PDP. This includes TLS errors, and
+    /// connections that took longer than
     /// [`connect_timeout`](super::ClientBuilder::connect_timeout).
     Connect,
     /// The whole call took longer than the timeout.
@@ -42,28 +43,29 @@ pub enum ErrorKind {
     /// The connection failed before the response was complete. The blocking
     /// client also returns it if your function for bearer tokens panics.
     Transport,
-    /// The PDP answered with a redirect, which is never followed.
+    /// The PDP responded with a redirect, which the client never follows.
     Redirect(u16),
-    /// The PDP answered with another status than 200.
-    /// [`Error::message`] has the start of the body, as far as it arrived.
+    /// The PDP responded with a status other than 200 that isn't a redirect.
+    /// [`Error::message`] contains the start of the body, as far as it arrived.
     Status(u16),
-    /// The response has another media type than `application/json`.
+    /// The response doesn't have exactly one `Content-Type`, or its media type
+    /// isn't `application/json` in UTF-8.
     ContentType,
     /// The response is larger than the limit.
     ResponseTooLarge,
     /// The response has no `X-Request-ID`. [`RequestIdCheck::IfPresent`]
-    /// accepts it.
+    /// accepts such a response.
     ///
     /// [`RequestIdCheck::IfPresent`]: super::RequestIdCheck::IfPresent
     NoRequestId,
-    /// The `X-Request-ID` of the response isn't that of the request. Only
-    /// [`RequestIdCheck::Off`] accepts it.
+    /// The `X-Request-ID` of the response differs from the one in the request.
+    /// Only [`RequestIdCheck::Off`] accepts such a response.
     ///
     /// [`RequestIdCheck::Off`]: super::RequestIdCheck::Off
     OtherRequestId,
-    /// The body of the response isn't what the specification says.
+    /// The body of the response doesn't match the specification.
     Response(ParseError),
-    /// The metadata of the PDP can't be trusted, or can't be used.
+    /// The metadata of the PDP can't be trusted or used.
     Metadata(String),
     /// A search has more results or pages than the limit.
     TooManyResults,
@@ -105,8 +107,9 @@ impl Error {
         self
     }
 
-    /// The messages of the source and its sources. After a connection there is
-    /// only the first one: the others can have bytes of the PDP, such as the
+    /// Returns the messages of the source error and of its own sources. If the
+    /// connection failed after it was established, returns only the first
+    /// message, because the others can contain bytes from the PDP, such as the
     /// debug data of an HTTP/2 `GOAWAY` frame.
     fn source_text(&self) -> Option<String> {
         let first = self.source.as_ref()?;
@@ -121,20 +124,23 @@ impl Error {
         Some(text)
     }
 
-    /// The kind of error.
+    /// Returns the kind of error.
     pub fn kind(&self) -> &ErrorKind {
         &self.kind
     }
 
-    /// The `X-Request-ID` that the client sent, if it got that far.
+    /// Returns the `X-Request-ID` of the request, or `None` if the error
+    /// occurred before the request had one. The client may have failed before
+    /// it sent the request.
     pub fn request_id(&self) -> Option<&str> {
         self.request_id.as_deref()
     }
 
-    /// The body of a response with an error status, up to 1,024 characters.
+    /// Returns the start of the body of a response with an error status, up to
+    /// 1,024 characters.
     ///
-    /// The PDP wrote it, and it can repeat parts of your request. Look at it
-    /// before you log it.
+    /// The PDP wrote this text, and it can repeat parts of your request. Look
+    /// at it before you log it.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
     }

@@ -1,10 +1,10 @@
 //! Page tokens and pages (section 8.2).
 //!
-//! A token holds the place of the next page and the `page.limit` of the first
-//! request, and an HMAC-SHA256 of both with the PDP, the API, the caller, and
-//! the request. So the server keeps nothing between two pages, and a token is
-//! of no use at another PDP with the same key, to another caller, for another
-//! request, or after a change.
+//! A token contains the position of the next page and the `page.limit` of the
+//! first request. It also contains an HMAC-SHA256 of these two values, the PDP,
+//! the API, the caller, and the request. So the server stores nothing between
+//! two pages. A token isn't valid for a different PDP with the same key, a
+//! different caller, or a different request, or if it was changed.
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -26,25 +26,26 @@ use crate::{
 const VERSION: u8 = 1;
 const MAC_BYTES: usize = 32;
 
-/// What the token of a request is bound to.
+/// The API and the request that a token is bound to.
 struct Binding {
     api: Api,
     request: [u8; 32],
 }
 
-/// Where a page starts.
+/// The position at which a page starts.
 #[derive(Debug, Clone, PartialEq)]
 enum Place {
-    /// After this many entities of [`Found::all`].
+    /// The number of entities of [`Found::all`] to skip.
     Offset(u64),
-    /// At this cursor of the PDP's own.
+    /// A cursor that the PDP returned.
     Cursor(String),
 }
 
-/// A search request, ready for the PDP, and what its response needs.
+/// The checked `page` of a search request, with the values that its response
+/// needs.
 pub(super) struct Page {
     binding: Binding,
-    /// `page.limit` of the first request.
+    /// The `page.limit` of the first request.
     limit: Option<u64>,
     size: usize,
     place: Place,
@@ -61,15 +62,16 @@ fn refused(why: &str) -> Error {
     Error::bad_request(format!("page: {why}"))
 }
 
-/// The server can't check or make a token. It isn't the PEP's fault, and the
-/// token could be a valid one, so this is no 400.
+/// The error for a page token that the server can't verify or create because its
+/// cryptography failed. The status is 500 and not 400, because the PEP's token
+/// may be valid.
 fn failed(why: Failed) -> Error {
     Error::internal("the server can't use page tokens").with_source(why)
 }
 
 impl Pager {
-    /// `pdp` is the identifier or the path that tells this PDP from others
-    /// with the same key.
+    /// Creates a pager. `pdp` is the identifier or path that distinguishes this
+    /// PDP from others with the same key.
     pub(super) fn new(key: Zeroizing<[u8; 32]>, pdp: &str) -> Pager {
         Pager {
             key: Arc::new(key),
@@ -86,7 +88,7 @@ impl Pager {
         mac.write(&binding.request);
         mac.write(&(payload.len() as u64).to_be_bytes());
         mac.write(payload);
-        // Last, because its length isn't known.
+        // The caller comes last, because its length isn't known.
         caller.hash(&mut mac);
         Ok(mac.0)
     }
@@ -97,13 +99,13 @@ impl Pager {
         Ok(URL_SAFE_NO_PAD.encode([&mac[..], &payload].concat()))
     }
 
-    /// Checks the `page` of a request, and changes it to what the PDP gets:
-    /// its own cursor, if any, and the size of the page.
+    /// Checks the `page` of a request, and replaces it with the values for the
+    /// PDP: the PDP's own cursor, if there is one, and the size of the page.
     ///
-    /// Everything but the token must be as in the request before (section 8.2,
-    /// with the errata of 3 December 2026). A `limit` that is left out is
-    /// another one too: the errata put it back into the example of section
-    /// 8.2.3.
+    /// Everything except the token must be the same as in the previous request
+    /// (section 8.2, with the errata of 3 December 2026). A request that omits
+    /// the `limit` of the first request is an error too, because the errata
+    /// added the `limit` to the example of section 8.2.3.
     pub(super) fn open<C: Hash, R: Paged>(
         &self,
         caller: &C,
@@ -152,7 +154,7 @@ impl Pager {
         })
     }
 
-    /// The response for what the PDP found.
+    /// Creates the response from the results that the PDP returned.
     pub(super) fn close<C: Hash, R: Paged>(
         &self,
         caller: &C,
@@ -182,8 +184,8 @@ impl Pager {
                 results.sort_by(R::order);
                 results.dedup_by(|a, b| R::order(a, b) == Ordering::Equal);
                 let total = results.len();
-                // A PDP that has changed from pages of its own to this one
-                // starts from the beginning.
+                // If the token has a cursor but the PDP now returns all results
+                // at once, the search starts again from the beginning.
                 let offset = if let Place::Offset(offset) = page.place {
                     offset
                 } else {
@@ -217,8 +219,8 @@ impl Pager {
     }
 }
 
-/// The version, the limit with a byte that says whether there is one, and the
-/// place with a byte that says which kind it is.
+/// Encodes the version, a byte that says whether there is a limit, the limit, a
+/// byte for the kind of place, and the place.
 fn encode(limit: Option<u64>, place: &Place) -> Vec<u8> {
     let mut out = vec![VERSION, u8::from(limit.is_some())];
     out.extend(limit.unwrap_or_default().to_be_bytes());
@@ -252,7 +254,7 @@ fn decode(payload: &[u8]) -> Option<(Option<u64>, Place)> {
     ))
 }
 
-/// Feeds what a caller hashes into the MAC.
+/// Passes the bytes that a caller hashes to the MAC.
 struct MacHasher(Mac);
 
 impl Hasher for MacHasher {
@@ -265,12 +267,12 @@ impl Hasher for MacHasher {
     }
 }
 
-/// What the pages of the three searches do differently.
+/// The operations that differ between the three searches.
 pub(super) trait Paged: SearchRequest {
-    /// A hash of everything but `page.token` and `page.limit`. Members that
-    /// the server ignores aren't in it.
+    /// Returns a hash of everything except `page.token` and `page.limit`. The
+    /// hash doesn't include members that the server ignores.
     fn digest(&self) -> Result<[u8; 32], Failed>;
-    /// Whether `item` may be in the results.
+    /// Returns whether `item` is allowed in the results.
     fn accepts(&self, item: &Self::Item) -> bool;
     fn order(a: &Self::Item, b: &Self::Item) -> Ordering;
 }
@@ -322,9 +324,9 @@ impl Paged for ActionSearchRequest {
     }
 }
 
-/// A hash of JSON that doesn't depend on the order of members. Every value
-/// begins with its kind, and with its length where that varies, so two
-/// different requests are never the same input.
+/// A hash of JSON that doesn't depend on the order of members. Each value is
+/// hashed with its kind first, and with its length if that can vary. So two
+/// different sequences of values never give the hash function the same input.
 struct Canonical(Digest);
 
 impl Canonical {
@@ -341,8 +343,8 @@ impl Canonical {
     fn object(&mut self, members: &Map<String, Value>) {
         self.0.update(b"{");
         self.0.update(&(members.len() as u64).to_be_bytes());
-        // Sorted here, because serde_json's feature `preserve_order` keeps the
-        // order of the document.
+        // Sorts the members, because with serde_json's feature `preserve_order`,
+        // the map keeps the order of the document.
         let mut members: Vec<_> = members.iter().collect();
         members.sort_unstable_by_key(|(name, _)| *name);
         for (name, value) in members {
@@ -432,7 +434,8 @@ mod tests {
         Found::all(ids.iter().map(|id| Resource::new("account", *id)))
     }
 
-    /// One request to a PDP that finds `ids`.
+    /// Opens and closes one page, for a PDP that finds `ids`. Returns the IDs
+    /// on the page and the next token.
     fn page(
         pager: &Pager,
         caller: &str,
@@ -575,7 +578,8 @@ mod tests {
         assert_eq!(digests.len(), different.len());
     }
 
-    /// Tokens that 0.1.0 made, for a page of `Found::all` and for a cursor.
+    /// Compares with tokens that version 0.1.0 created: one for a page of
+    /// `Found::all`, and one for a cursor.
     #[test]
     fn recorded_tokens_are_made_and_accepted() {
         let pager = Pager::new([1; 32].into(), "pdp");
@@ -612,7 +616,8 @@ mod tests {
         assert_eq!(count(json!({ "limit": 1 })), 1);
         assert_eq!(count(json!({ "limit": 100 })), 4);
         assert_eq!(count(json!({ "limit": u64::MAX })), 4);
-        // None at all, and a token that says there are results.
+        // A limit of 0 returns no results, but a token shows that there are
+        // some.
         let (none, token) = page(&pager, "app", request(json!({ "limit": 0 })), &ids).unwrap();
         assert!(none.is_empty() && !token.is_empty());
         assert_eq!(
@@ -637,7 +642,7 @@ mod tests {
         let response = pager
             .close(&"app", &first, &page, found.with_total(9))
             .unwrap();
-        // The PDP's order stays.
+        // The service keeps the PDP's order.
         assert_eq!(response.results[0].id, "b");
         let info = response.page.unwrap();
         assert_eq!(info.total, Some(9));

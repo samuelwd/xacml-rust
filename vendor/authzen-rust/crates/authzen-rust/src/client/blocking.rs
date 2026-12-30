@@ -1,4 +1,4 @@
-//! The client for programs without an async runtime.
+//! A client for programs without an async runtime.
 //!
 //! ```no_run
 //! use authzen_rust::client::{Client, blocking};
@@ -35,23 +35,21 @@ use crate::{
 
 /// A [`Client`](super::Client) whose methods wait for the response.
 ///
-/// It has one thread of its own, which it shares with its clones, and which
-/// ends after the last of them is dropped. The thread sends the requests, and
-/// runs the function of
-/// [`bearer_token_with`](ClientBuilder::bearer_token_with). While that function
-/// blocks, every call waits, but not longer than a second past its
-/// [timeout](ClientBuilder::timeout): use an async one, or
+/// The client has its own thread, which it shares with its clones and their [`Pages`]. The
+/// thread ends after the last of them is dropped. It sends the requests, and runs the function of
+/// [`bearer_token_with`](ClientBuilder::bearer_token_with). While that function blocks,
+/// every call waits, but at most one second longer than its
+/// [timeout](ClientBuilder::timeout). To avoid this, use an async function or
 /// [`spawn_blocking`](tokio::task::spawn_blocking).
 ///
-/// After a `fork`, the new process has no such thread, and each call is an
+/// After a `fork`, the new process doesn't have this thread, and each call returns an
 /// [`ErrorKind::Request`]. Build the client after the fork.
 ///
-/// The methods work on every thread, also in a
-/// [`BlockingPdp`](crate::server::BlockingPdp) and in `spawn_blocking`. On a
-/// thread that runs async tasks, a call blocks the thread and the other tasks
-/// on it until the response is there or the [timeout](ClientBuilder::timeout)
-/// is over. If the PDP runs on the same thread, that is always the timeout. Use
-/// the async client in async code.
+/// The methods work on every thread except the client's own, where they return an
+/// [`ErrorKind::Request`]. You can also call them in a [`BlockingPdp`](crate::server::BlockingPdp)
+/// and in `spawn_blocking`. On a thread that runs async tasks, a call blocks the thread and its
+/// other tasks until the response arrives or the [timeout](ClientBuilder::timeout) ends. If the PDP
+/// needs the same thread to respond, the call always times out. Use the async client in async code.
 #[derive(Clone)]
 pub struct Client {
     inner: super::Client,
@@ -66,20 +64,20 @@ impl fmt::Debug for Client {
 
 type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// The thread that does the work of a client. Its runtime also runs between
-/// the calls: otherwise nobody would notice that the PDP has closed a pooled
-/// connection, and the next request would fail on it.
+/// The thread that does the work of a client. Its runtime also runs between calls.
+/// Otherwise, the client wouldn't notice that the PDP closed a pooled connection, and
+/// the next request would fail on that connection.
 struct Worker {
-    /// The thread ends when this is dropped.
+    /// The queue of jobs. The thread ends when this sender is dropped.
     jobs: UnboundedSender<Job>,
     thread: ThreadId,
-    /// The process that has the thread. A fork of it has none.
+    /// The process that has the thread. A fork of the process doesn't have the thread.
     process: u32,
-    /// How long a call waits for the thread.
+    /// The maximum time that a call waits for the thread.
     patience: Duration,
 }
 
-/// What a call waits longer than the timeout. The thread keeps the timeout
+/// How much longer than the timeout a call waits. The thread enforces the timeout
 /// itself, unless a function for bearer tokens blocks it.
 const MARGIN: Duration = Duration::from_secs(1);
 
@@ -100,7 +98,7 @@ impl Worker {
         let (jobs, mut queue) = unbounded_channel::<Job>();
         let work = async move {
             while let Some(job) = queue.recv().await {
-                // A task of its own, so that a panic ends that call alone.
+                // Each job is a separate task, so that a panic ends only that call.
                 tokio::spawn(job);
             }
         };
@@ -116,7 +114,7 @@ impl Worker {
         })
     }
 
-    /// Does `work` on the thread, and waits for its result.
+    /// Runs `work` on the thread, and waits for its result.
     fn run<T: Send + 'static>(
         &self,
         work: impl Future<Output = T> + Send + 'static,
@@ -124,7 +122,7 @@ impl Worker {
         self.run_for(self.patience, work)
     }
 
-    /// The same, and waits no longer than `time`.
+    /// Like [`run`](Self::run), but waits at most `time`.
     fn run_for<T: Send + 'static>(
         &self,
         time: Duration,
@@ -143,12 +141,13 @@ impl Worker {
         let waits = Arc::new(());
         let caller = Arc::downgrade(&waits);
         let job = async move {
-            // Not sent for a caller that has given up.
+            // Skips the job if the caller has already stopped waiting.
             if caller.strong_count() > 0 {
                 let _ = reply.send(work.await);
             }
         };
-        // If the thread is gone, so is the job, and `reply` with it.
+        // If the thread has ended, the job is dropped, and `reply` with it. The call
+        // then returns an error below.
         let _ = self.jobs.send(Box::pin(job));
         let result = result.recv_timeout(time.min(self.patience));
         drop(waits);
@@ -181,9 +180,10 @@ impl Client {
         })
     }
 
-    /// The async client that this one uses, for its identifier and metadata.
-    /// Don't send requests with it: the two share their connections, and one
-    /// that another runtime opened stops working when that runtime ends.
+    /// Returns the async client that this client uses, for its identifier and metadata.
+    /// Don't send requests with the async client. The two clients share their
+    /// connections, and a connection that another runtime opened stops working when
+    /// that runtime ends.
     pub fn as_async(&self) -> &super::Client {
         &self.inner
     }
@@ -268,8 +268,8 @@ impl<R: SearchRequest> Pages<R> {
         if !self.inner.more()? {
             return Ok(None);
         }
-        // The pages stay here, where a call that panics or is given up can't
-        // change them.
+        // The state of the pages stays in `self`, so that a call that panics or times
+        // out can't change it.
         let (client, request) = self.inner.call();
         let page = self
             .worker
@@ -296,7 +296,7 @@ impl<R: SearchRequest> Pages<R> {
 mod tests {
     use super::*;
 
-    /// A fork has the client, but not its thread.
+    /// A forked process has a copy of the client, but not its thread.
     #[test]
     fn another_process_gets_an_error() {
         let mut worker = Worker::start(Duration::from_secs(60)).unwrap();

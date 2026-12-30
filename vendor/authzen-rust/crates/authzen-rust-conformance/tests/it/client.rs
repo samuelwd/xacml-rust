@@ -1,4 +1,4 @@
-//! The client suite passes a strict client, and finds each fault.
+//! Tests that the client suite passes a strict client and finds each fault.
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
@@ -28,7 +28,7 @@ fn a_strict_client_passes_everything() {
     assert_eq!(report.having(Verdict::Skip).count(), 0, "{report}");
 }
 
-/// All the pages together take longer than the suite waits for one request.
+/// Fetching all pages takes longer than the suite waits for one request.
 #[test]
 fn a_client_with_a_page_limit_may_take_its_time() {
     let report = run(Some(Fault::SlowPages));
@@ -52,7 +52,7 @@ fn a_strict_client_passes_without_tls() {
     );
 }
 
-/// The least that an implementation has to write.
+/// A client that implements only the required methods.
 struct Least;
 struct Never;
 
@@ -83,12 +83,14 @@ fn a_client_without_batch_search_and_metadata_is_not_run_on_them() {
     assert_eq!(row("AR-CS02"), Verdict::Skip);
     assert_eq!(row("AR-CD01"), Verdict::Skip);
     assert_eq!(row("AR-CD20"), Verdict::Skip);
-    // To refuse everything is safe, and is no conforming client.
+    // Rejecting every response is safe, but such a client doesn't conform.
     assert_eq!(row("AR-CE11"), Verdict::Pass);
     assert_eq!(row("AR-CE01"), Verdict::Fail);
 }
 
-/// Each fault, a case that must find it, and whether the text requires it.
+/// Each fault, a case that must find it, and the result of that case: a failure
+/// if the specification requires the behavior, or a warning if it recommends
+/// it.
 const FAULTS: &[(Fault, &str, Verdict)] = {
     use Fault::*;
     use Verdict::{Fail, Warn};
@@ -145,6 +147,8 @@ const FAULTS: &[(Fault, &str, Verdict)] = {
         (FallsBack, "AR-CD21", Warn),
         (FallsBack, "AR-CD22", Warn),
         (Panics, "AR-CE01", Fail),
+        (ExtraPermit, "AR-CB04", Fail),
+        (LaterIdIsEmpty, "AR-CR02", Warn),
     ]
 };
 

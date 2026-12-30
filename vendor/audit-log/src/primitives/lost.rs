@@ -1,19 +1,19 @@
-//! Tests that let the FIPS module fail once, at each of its checks in turn, and verify that
-//! chained files and spools lose no record.
+//! Tests that let a check of the FIPS module fail, at each check in turn. Chained files and
+//! spools must lose no record, HTTP destinations must send the record later, and nothing may
+//! start without the module.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use super::fips::fault;
-use super::unready;
+use super::{fault, unready};
 use crate::destination::{Item, Queue};
 use crate::file::FileSink;
 use crate::forward::spool::Spooled;
 use crate::sink::{Done, Sink as _};
 use crate::status::State;
-use crate::{Destination, LogFile, RecordId, Severity, Spool, Sync, Text, Trouble, verify};
+use crate::{Destination, LogFile, RecordId, Severity, Spool, Sync, Text, verify};
 
 struct Folder(PathBuf);
 
@@ -185,4 +185,151 @@ fn a_spool_loses_no_record_and_takes_none_for_damaged() {
     // hashes the first five again, and the positions are hashed too, so there must be more than 20
     // checks.
     assert!(last > 20, "{last}");
+}
+
+/// With `fips-aws-lc`, the destinations that use HTTP need the module for each request, also
+/// without TLS. If any of the checks fails, `send` returns `Trouble::Fips`, and a later attempt
+/// delivers the record.
+#[cfg(all(
+    feature = "fips-aws-lc",
+    feature = "elasticsearch",
+    feature = "splunk",
+    feature = "otlp"
+))]
+mod sent {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::net::TcpListener;
+
+    use super::*;
+    use crate::{Delivery, Elasticsearch, Endpoint, Format, Service, Splunk, Transport, Trouble};
+
+    /// Starts a receiver that answers every request with this body, and returns its URL.
+    fn receiver(body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                std::thread::spawn(move || {
+                    loop {
+                        let mut length = 0;
+                        loop {
+                            let mut line = String::new();
+                            if stream.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if line == "\r\n" {
+                                break;
+                            }
+                            if let Some(value) = line.strip_prefix("content-length: ") {
+                                length = value.trim().parse().unwrap();
+                            }
+                        }
+                        stream.read_exact(&mut vec![0; length]).unwrap();
+                        let head =
+                            format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+                        let answer = head + body;
+                        stream.get_mut().write_all(answer.as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn each_request_needs_the_module() {
+        use crate::forward::{elasticsearch, http, otlp, splunk};
+        let service = Service::new("doors", "1");
+        let token = Folder::new();
+        fs::write(token.0.join("token"), "t").unwrap();
+        let token = token.0.join("token");
+        let new = |kind: usize| -> (Box<dyn Transport>, Format) {
+            match kind {
+                0 => {
+                    let endpoint = Endpoint::new(receiver("")).bearer_file(&token);
+                    (Box::new(http::Plain::new(endpoint, true)), Format::Json)
+                }
+                1 => {
+                    let endpoint = Endpoint::new(receiver(r#"{"errors":false}"#));
+                    let settings = Elasticsearch::new(endpoint);
+                    (Box::new(elasticsearch::Sender::new(settings)), Format::Ecs)
+                }
+                2 => {
+                    let url = receiver(r#"{"text":"Success","code":0}"#);
+                    let settings = Splunk::new(Endpoint::new(url), &token);
+                    (Box::new(splunk::Sender::new(settings)), Format::Json)
+                }
+                _ => {
+                    let endpoint = Endpoint::new(receiver("{}"));
+                    (Box::new(otlp::Sender::new(endpoint)), Format::Json)
+                }
+            }
+        };
+        for kind in 0..4 {
+            let mut failures = 0;
+            for good in 0..100 {
+                let (mut transport, format) = new(kind);
+                transport.prepare(&service, format).unwrap();
+                fault::after(Some(good));
+                let time = Duration::from_secs(10);
+                let delivery = transport.send(&items(0..1), time);
+                if fault::is_ahead() {
+                    fault::after(None);
+                    assert_eq!(delivery, Delivery::Taken);
+                    break;
+                }
+                failures += 1;
+                assert_eq!(
+                    delivery,
+                    Delivery::Again(Trouble::Fips, None),
+                    "{kind}: {good}"
+                );
+                assert_eq!(transport.send(&items(0..1), time), Delivery::Taken);
+            }
+            assert!(failures > 1, "{kind}: {failures}");
+        }
+    }
+}
+
+/// If the module can't be used, nothing starts, and no file is created.
+#[test]
+fn without_the_module_nothing_starts() {
+    let folder = Folder::new();
+    let path = folder.0.join("audit.log");
+    let start = || {
+        let to = Destination::file(LogFile::new(&path));
+        crate::AuditLog::builder(crate::Service::new("doors", "1"))
+            .to(to)
+            .start()
+    };
+    fault::after(Some(0));
+    assert!(matches!(start(), Err(crate::StartError::Fips(_))));
+    assert!(!path.exists());
+    fault::after(Some(0));
+    let key = [1; 32];
+    assert!(crate::HashKey::from_bytes(&key).is_err_and(|error| unready(&error).is_some()));
+    fault::after(Some(0));
+    assert!(crate::HashKey::new(&key).is_none());
+    fault::after(Some(0));
+    assert!(matches!(
+        verify(&[&path], &[]),
+        Err(crate::VerifyError::Fips(_))
+    ));
+    assert!(start().is_ok());
+}
+
+/// A transport only returns the kind of trouble. The status still has the failed check.
+#[test]
+fn the_status_has_the_check_that_failed_in_a_transport() {
+    let state = State::new(&Destination::writer(std::io::sink()));
+    fault::after(Some(0));
+    state.unreachable(crate::Trouble::Fips);
+    let status = state.status();
+    assert!(status.failing);
+    let error = status.fips_error.unwrap();
+    assert!(
+        error.ends_with("can't be used: a test lets it fail"),
+        "{error}"
+    );
 }

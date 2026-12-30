@@ -94,7 +94,13 @@ Over HTTP, [`xacml-rust-server`](https://github.com/samuelwd/xacml-rust/blob/mai
 
 The xacml-rust library contains no cryptography, so it doesn't need a FIPS mode.
 
-`xacml-rust-server` uses cryptography for TLS, tokens, and the audit log. It has no FIPS mode yet.
+`xacml-rust-server` uses cryptography for TLS, tokens, and the audit log. **The server has no FIPS certificate, and using it doesn't make your system compliant.** FIPS 140-3 certificates are for cryptographic modules. In FIPS mode, the server uses this one for all of its cryptography:
+
+| Module | Feature | FIPS 140-3 validation | Tested systems |
+|---|---|---|---|
+| AWS-LC 4 Cryptographic Module (static), version 4.0.0 | `fips-aws-lc` | Level 1, certificate [5596](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596), active until November 18, 2031 | Amazon Linux 2023, on Intel Xeon, AMD EPYC, and Graviton4 processors |
+
+A [Dockerfile](https://github.com/samuelwd/xacml-rust/blob/main/docs/fips.md#image) builds an image with this version on Amazon Linux 2023. See [Compliance](https://github.com/samuelwd/xacml-rust/blob/main/docs/fips.md#compliance) for the Rust libraries that call the module and what you must check, and [FIPS mode](https://github.com/samuelwd/xacml-rust/blob/main/docs/fips.md) for the build and what differs.
 
 See [Cryptography](https://github.com/samuelwd/xacml-rust/blob/main/docs/security.md#cryptography).
 
@@ -121,7 +127,7 @@ Rust 1.100 or later. Tested on Linux x86-64.
 
 ```toml
 [dependencies]
-xacml-rust = "0.2"
+xacml-rust = "0.3"
 ```
 
 To use the version in the repository instead of a release:
@@ -235,6 +241,7 @@ Then [request a decision](https://github.com/samuelwd/xacml-rust/blob/main/docs/
 - [AuthZEN](https://github.com/samuelwd/xacml-rust/blob/main/docs/authzen.md)
 - [Audit log](https://github.com/samuelwd/xacml-rust/blob/main/docs/audit-log.md) of the server
 - [Deployment](https://github.com/samuelwd/xacml-rust/blob/main/docs/deployment.md) of the server with Docker, Docker Compose, and Kubernetes
+- [FIPS mode](https://github.com/samuelwd/xacml-rust/blob/main/docs/fips.md) of the server
 - [Security](https://github.com/samuelwd/xacml-rust/blob/main/docs/security.md)
 - [Conformance](https://github.com/samuelwd/xacml-rust/blob/main/docs/conformance.md): results on the OASIS suite and the JSON Profile
 - [Benchmarks](https://github.com/samuelwd/xacml-rust/blob/main/docs/speed.md)

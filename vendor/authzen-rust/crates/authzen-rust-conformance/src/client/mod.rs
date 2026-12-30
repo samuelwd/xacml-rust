@@ -1,6 +1,6 @@
-//! The client suite: a server that answers by a script, rightly and in every
-//! wrong way that matters, and a client that must take nothing but a proper
-//! `true` for a permit.
+//! The client suite: a scripted server that sends correct responses and many
+//! kinds of invalid ones, to test that a client permits only if it receives a
+//! valid `true` decision.
 
 mod batch;
 mod connection;
@@ -22,35 +22,41 @@ use crate::{
 };
 use scene::{Script, Wire};
 
-/// Where the scripted server is, and how a client is to reach it.
+/// The scripted server's address, and how a client must connect to it.
 #[derive(Clone, Debug)]
 pub struct Target {
-    /// The PDP's base URL, which is its identifier too: no slash at the end.
+    /// The PDP's base URL, without a slash at the end. It is also the PDP's
+    /// identifier.
     pub base_url: String,
-    /// The authority to trust, in PEM, if the server speaks https.
+    /// The certificate authority to trust, in PEM format, if the server uses
+    /// HTTPS.
     pub ca_pem: Option<String>,
     /// The value of the `Authorization` header to send.
     pub authorization: String,
-    /// The longest that a call may take: the client's own time limit.
+    /// The time limit that the client must set for a call.
     pub timeout: Duration,
 }
 
-/// Makes the client under test: the small part that its owner writes.
+/// Creates the client under test. The user of the suite implements this trait
+/// for their client.
 pub trait Connect: Send + Sync + 'static {
-    /// A client for the PDP at `target`, at the default paths, that asks for
-    /// no metadata.
+    /// Creates a client that uses the PDP at `target` with the default paths,
+    /// and doesn't request metadata.
     fn connect(&self, target: &Target) -> Result<Box<dyn Client>, String>;
 
-    /// A client for the PDP that `target.base_url` identifies, set up from its
-    /// metadata (Section 9). `None` if the implementation doesn't do that.
+    /// Creates a client for the PDP that `target.base_url` identifies, and
+    /// configures it from the PDP's metadata (Section 9). Returns `None` if the
+    /// implementation doesn't support metadata.
     fn discover(&self, target: &Target) -> Option<Result<Box<dyn Client>, String>> {
         let _ = target;
         None
     }
 
-    /// The same for a client that supports signed metadata (Section 9.1.3).
-    /// `keys` is the JWK Set of the PDP, which signs with ES256 as its own
-    /// issuer: the client gets it as it would get any issuer's keys.
+    /// Like [`discover`](Connect::discover), but for a client that supports
+    /// signed metadata (Section 9.1.3). `keys` is the JWK Set that the client
+    /// must trust. The PDP signs its own metadata with ES256, and `iss` is the
+    /// PDP's identifier. Returns `None` if the implementation doesn't support
+    /// signed metadata.
     fn discover_signed(
         &self,
         target: &Target,
@@ -61,23 +67,25 @@ pub trait Connect: Send + Sync + 'static {
     }
 }
 
-/// The client under test. A request is the JSON that the standard describes;
-/// a client with types of its own reads it into them.
+/// The client under test. Each request is the JSON that the specification
+/// describes. A client that has its own types converts the JSON to them.
 pub trait Client: Send {
-    /// One evaluation: whether the caller would let the access go forward. An
-    /// error is what the implementation gives in place of a decision.
+    /// Requests one evaluation, and returns whether the caller would allow the
+    /// access. Returns an error if the implementation reports one instead of a
+    /// decision.
     fn evaluate(&mut self, request: &Value) -> Result<bool, String>;
 
-    /// A batch: for each evaluation, in order, whether it would go forward. It
-    /// may be shorter than the request, where the answer ended early. `None`
-    /// if the implementation has no such call.
+    /// Requests a batch, and returns whether the caller would allow each
+    /// evaluation, in order. The list may be shorter than the request if the
+    /// response ended early. Returns `None` if the implementation doesn't
+    /// support batches.
     fn evaluate_batch(&mut self, request: &Value) -> Option<Result<Vec<bool>, String>> {
         let _ = request;
         None
     }
 
-    /// A search to its last page: all entities found. `None` if the
-    /// implementation has no such call.
+    /// Runs a search through its last page, and returns all entities found.
+    /// Returns `None` if the implementation doesn't support searches.
     fn search(&mut self, kind: Kind, request: &Value) -> Option<Result<Vec<Value>, String>> {
         let _ = (kind, request);
         None
@@ -87,10 +95,11 @@ pub trait Client: Send {
 /// How to run the client suite.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// Whether the scripted server speaks https. Without it a client has to
-    /// take `http` addresses, and the cases on certificates are not run.
+    /// Whether the scripted server uses HTTPS. If `false`, the client must
+    /// accept `http` addresses, and the suite skips the cases about
+    /// certificates.
     pub tls: bool,
-    /// The time limit that the client is told to keep.
+    /// The time limit that the suite gives the client for each call.
     pub timeout: Duration,
 }
 
@@ -128,7 +137,7 @@ fn case(
     }
 }
 
-/// Runs the suite against a client. The error says why it couldn't begin.
+/// Runs the suite against a client. Returns an error if the suite can't start.
 pub fn run(connect: Arc<dyn Connect>, settings: &Settings) -> Result<Report, String> {
     let authority = Authority::new()?;
     let stranger = Authority::new()?;
@@ -159,7 +168,7 @@ pub fn run(connect: Arc<dyn Connect>, settings: &Settings) -> Result<Report, Str
     })
 }
 
-/// Every case of the suite.
+/// Returns the descriptions of all cases in the suite.
 pub fn descriptions() -> Vec<Description> {
     cases().into_iter().map(|case| case.about).collect()
 }
@@ -174,22 +183,23 @@ fn cases() -> Vec<Case> {
     cases
 }
 
-/// What a case works with.
+/// The state that a case works with.
 pub(crate) struct Stage<'a> {
     connect: Arc<dyn Connect>,
     settings: &'a Settings,
     authority: &'a Authority,
-    /// An authority that the client is not told of.
+    /// A second authority, which the client isn't told to trust.
     stranger: &'a Authority,
     check: Check,
 }
 
-/// What a call came to.
+/// The result of a call to the client: a value, or the client's error message.
 type Got<T> = Result<T, String>;
 
 impl Stage<'_> {
-    /// Judges an outcome that may be no permit. A deny is no permit either, but
-    /// it hides from the caller that the PDP gave no answer.
+    /// Checks that the client didn't permit. `weight` is how serious a permit
+    /// is. A deny without an error is a warning, because the caller can't tell
+    /// that the PDP gave no valid decision.
     fn no_permit(&mut self, got: Option<Got<bool>>, weight: Weight, what: &str) {
         match got {
             Some(Ok(true)) => self.check.say(weight, format!("a permit from {what}")),
@@ -209,7 +219,7 @@ impl Stage<'_> {
     }
 }
 
-/// An answer's text, for a finding.
+/// Shortens a response body for a finding.
 fn what(text: &str) -> String {
     brief(text)
 }

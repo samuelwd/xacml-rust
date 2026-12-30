@@ -1,11 +1,12 @@
-//! Times `PdpService` and the types in one thread, without a network.
+//! Measures the time of calls to `PdpService` and to the types, in one thread and without
+//! a network.
 //!
 //! ```text
 //! cargo run --release -p certification-pdp --example cost -- [seconds for each] [rounds]
 //! ```
 //!
-//! Each line has the median and the 99th percentile in µs: the median of the
-//! rounds, then the lowest and highest round.
+//! Each line shows the median and the 99th percentile in µs. Each of the two is the
+//! median of the rounds, with the lowest and highest round in parentheses.
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -67,7 +68,8 @@ fn evaluation(n: usize) -> Value {
     })
 }
 
-/// The median and the 99th percentile of one call, in µs.
+/// Returns the median and the 99th percentile of the times, in µs. The times are in
+/// nanoseconds.
 fn percentiles(mut times: Vec<u64>) -> [f64; 2] {
     times.sort_unstable();
     [50, 99].map(|p| times[(times.len() - 1) * p / 100] as f64 / 1000.0)
@@ -101,7 +103,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let seconds: f64 = args.next().map_or(Ok(1.0), |arg| arg.parse())?;
     let rounds: usize = args.next().map_or(Ok(5), |arg| arg.parse())?;
-    let length = Duration::from_secs_f64(seconds);
+    if rounds == 0 {
+        return Err("at least one round is needed".into());
+    }
+    let length = Duration::try_from_secs_f64(seconds)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;

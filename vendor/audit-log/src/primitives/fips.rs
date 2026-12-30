@@ -70,7 +70,7 @@ pub fn ready() -> Result<(), Unready> {
 /// a provider that also has HMAC keys.
 fn check(kinds: &[KeyType]) -> Result<Md, Unready> {
     #[cfg(test)]
-    fault::count()?;
+    super::fault::count()?;
     // `is_unsupported` reads the first error in this thread's OpenSSL queue. Errors that
     // the host program left there would be mistaken for the result of a request below.
     drop(ErrorStack::get());
@@ -142,42 +142,6 @@ fn codes(errors: &ErrorStack) -> String {
         "no OpenSSL error".into()
     } else {
         format!("OpenSSL error {}", all.join(", "))
-    }
-}
-
-/// Makes a later call of `check` on this thread fail, for the tests.
-#[cfg(test)]
-pub mod fault {
-    use std::cell::Cell;
-
-    use super::Unready;
-
-    thread_local! {
-        static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
-    }
-
-    /// Makes one check fail after `checks` successful ones. `None` cancels a failure that
-    /// hasn't happened yet.
-    pub fn after(checks: Option<u32>) {
-        LEFT.set(checks);
-    }
-
-    /// Whether a failure is set and hasn't happened yet.
-    pub fn is_ahead() -> bool {
-        LEFT.get().is_some()
-    }
-
-    pub fn count() -> Result<(), Unready> {
-        match LEFT.get() {
-            Some(0) => {
-                LEFT.set(None);
-                Err(Unready("a test lets it fail".into()))
-            }
-            left => {
-                LEFT.set(left.map(|left| left - 1));
-                Ok(())
-            }
-        }
     }
 }
 

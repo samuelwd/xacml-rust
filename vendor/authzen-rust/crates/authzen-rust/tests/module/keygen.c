@@ -1,5 +1,6 @@
-/* Loaded into a process of ../module.rs. OpenSSL can't make a key, as when the
- * module is lost right after it was checked. */
+/* Preloaded into a test process of ../module.rs. It replaces EVP_PKEY_keygen with a
+ * function that always fails, as if the module had become unavailable right after
+ * the checks. */
 #include <openssl/err.h>
 #include <openssl/evp.h>
 

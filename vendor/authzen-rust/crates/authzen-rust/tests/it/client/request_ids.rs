@@ -1,4 +1,4 @@
-//! The `X-Request-ID` of requests and responses.
+//! Tests of the `X-Request-ID` header in requests and responses.
 
 use super::*;
 
@@ -16,7 +16,7 @@ async fn a_response_needs_the_request_id() {
     .await;
     let (none, other) = (ErrorKind::NoRequestId, ErrorKind::OtherRequestId);
     let failed = ErrorKind::Status(502);
-    // By default, with `IfPresent`, and with `Off`.
+    // The results with the default check, with `IfPresent`, and with `Off`.
     for (path, expected) in [
         ("same", [Ok(true), Ok(true), Ok(true)]),
         ("none", [Err(none.clone()), Ok(true), Ok(true)]),
@@ -39,15 +39,16 @@ async fn a_response_needs_the_request_id() {
             assert_eq!(answer.map(|d| d.is_permit()), expected, "{path}");
         }
     }
-    // Each error names the value that accepts the response.
+    // Each error message names the `RequestIdCheck` value that would accept the
+    // response.
     assert!(none.to_string().contains("no X-Request-ID"));
     assert!(none.to_string().contains("RequestIdCheck::IfPresent"));
     assert!(other.to_string().contains("another X-Request-ID"));
     assert!(other.to_string().contains("RequestIdCheck::Off"));
 }
 
-/// A proxy whose queue of responses is off by one gives each request the
-/// response to the one before, which somebody else sent.
+/// A proxy can mix up its queue of responses, so that each request gets the
+/// response to the previous request, which may come from another user.
 #[tokio::test]
 async fn a_response_to_another_request_is_never_a_permit() {
     for keeps_id in [true, false] {
@@ -66,13 +67,15 @@ async fn a_response_to_another_request_is_never_a_permit() {
         let mut mallory = ask();
         mallory.subject = Subject::new("user", "mallory").into();
         let client = builder(&wire).build().unwrap();
-        // The second time, the response is the one to the request for alice.
+        // In the second round, the client gets the response to the request for
+        // alice.
         for _ in 0..2 {
             assert!(!client.is_unconditional_permit(&mallory).await);
             client.evaluate(&ask()).await.unwrap_err();
         }
-        // One ID for several requests, as a client of a web request may use
-        // it: only the first has it.
+        // A PEP could try to use one ID for several requests, for example the
+        // ID of the web request that it handles. The client sends that ID only
+        // with the first request.
         let one = client.with_request_id("id-1").unwrap();
         client.evaluate(&ask()).await.unwrap_err();
         assert!(!one.is_unconditional_permit(&mallory).await);

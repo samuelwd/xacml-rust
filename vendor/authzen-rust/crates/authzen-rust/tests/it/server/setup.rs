@@ -1,4 +1,4 @@
-//! The settings and the metadata.
+//! Tests of the server's settings and metadata.
 
 use authzen_rust::{bytes, http_body, serde_json, tower_service};
 
@@ -58,7 +58,7 @@ async fn metadata_is_at_the_well_known_path_of_the_identifier() {
             .0,
         200
     );
-    // Without an identifier there is none.
+    // Without an identifier, the server publishes no metadata.
     let without = PdpService::builder(Toy::default()).build().unwrap();
     assert_eq!(
         send(&without, get("/.well-known/authzen-configuration"))
@@ -117,11 +117,12 @@ fn a_limit_that_refuses_everything_is_an_error() {
     zero!(0, max_concurrent_requests max_concurrent_searches);
     zero!(Duration::ZERO, authentication_timeout body_timeout evaluation_timeout);
     zero!(Duration::ZERO, evaluations_timeout search_timeout response_timeout);
-    // More than a semaphore takes.
+    // This exceeds the maximum number of permits of a Tokio semaphore.
     zero!(usize::MAX, concurrent_evaluations max_concurrent_requests max_concurrent_searches);
 }
 
-/// "Never" is a year.
+/// The server replaces a deadline that the clock can't represent with one in a
+/// year.
 #[tokio::test]
 async fn a_timeout_can_be_longer_than_the_clock() {
     let service = limited(|limits| {
@@ -155,7 +156,8 @@ async fn a_slash_at_the_end_belongs_to_no_path() {
     }
 }
 
-/// Section 9.1.1: a missing endpoint tells the PEP that the PDP can't do it.
+/// Section 9.1.1: a missing endpoint tells the PEP that the PDP doesn't support
+/// that API.
 #[tokio::test]
 async fn an_api_that_the_pdp_lacks_isn_t_in_the_metadata() {
     struct Single;
@@ -200,15 +202,16 @@ fn secrets_are_in_no_output() {
     let call = Call::new("hunter2-caller", Instant::now());
     all += &format!("{call:?}");
     assert!(all.contains("Call") && !all.contains("hunter2"), "{all}");
-    // The key as numbers, in base 10 or 16, as text, and in Base64. The time
-    // of the call has digits too, so a single 42 says nothing.
+    // The key as decimal or hexadecimal numbers, as text, and in Base64. The
+    // time in `Call` also contains digits, so the test can't search for a
+    // single 42.
     let all: String = all.to_lowercase().split_whitespace().collect();
     for key in ["42,42", "2a2a", "2a,0x2a", "2a,2a", "****", "kioq"] {
         assert!(!all.contains(key), "{key}: {all}");
     }
 }
 
-/// The types in the API are those of the re-exported crates.
+/// The types in the public API come from the crates that this crate re-exports.
 #[test]
 fn the_crates_in_the_api_are_re_exported() {
     fn body<B: http_body::Body<Data = bytes::Bytes>>(_: &B) {}

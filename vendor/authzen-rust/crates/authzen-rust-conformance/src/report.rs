@@ -1,76 +1,79 @@
-//! What a run found: a row for each case, and the table of them.
+//! The results of a run: a row for each case, and a table of all rows.
 
 use std::fmt;
 
 use serde_json::{Value, json};
 
-/// How binding what a case asks for is.
+/// How binding a requirement is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Weight {
-    /// The text leaves it open, or contradicts itself: which reading was seen.
+    /// The specification leaves the behavior open or contradicts itself. The
+    /// finding says which behavior was seen.
     Note,
-    /// The text recommends it (SHOULD, RECOMMENDED), or another standard that
-    /// it rests on has the rule.
+    /// The specification recommends the behavior (SHOULD, RECOMMENDED), or a
+    /// standard that it builds on has the rule.
     Should,
-    /// The text requires it.
+    /// The specification requires the behavior.
     Must,
 }
 
-/// One difference between the answer and what the text asks for.
+/// One difference between a response and what the specification says, or a note
+/// about the response.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
-    /// How binding it is.
+    /// How binding the requirement is.
     pub weight: Weight,
     /// What was seen, and what was expected.
     pub text: String,
 }
 
-/// Who wrote a case.
+/// The author of a case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// The AuthZEN working group, in its certification scenario. The case has
-    /// the name of the scenario's section.
+    /// The AuthZEN working group, in its certification scenario. The case is
+    /// named after the section in the scenario.
     WorkingGroup,
-    /// Us. The name begins with `AR-`.
+    /// This project. The name begins with `AR-`.
     Own,
 }
 
-/// What became of a case.
+/// The result of a case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// Everything asked for was seen.
+    /// The implementation met every requirement and recommendation.
     Pass,
-    /// Something recommended was not.
+    /// The implementation didn't follow a recommendation.
     Warn,
-    /// Something required was not.
+    /// The implementation didn't meet a requirement.
     Fail,
-    /// It was not run; the row says why.
+    /// The case wasn't run. The row contains the reason.
     Skip,
 }
 
-/// One case and what it found.
+/// One case and its findings.
 #[derive(Clone, Debug)]
 pub struct Row {
     /// The case's name.
     pub id: &'static str,
-    /// The section of the specification or, for a case of the working group,
-    /// of its scenario.
+    /// The section of the specification. For a case of the working group, the
+    /// section of its scenario.
     pub section: &'static str,
-    /// What it asks for.
+    /// What the case tests.
     pub title: &'static str,
-    /// Differences, and notes.
+    /// The differences and notes that the case found.
     pub findings: Vec<Finding>,
-    /// Why it was not run.
+    /// Why the case wasn't run.
     pub skipped: Option<String>,
 }
 
 impl Row {
-    /// Who wrote the case.
+    /// Returns the author of the case.
     pub fn origin(&self) -> Origin {
         origin(self.id)
     }
 
-    /// What became of it.
+    /// Returns the result of the case. A failure takes precedence over a
+    /// warning, and a warning over a skip. Notes don't affect the result.
     pub fn verdict(&self) -> Verdict {
         match self.findings.iter().map(|finding| finding.weight).max() {
             Some(Weight::Must) => Verdict::Fail,
@@ -92,14 +95,14 @@ pub(crate) fn origin(id: &str) -> Origin {
 /// The rows of a run, in the order of the cases.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
-    /// What was tested, in a line.
+    /// A one-line description of what was tested.
     pub subject: String,
-    /// One for each case.
+    /// One row for each case.
     pub rows: Vec<Row>,
 }
 
 impl Report {
-    /// How many cases of `origin` ended so.
+    /// Returns the number of cases by `origin` that have this result.
     pub fn count(&self, origin: Origin, verdict: Verdict) -> usize {
         self.rows
             .iter()
@@ -107,13 +110,13 @@ impl Report {
             .count()
     }
 
-    /// The cases that ended so.
+    /// Returns the cases that have this result.
     pub fn having(&self, verdict: Verdict) -> impl Iterator<Item = &Row> {
         self.rows.iter().filter(move |row| row.verdict() == verdict)
     }
 
-    /// Whether nothing required is missing and, if `strict`, nothing
-    /// recommended either. A case that was not run doesn't count against it.
+    /// Returns whether no case failed and, if `strict` is `true`, no case has a
+    /// warning. Skipped cases don't count.
     pub fn passed(&self, strict: bool) -> bool {
         self.rows.iter().all(|row| match row.verdict() {
             Verdict::Fail => false,
@@ -122,7 +125,7 @@ impl Report {
         })
     }
 
-    /// The same as JSON, for a program.
+    /// Returns the report as JSON, for use by other programs.
     pub fn to_json(&self) -> Value {
         let rows: Vec<Value> = self
             .rows
@@ -208,7 +211,7 @@ impl fmt::Display for Report {
     }
 }
 
-/// Collects one case's findings.
+/// Collects the findings of one case.
 #[derive(Debug, Default)]
 pub(crate) struct Check {
     pub(crate) findings: Vec<Finding>,
@@ -247,7 +250,7 @@ impl Check {
     }
 }
 
-/// The start of a text, on one line, for a finding.
+/// Returns the first 160 characters of a text on one line, for a finding.
 pub(crate) fn brief(text: &str) -> String {
     let mut line: String = text
         .chars()

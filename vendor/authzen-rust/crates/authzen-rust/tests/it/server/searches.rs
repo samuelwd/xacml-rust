@@ -1,4 +1,4 @@
-//! Searches and their pages.
+//! Tests of searches and their pages.
 
 use super::*;
 
@@ -37,7 +37,8 @@ async fn searches_are_paged_and_bound_to_their_caller() {
         .headers_mut()
         .insert("authorization", "Bearer other".parse().unwrap());
     assert_eq!(send(&service, other).await.0, 400);
-    // A clone is the same service, and another service has another key.
+    // A clone is the same service and accepts the token. Another service has
+    // another random key.
     assert_eq!(
         post(&service.clone(), SUBJECTS, &search(Some(token)))
             .await
@@ -85,7 +86,8 @@ async fn a_page_for_a_changed_request_is_an_error() {
             "{pointer}"
         );
     }
-    // The ID of the entity searched for is ignored, and so may change.
+    // The server ignores the ID of the entity type that is searched for, so the
+    // ID may change.
     second["subject"]["id"] = json!("bob");
     assert_eq!(post(&service, SUBJECTS, &second).await.0, 200);
 }
@@ -100,7 +102,7 @@ async fn an_empty_cursor_is_the_end() {
     assert_eq!(none, empty);
 }
 
-/// So a PEP can begin with the same code as it goes on with.
+/// A PEP can then use the same code for the first page and for the next pages.
 #[tokio::test]
 async fn an_empty_token_asks_for_the_first_page() {
     let mut body = ask("read");
@@ -112,7 +114,7 @@ async fn an_empty_token_asks_for_the_first_page() {
     );
 }
 
-/// Section 8.2.1 with its errata: never more results than `limit`.
+/// Section 8.2.1 with its errata: a page never has more results than `limit`.
 #[tokio::test]
 async fn a_page_with_more_results_than_the_limit_is_never_sent() {
     let service = service();
@@ -148,10 +150,10 @@ async fn instances_with_the_same_key_share_page_tokens() {
 #[tokio::test]
 async fn searches_that_can_t_be_answered_say_so() {
     let service = service();
-    // Named in `apis`, but not implemented.
+    // `apis` names this search, but the PDP doesn't implement it.
     let (status, body, _) = post(&service, "/access/v1/search/resource", &ask("read")).await;
     assert_eq!((status, &body["code"]), (501, &json!("not_implemented")));
-    // Not named: there is no such path.
+    // `apis` doesn't name this search, so the path doesn't exist.
     assert_eq!(
         post(&service, "/access/v1/search/action", &ask("read"))
             .await

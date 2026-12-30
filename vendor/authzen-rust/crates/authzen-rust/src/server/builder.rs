@@ -1,4 +1,4 @@
-//! The settings of a service, and what `build` makes of them.
+//! The settings of a service, and the function that builds the service.
 
 use std::fmt;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use super::service::{Document, PdpService, Shared};
 use super::{Limits, Pdp, primitives};
 use crate::{Api, InvalidUrl, Metadata, PdpIdentifier, Scheme};
 
-/// Settings that can't work together, or can't work at all.
+/// The error for settings that aren't valid or can't be combined.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildError(String);
 
@@ -46,8 +46,9 @@ pub struct PdpServiceBuilder<P> {
 }
 
 impl<P> fmt::Debug for PdpServiceBuilder<P> {
-    /// Shows no key, no signed metadata, and nothing of the PDP. An identifier
-    /// that `build` would refuse isn't shown either: it could have a password.
+    /// Shows no key, no signed metadata, and nothing about the PDP. Omits an
+    /// identifier that `build` would reject, because it could contain a
+    /// password.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let identifier = self.identifier.as_deref();
         let identifier = identifier.and_then(|url| PdpIdentifier::new(url, self.scheme).ok());
@@ -63,7 +64,7 @@ impl<P> fmt::Debug for PdpServiceBuilder<P> {
 }
 
 impl<P: Pdp> PdpService<P> {
-    /// Begins a service for `pdp`.
+    /// Returns a builder for a service that uses `pdp`.
     pub fn builder(pdp: P) -> PdpServiceBuilder<P> {
         PdpServiceBuilder {
             pdp,
@@ -88,28 +89,29 @@ impl<P: Pdp> PdpServiceBuilder<P> {
         self
     }
 
-    /// Sets the identifier of the PDP, which is the URL that PEPs use as its
-    /// base. It turns on the metadata document.
+    /// Sets the identifier of the PDP, which is the base URL that PEPs use. The
+    /// service publishes its metadata document only if an identifier is set.
     ///
-    /// The path of the identifier is before the path of each endpoint, unless
-    /// [`base_path`](Self::base_path) says otherwise.
+    /// The path of each endpoint starts with the path of the identifier, unless
+    /// [`base_path`](Self::base_path) sets a different one.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<String>) -> Self {
         self.identifier = Some(identifier.into());
         self
     }
 
-    /// Accepts an identifier with `http` on the loopback interface, for tests.
+    /// Accepts an identifier with an `http` URL of the loopback interface, for
+    /// tests.
     #[must_use]
     pub fn allow_http_on_loopback(mut self) -> Self {
         self.scheme = Scheme::HttpOnLoopback;
         self
     }
 
-    /// Sets the path before that of each endpoint, as this service sees it.
-    /// Use it if a proxy or router removes a part of the path, for example `""`
-    /// if it removes all of the identifier's. It doesn't change the path of the
-    /// metadata document.
+    /// Sets the start of each endpoint's path, as this service receives it. Use
+    /// this setting if a proxy or router removes a part of the path. For
+    /// example, set `""` if it removes the whole path of the identifier. This
+    /// setting doesn't change the path of the metadata document.
     #[must_use]
     pub fn base_path(mut self, path: impl Into<String>) -> Self {
         self.base_path = Some(path.into());
@@ -126,7 +128,7 @@ impl<P: Pdp> PdpServiceBuilder<P> {
     }
 
     /// Sets `signed_metadata` in the metadata: a JWT that you signed. The
-    /// service publishes it as it is.
+    /// service publishes the JWT unchanged.
     #[must_use]
     pub fn signed_metadata(mut self, jwt: impl Into<String>) -> Self {
         self.signed_metadata = Some(jwt.into());
@@ -149,18 +151,18 @@ impl<P: Pdp> PdpServiceBuilder<P> {
         self
     }
 
-    /// Sets the key that protects page tokens. Give every instance of a PDP
-    /// the same random key, so that a PEP can get the next page from another
+    /// Sets the key that protects page tokens. Give every instance of a PDP the
+    /// same random key, so that a PEP can get the next page from a different
     /// instance. Default: a random key for each service.
     ///
-    /// A token works only for one [`identifier`](Self::identifier), or only
-    /// below one [`base_path`](Self::base_path) without an identifier. PDPs
+    /// A token is valid for only one [`identifier`](Self::identifier) or,
+    /// without an identifier, for only one [`base_path`](Self::base_path). PDPs
     /// that have neither, such as one for each tenant, need different keys.
     ///
     /// Build all instances from the same source for the same platform. A token
     /// is bound to the `Hash` of the [caller](Pdp::Caller), and Rust doesn't
-    /// promise that two builds of a program hash a value alike. If they don't,
-    /// one refuses the tokens of the other.
+    /// guarantee that two builds of a program hash a value in the same way. If
+    /// they don't, each instance rejects the other's tokens.
     #[must_use]
     pub fn page_token_key(mut self, key: [u8; 32]) -> Self {
         self.page_token_key = Some(Zeroizing::new(key));
@@ -169,8 +171,9 @@ impl<P: Pdp> PdpServiceBuilder<P> {
 
     /// Checks the settings and builds the service.
     ///
-    /// With the feature `server-fips`, it first checks that the OpenSSL FIPS
-    /// module is the default of the process, and returns an error if not.
+    /// With the feature `server-fips`, `build` first returns an error if the
+    /// default properties of OpenSSL don't select the FIPS module. With
+    /// `server-fips-aws-lc`, it first returns an error if AWS-LC isn't in FIPS mode.
     pub fn build(self) -> Result<PdpService<P>, BuildError> {
         primitives::ready().map_err(|e| BuildError(e.to_string()))?;
         let fail = |why: &str| Err(BuildError(why.to_string()));

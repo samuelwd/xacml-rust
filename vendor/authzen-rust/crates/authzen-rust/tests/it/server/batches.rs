@@ -1,4 +1,5 @@
-//! Batches: the semantics, the defaults, and errors of single evaluations.
+//! Tests of batches: the semantics, the defaults, and errors of single
+//! evaluations.
 
 use super::*;
 
@@ -50,8 +51,9 @@ async fn the_semantics_end_a_batch() {
         ),
     ] {
         let toy = Toy::default();
-        // For `execute_all` alone: the others ask in order, and never past the
-        // end.
+        // `concurrent_evaluations` affects only `execute_all`. The other
+        // semantics evaluate in order, and stop at the decision that ends the
+        // batch.
         let mut limits = Limits::default();
         limits.concurrent_evaluations = 4;
         let service = PdpService::builder(toy.clone()).limits(limits);
@@ -100,8 +102,8 @@ async fn an_error_in_a_batch_is_a_denial_with_the_error() {
     );
 }
 
-/// Section 11.5 with its errata: `null` is accepted, and doesn't become the
-/// default. The PDP isn't asked about that evaluation.
+/// Section 11.5 with its errata: the server accepts `null`, but doesn't replace
+/// it with the default. It denies that evaluation without asking the PDP.
 #[tokio::test]
 async fn null_instead_of_a_default_denies_that_evaluation_alone() {
     for (semantic, decisions, asked) in [
@@ -132,7 +134,8 @@ async fn null_instead_of_a_default_denies_that_evaluation_alone() {
             }
         }
     }
-    // First in the batch, it doesn't end a search for a permit.
+    // A denial for `null` in the first evaluation doesn't end a batch with
+    // `permit_on_first_permit`.
     let mut body = ask("read");
     body["evaluations"] = json!([{ "subject": null }, {}]);
     body["options"] = json!({ "evaluations_semantic": "permit_on_first_permit" });
@@ -167,7 +170,8 @@ async fn evaluations_after_the_end_of_a_batch_are_denied_unasked() {
     assert_eq!(toy.asked.load(Ordering::SeqCst), 2);
 }
 
-/// Then nothing is decided, and there is no response to be partly right.
+/// The server returns an error without asking the PDP for any decision, so
+/// there is no partial response.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_that_isn_t_validated_in_time_is_an_error() {
     struct Thorough(Toy);
@@ -212,7 +216,7 @@ async fn a_batch_without_evaluations_is_answered_as_one() {
             json!({ "decision": true })
         );
     }
-    // Its options are still checked.
+    // The server still checks the options of such a request.
     let mut body = ask("read");
     body["options"] = json!({ "evaluations_semantic": "first_applicable" });
     assert_eq!(post(&service, MANY, &body).await.0, 400);

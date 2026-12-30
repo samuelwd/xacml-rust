@@ -1,5 +1,5 @@
 //! An HTTP server that reads each request, and always returns the same bytes.
-//! `bench/run.sh` measures it as the cost of HTTP alone.
+//! `bench/run.sh` measures this server to find the cost of HTTP alone.
 //!
 //! ```text
 //! cargo run --release -p certification-pdp --example floor -- 0.0.0.0:8080

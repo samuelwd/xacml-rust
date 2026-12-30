@@ -17,6 +17,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 #[cfg(feature = "signed-metadata")]
 use serde_json::Value;
 
+use super::tls::Tls;
 use super::{Client, Error, ErrorKind, Inner, X_REQUEST_ID};
 use crate::metadata::origin;
 use crate::read::{self, Path};
@@ -26,11 +27,11 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type TokenFuture = Pin<Box<dyn Future<Output = Result<String, BoxError>> + Send>>;
 pub(super) type TokenSource = Arc<dyn Fn() -> TokenFuture + Send + Sync>;
 
-/// The largest metadata document that is read.
+/// The maximum size of a metadata document.
 const MAX_METADATA_BYTES: usize = 256 * 1024;
 
-/// The longest [`Client::metadata_max_age`]. A program can add it to the time
-/// of any clock.
+/// The maximum result of [`Client::metadata_max_age`]. With this limit, a
+/// program can add the result to the current time without an overflow.
 const YEAR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// The settings of a [`Client`]. [`Client::builder`] returns one.
@@ -58,12 +59,12 @@ pub struct ClientBuilder {
     signed: SignedMetadata,
 }
 
-/// Which responses the client accepts, by their `X-Request-ID`.
+/// How the client checks the `X-Request-ID` of a response.
 ///
-/// A PDP must return the identifier of the request, and should do it with this
+/// A PDP must return the identifier of the request, and should do so in this
 /// header ([section 10.1.3]). Without the check, a proxy that mixes up two
-/// responses can return the answer to another request, for example a permit for
-/// another user.
+/// responses can return the response to a different request, for example a
+/// permit for another user.
 ///
 /// ```no_run
 /// use authzen_rust::client::{Client, RequestIdCheck};
@@ -83,17 +84,18 @@ pub enum RequestIdCheck {
     /// The response must have the `X-Request-ID` of the request.
     #[default]
     Required,
-    /// A response without `X-Request-ID` is accepted, and one with another
-    /// value isn't. The response to another request is accepted if it has no
-    /// header.
+    /// The client accepts a response without `X-Request-ID`, but rejects a
+    /// response with a different value. If the response to another request has
+    /// no header, the client accepts it.
     IfPresent,
-    /// The header isn't read. The response to another request is accepted.
+    /// The client doesn't read the header. It accepts the response to another
+    /// request.
     Off,
 }
 
-/// What to do with `signed_metadata`.
+/// How to handle `signed_metadata`.
 enum SignedMetadata {
-    /// Metadata that has it is refused.
+    /// Rejects metadata that contains `signed_metadata`.
     Refuse,
     Ignore,
     #[cfg(feature = "signed-metadata")]
@@ -101,8 +103,8 @@ enum SignedMetadata {
 }
 
 impl fmt::Debug for ClientBuilder {
-    /// Shows no header, token, or certificate, and no identifier that `build`
-    /// would refuse, which could have a password.
+    /// Shows no headers, token, or certificates. Shows the identifier only if
+    /// it is a valid URL, because an invalid one could contain a password.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let identifier = PdpIdentifier::new(&*self.identifier, Scheme::HttpOnLoopback).ok();
         f.debug_struct("ClientBuilder")
@@ -143,11 +145,13 @@ impl ClientBuilder {
         self
     }
 
-    /// Calls `token` before each request, and sends what it returns as the
-    /// bearer token. Use it for tokens that expire, and keep them in a cache
-    /// of your own. Its time counts toward the [timeout](Self::timeout).
+    /// Calls `token` before each request to an API, and sends the returned
+    /// string as the bearer token. The request for the metadata has no token.
+    /// Use this function for tokens that expire, and cache them in your own
+    /// code. The time that `token` takes counts toward the
+    /// [timeout](Self::timeout).
     ///
-    /// With the [blocking client](super::blocking::Client), it runs on the
+    /// With the [blocking client](super::blocking::Client), `token` runs on the
     /// thread of the client and must not call that client.
     pub fn bearer_token_with<F, T, E>(mut self, token: F) -> Self
     where
@@ -164,89 +168,96 @@ impl ClientBuilder {
     }
 
     /// Sends a header with each request to an API, for example an API key. The
-    /// value is treated as a secret. Headers that the client sets itself are
-    /// refused.
+    /// client treats the value as a secret. [`build`](Self::build) and
+    /// [`discover`](Self::discover) return an error for a header that the client
+    /// sets itself.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
-    /// Authenticates with a client certificate (mutual TLS). `pem` has the
+    /// Authenticates with a client certificate (mutual TLS). `pem` contains the
     /// private key, the certificate, and any intermediate certificates.
     pub fn client_certificate_pem(mut self, pem: impl Into<Vec<u8>>) -> Self {
         self.client_certificate = Some(pem.into());
         self
     }
 
-    /// Trusts the certificate authorities in `pem`, besides those of the
+    /// Trusts the certificate authorities in `pem` in addition to those of the
     /// system.
     pub fn add_root_certificates_pem(mut self, pem: impl Into<Vec<u8>>) -> Self {
         self.root_certificates.push(pem.into());
         self
     }
 
-    /// Trusts only the certificate authorities in `pem`, and those of
-    /// [`add_root_certificates_pem`](Self::add_root_certificates_pem).
+    /// Trusts the certificate authorities in `pem` instead of those of the
+    /// system. Authorities from other calls of this function and of
+    /// [`add_root_certificates_pem`](Self::add_root_certificates_pem) are
+    /// trusted too.
     pub fn only_root_certificates_pem(mut self, pem: impl Into<Vec<u8>>) -> Self {
         self.root_certificates.push(pem.into());
         self.system_roots = false;
         self
     }
 
-    /// Sets how long a call may take, from the bearer token to the last byte
-    /// of the response. Default: 10 seconds.
+    /// Sets the time limit of a call, from the request for the bearer token to
+    /// the last byte of the response. Default: 10 seconds.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// Sets how long a new connection may take, with TLS. One that takes longer
-    /// is [`ErrorKind::Connect`]. Default: 5 seconds.
+    /// Sets the time limit for opening a new connection, including TLS. If the
+    /// limit is exceeded, the error is [`ErrorKind::Connect`]. Default: 5
+    /// seconds.
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
     }
 
-    /// Sets the largest response, in bytes. Default: 1,048,576 (1 MiB).
+    /// Sets the maximum size of a response from an API, in bytes. Default:
+    /// 1,048,576 (1 MiB). Metadata and responses with an error status have
+    /// limits of their own.
     pub fn max_response_bytes(mut self, max: usize) -> Self {
         self.max_response_bytes = max;
         self
     }
 
     /// Accepts `http` URLs of the loopback interface (`localhost`,
-    /// `127.0.0.0/8`, and `[::1]`), for tests and for a PDP on the same
-    /// machine. `http` to any other host is always refused.
+    /// `127.0.0.0/8`, and `[::1]`), for tests and for a PDP on the same machine.
+    /// The client always rejects `http` URLs of other hosts.
     pub fn allow_http_on_loopback(mut self) -> Self {
         self.scheme = Scheme::HttpOnLoopback;
         self
     }
 
-    /// Uses the proxy that the environment or the system names. Without it,
+    /// Uses the proxy from the environment or the system settings. By default,
     /// the client connects directly. An `http` URL never uses a proxy.
     pub fn use_system_proxy(mut self) -> Self {
         self.system_proxy = true;
         self
     }
 
-    /// Sets what happens to a response whose `X-Request-ID` is missing or isn't
-    /// that of the request. Default: [`RequestIdCheck::Required`].
+    /// Sets how the client handles a response whose `X-Request-ID` is missing or
+    /// differs from the one in the request. Default:
+    /// [`RequestIdCheck::Required`].
     pub fn request_id_check(mut self, check: RequestIdCheck) -> Self {
         self.request_id_check = check;
         self
     }
 
     /// Accepts endpoints of another origin in the metadata, for example
-    /// `https://api.example.com`. The client sends your credentials there. By
-    /// default every endpoint must have the scheme, host, and port of the
-    /// identifier.
+    /// `https://api.example.com`. The client sends your credentials to this
+    /// origin. By default, every endpoint must have the scheme, host, and port
+    /// of the identifier.
     pub fn allow_endpoints_at(mut self, origin: impl Into<String>) -> Self {
         self.endpoint_origins.push(origin.into());
         self
     }
 
-    /// Uses the default path of an API whose endpoint isn't in the metadata,
-    /// as the Final text of [section 10.1] describes. By default such an API
-    /// is [`ErrorKind::NotOffered`], as [section 9.1.1] and the errata
+    /// Uses the default path of an API whose endpoint isn't in the metadata, as
+    /// the Final text of [section 10.1] describes. By default, a call to such an
+    /// API returns [`ErrorKind::NotOffered`], as [section 9.1.1] and the errata
     /// describe.
     ///
     /// [section 9.1.1]: https://openid.net/specs/authorization-api-1_0.html#section-9.1.1
@@ -256,9 +267,11 @@ impl ClientBuilder {
         self
     }
 
-    /// Verifies `signed_metadata` with these keys, and uses only what is
-    /// signed. [`discover`](Self::discover) then refuses metadata without it,
-    /// and an API whose endpoint isn't signed is [`ErrorKind::NotOffered`].
+    /// Verifies `signed_metadata` with these keys, and uses only the signed
+    /// values. [`discover`](Self::discover) then rejects metadata without
+    /// `signed_metadata`. A call to an API whose endpoint isn't signed returns
+    /// [`ErrorKind::NotOffered`], unless you set
+    /// [`assume_default_endpoints`](Self::assume_default_endpoints).
     #[cfg(feature = "signed-metadata")]
     #[cfg_attr(docsrs, doc(cfg(feature = "signed-metadata")))]
     pub fn signed_metadata_keys(mut self, keys: super::SignedMetadataKeys) -> Self {
@@ -279,8 +292,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Builds a client that uses the default path of each API. It sends
-    /// nothing.
+    /// Builds a client that uses the default path of each API. This function
+    /// sends no request.
     pub fn build(self) -> Result<Client, Error> {
         let (inner, _) = self.prepare()?;
         Ok(Client {
@@ -289,13 +302,14 @@ impl ClientBuilder {
         })
     }
 
-    /// Reads and checks the metadata of the PDP ([section 9.2]), and builds a
+    /// Fetches and checks the metadata of the PDP ([section 9.2]), and builds a
     /// client that uses its endpoints.
     ///
-    /// The request for the metadata has no bearer token and none of your
-    /// headers. If it fails, there is no client: the default paths aren't
-    /// tried. The client never reads the metadata again. To follow a change,
-    /// build a new client; [`Client::metadata_max_age`] says when.
+    /// The request for the metadata contains no bearer token and none of your
+    /// headers. If the request fails, this function returns an error and doesn't
+    /// try the default paths. The client never fetches the metadata again. To
+    /// use changed metadata, build a new client. [`Client::metadata_max_age`]
+    /// returns how long the current metadata may be used.
     ///
     /// [section 9.2]: https://openid.net/specs/authorization-api-1_0.html#section-9.2
     pub async fn discover(self) -> Result<Client, Error> {
@@ -314,7 +328,8 @@ impl ClientBuilder {
                 ));
             }
         }
-        // The header isn't signed, and can't make the metadata valid for longer.
+        // `Cache-Control` isn't signed, so it can't extend the time that `exp`
+        // allows.
         let ages = [max_age(&headers), valid].into_iter().flatten();
         inner.metadata_max_age = ages.min().map(|age| age.min(YEAR));
         inner.metadata = Some(metadata);
@@ -325,6 +340,8 @@ impl ClientBuilder {
     }
 
     fn prepare(self) -> Result<(Inner, SignedMetadata), Error> {
+        #[cfg(feature = "fips-aws-lc")]
+        crate::aws_lc::ready().map_err(Error::configuration)?;
         let identifier = PdpIdentifier::new(self.identifier, self.scheme)?;
         let mut origins = vec![origin(identifier.as_str())];
         for url in self.endpoint_origins {
@@ -370,21 +387,11 @@ impl ClientBuilder {
             );
         }
 
-        let tls =
-            |why: &'static str| move |e: reqwest::Error| Error::configuration(why).with_source(e);
-        let mut roots = Vec::new();
-        for pem in &self.root_certificates {
-            let found = reqwest::Certificate::from_pem_bundle(pem)
-                .map_err(tls("a root certificate isn't valid"))?;
-            if found.is_empty() {
-                return Err(Error::configuration("the PEM has no root certificate"));
-            }
-            roots.extend(found);
-        }
-        let identity = self.client_certificate.map(|pem| {
-            reqwest::Identity::from_pem(&pem).map_err(tls("the client certificate isn't valid"))
-        });
-        let identity = identity.transpose()?;
+        let tls = Tls::new(
+            &self.root_certificates,
+            self.system_roots,
+            self.client_certificate.as_deref(),
+        )?;
         let connect = |proxy: bool| {
             let mut http = reqwest::Client::builder()
                 .user_agent(concat!("authzen-rust/", env!("CARGO_PKG_VERSION")))
@@ -392,34 +399,27 @@ impl ClientBuilder {
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .referer(false)
-                // Another crate can turn these on, and a small response could
-                // then fill the memory.
+                // Another crate can enable these features. A small compressed
+                // response could then fill the memory.
                 .no_gzip()
                 .no_brotli()
                 .no_zstd()
                 .no_deflate()
-                // Another crate can also change the default.
-                .tls_backend_rustls()
                 .connect_timeout(self.connect_timeout);
             if !proxy {
                 http = http.no_proxy();
             }
             if self.scheme == Scheme::HttpOnLoopback {
-                // Without a question to the DNS, which could name another host.
+                // Avoids a DNS query for `localhost`, which could return the
+                // address of another host.
                 let loopback = [IpAddr::from([127, 0, 0, 1]), Ipv6Addr::LOCALHOST.into()];
-                // Port 0 is the port of the URL.
+                // Port 0 means the port of the URL.
                 let loopback = loopback.map(|ip| SocketAddr::new(ip, 0));
                 http = http.resolve_to_addrs("localhost", &loopback);
             }
-            http = if self.system_roots {
-                http.tls_certs_merge(roots.clone())
-            } else {
-                http.tls_certs_only(roots.clone())
-            };
-            if let Some(identity) = &identity {
-                http = http.identity(identity.clone());
-            }
-            http.build().map_err(tls("the TLS settings can't be used"))
+            tls.apply(http)
+                .build()
+                .map_err(|e| Error::configuration("the TLS settings can't be used").with_source(e))
         };
         let http = connect(self.system_proxy)?;
         let without_tls = if self.system_proxy && self.scheme == Scheme::HttpOnLoopback {
@@ -446,14 +446,16 @@ impl ClientBuilder {
     }
 }
 
-/// A value that isn't shown in `Debug` output, nor put in HPACK's table.
+/// Returns a header value that `Debug` doesn't show and that HPACK doesn't add
+/// to its table. Returns `None` if the text isn't a valid header value.
 fn secret(value: String) -> Option<HeaderValue> {
     let mut value = HeaderValue::try_from(value).ok()?;
     value.set_sensitive(true);
     Some(value)
 }
 
-/// `Bearer` and a token of the characters in RFC 6750, section 2.1.
+/// Returns `Bearer` and the token. Returns `None` if the token is empty or has a
+/// character that RFC 6750, section 2.1 doesn't allow.
 pub(super) fn bearer(token: &str) -> Option<HeaderValue> {
     let valid = |b: u8| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b);
     if token.is_empty() || !token.bytes().all(valid) {
@@ -462,8 +464,9 @@ pub(super) fn bearer(token: &str) -> Option<HeaderValue> {
     secret(format!("Bearer {token}"))
 }
 
-/// The metadata: the plain values, or those of `signed_metadata` (section
-/// 9.1.3), and how long these are still valid by `exp`.
+/// Reads the metadata from the plain values or from `signed_metadata` (section
+/// 9.1.3). For signed metadata, also returns how long it is still valid
+/// according to `exp`.
 fn read_metadata(
     document: &[u8],
     identifier: &PdpIdentifier,
@@ -490,9 +493,10 @@ fn read_metadata(
         }
         #[cfg(feature = "signed-metadata")]
         (SignedMetadata::Verify(keys), Some(jwt)) => {
-            // The claims alone: whoever can change the document could add an
-            // endpoint to it, or put any other JWT of the issuer in it. `iss`,
-            // `exp`, and the like are ignored like other unknown members.
+            // Uses only the claims. Anyone who can change the document could
+            // add an endpoint to the plain values, or insert any other JWT of
+            // the issuer. `verify` has already checked `iss`, `exp`, and `nbf`.
+            // `from_members` ignores them, like other unknown members.
             let claims = keys.verify(jwt)?;
             let valid = claims.get("exp").and_then(Value::as_f64).map(until);
             let mut signed = Metadata::from_members(claims)
@@ -511,7 +515,8 @@ fn read_metadata(
     Ok((metadata, valid))
 }
 
-/// The time until a claim such as `exp`, in whole seconds, and at most a year.
+/// Returns the time until a claim such as `exp`, in whole seconds and at most
+/// one year. Returns zero if the time has passed.
 #[cfg(feature = "signed-metadata")]
 fn until(time: f64) -> Duration {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -519,7 +524,7 @@ fn until(time: f64) -> Duration {
     Duration::try_from_secs_f64(left.clamp(0.0, YEAR.as_secs_f64()).floor()).unwrap_or_default()
 }
 
-/// What [`ClientBuilder::discover`] does with a document, for the fuzz target.
+/// Reads a document as [`ClientBuilder::discover`] does, for the fuzz target.
 #[cfg(all(fuzzing, feature = "signed-metadata"))]
 #[doc(hidden)]
 pub fn fuzz_metadata(
@@ -531,7 +536,8 @@ pub fn fuzz_metadata(
     read_metadata(document, identifier, Scheme::HttpsOnly, &keys).map(|(metadata, _)| metadata)
 }
 
-/// `max-age` of the `Cache-Control` header. `no-store` and `no-cache` are zero.
+/// Returns the `max-age` of the `Cache-Control` header, or zero for `no-store`
+/// and `no-cache`.
 fn max_age(headers: &HeaderMap) -> Option<Duration> {
     let values = headers
         .get_all(CACHE_CONTROL)
@@ -557,7 +563,8 @@ fn max_age(headers: &HeaderMap) -> Option<Duration> {
 }
 
 impl Inner {
-    /// The value of the `Authorization` header, if a function gives it.
+    /// Returns the value of the `Authorization` header, if a function provides
+    /// the token.
     pub(super) async fn fresh_token(&self) -> Result<Option<HeaderValue>, Error> {
         let Some(source) = &self.token else {
             return Ok(None);

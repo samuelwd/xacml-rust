@@ -1,6 +1,6 @@
-//! A small server for the server suite's own tests: right, or with one fault.
-//! It shows how a server is plugged in as well: see `Pdp::decide` and
-//! `Pdp::find`.
+//! A small server for testing the server suite. It is correct, or has one
+//! fault. `Pdp::decide` and `Pdp::find` also show how a server uses the
+//! reference table.
 
 use std::{
     io,
@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::strict;
 
-/// One thing that the server does wrong.
+/// One fault of the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     AlwaysPermits,
@@ -85,6 +85,24 @@ pub enum Fault {
     NullIsTwo,
     LosesBetweenPages,
     DropsStrangers,
+    NameHidesEntity,
+    EmptyTypeIsRecord,
+    EmptyIdIsRecord2,
+    LargeIsDeny,
+    CutsLongBatch,
+    OwnContextIsDeny,
+    UnknownFindsNothing,
+    StrangerFindsAll,
+    FiltersByAnyId,
+    ActionNameInId,
+    OddPageFindsNothing,
+    ZeroLimitLacksResults,
+    SixtyOnePages,
+    EmptyChallenge,
+    NoEvaluationEndpoint,
+    NoSearchEndpoints,
+    NoVersion,
+    BrokenSignature,
 }
 
 pub struct Pdp {
@@ -93,12 +111,16 @@ pub struct Pdp {
     pub authorization: Option<String>,
     pub metadata: bool,
     pub identifier: Option<String>,
-    /// The results on a page if the request has no `page.limit`.
+    /// The maximum number of results on a page if the request has no
+    /// `page.limit`. `None` means no maximum.
     pub page_size: Option<usize>,
-    /// Whether `null` in the place of a default is a denial, and no 400.
+    /// Whether the server denies an evaluation with `null` in place of a
+    /// default, instead of returning 400.
     pub denies_null: bool,
-    /// Whether every second search has its results in another order, and each
-    /// page of several begins with the last result of the page before.
+    /// Whether every second search response has its results in reverse order,
+    /// and each page after the first repeats the last result of the page before
+    /// it. A page with one result isn't repeated, because the search would
+    /// never end.
     pub untidy: bool,
     searches: AtomicUsize,
 }
@@ -158,7 +180,12 @@ impl Pdp {
             headers.push(("X-Request-ID", cut));
         }
         if status == 401 && !self.is(Fault::NoChallenge) {
-            headers.push(("WWW-Authenticate", "Bearer"));
+            let challenge = if self.is(Fault::EmptyChallenge) {
+                ""
+            } else {
+                "Bearer"
+            };
+            headers.push(("WWW-Authenticate", challenge));
         }
         respond(line, status, &headers, body.as_bytes())
     }
@@ -205,6 +232,9 @@ impl Pdp {
         let kind = kind.split(';').next().unwrap_or_default().trim();
         if !kind.eq_ignore_ascii_case("application/json") && !self.is(Fault::AcceptsAnyType) {
             return (415, "Unsupported media type".to_owned());
+        }
+        if self.is(Fault::LargeIsDeny) && request.body.len() > 100_000 {
+            return (200, r#"{"decision":false}"#.to_owned());
         }
         let done = self.parse(&request.body).and_then(|body| {
             match request.target.trim_start_matches("/access/v1/") {
@@ -291,7 +321,8 @@ impl Pdp {
         Ok(out)
     }
 
-    /// The table's decision: where a server under test asks the table.
+    /// Returns the decision of the reference table. The server under test calls
+    /// the table here.
     fn decide(&self, request: &Value) -> Result<(bool, Option<Map<String, Value>>), ()> {
         let mut request = request.clone();
         if self.is(Fault::IgnoresContext) {
@@ -311,6 +342,17 @@ impl Pdp {
             && let Some(id) = request["subject"]["id"].as_str().map(str::to_lowercase)
         {
             request["subject"]["id"] = json!(id.trim());
+        }
+        // The unknown member `name` keeps the server from finding the resource and
+        // its stored properties.
+        if self.is(Fault::NameHidesEntity) && request["resource"].get("name").is_some() {
+            request["resource"]["id"] = json!("unlisted");
+        }
+        if self.is(Fault::EmptyTypeIsRecord) && request["resource"]["type"] == "" {
+            request["resource"]["type"] = json!("record");
+        }
+        if self.is(Fault::EmptyIdIsRecord2) && request["resource"]["id"] == "" {
+            request["resource"]["id"] = json!("record-2");
         }
         let verdict = self.table.decide(&request).map_err(drop)?;
         Ok(match self.fault {
@@ -403,7 +445,11 @@ impl Pdp {
             if whole.is_err() && !self.is(Fault::IncompleteItemIsDeny) {
                 return whole.map(|_| String::new());
             }
-            requests.push(whole.ok());
+            let denied = self.is(Fault::OwnContextIsDeny) && members.contains_key("context");
+            requests.push(whole.ok().filter(|_| !denied));
+        }
+        if self.is(Fault::CutsLongBatch) {
+            requests.truncate(1000);
         }
         let mut decisions = Vec::new();
         for request in requests {
@@ -461,7 +507,8 @@ impl Pdp {
         whole
     }
 
-    /// The table's search: where a server under test asks the table.
+    /// Runs a search in the reference table. The server under test calls the
+    /// table here.
     fn find(&self, kind: Kind, body: &Value) -> Result<String, (u16, String)> {
         let keys = |member: Kind| -> &[&str] {
             if member == kind {
@@ -486,6 +533,36 @@ impl Pdp {
                 return Err(bad("an unknown member of the page"));
             }
             request["page"] = page.clone();
+        }
+        let nothing = json!({ "results": [] }).to_string();
+        if self.is(Fault::UnknownFindsNothing) && body.get("futureField").is_some() {
+            return Ok(nothing);
+        }
+        if let Some(page) = body.get("page") {
+            let odd = page["token"] == ""
+                || page.get("zzz").is_some()
+                || page.get("properties").is_some()
+                || (page["token"].is_string() && page.get("limit").is_none());
+            if self.is(Fault::OddPageFindsNothing) && odd {
+                return Ok(nothing);
+            }
+            if self.is(Fault::ZeroLimitLacksResults) && page["limit"] == 0 {
+                return Ok(json!({"page": {"next_token": "more"}}).to_string());
+            }
+        }
+        // With a limit of 1000, 60 empty pages come before the page with all results.
+        if self.is(Fault::SixtyOnePages) && request["page"]["limit"] == 1000 {
+            let token = request["page"]["token"].as_str();
+            let turn = token.map_or(Ok(0), str::parse::<usize>);
+            let turn = turn.map_err(|_| bad("unknown token"))?;
+            if turn < 60 {
+                let page = json!({"next_token": (turn + 1).to_string()});
+                return Ok(json!({"page": page, "results": []}).to_string());
+            }
+            request["page"] = json!({ "limit": 1000 });
+        }
+        if self.is(Fault::StrangerFindsAll) && request["subject"]["id"] == "nonexistent-user" {
+            request["subject"]["id"] = json!("alice");
         }
         if let Some(size) = self.page_size
             && request["page"]["limit"].is_null()
@@ -536,6 +613,14 @@ impl Pdp {
         if self.is(Fault::FiltersById) && given.is_string() {
             results.retain(|entity| entity["id"] == given);
         }
+        if self.is(Fault::FiltersByAnyId) && body[kind.member()].get("id").is_some() {
+            results.retain(|entity| entity["id"] == given);
+        }
+        if self.is(Fault::ActionNameInId) && kind == Kind::Action {
+            for entity in &mut results {
+                *entity = json!({"id": entity["name"], "name": "x"});
+            }
+        }
         if self.is(Fault::LeaksTypes) {
             results.push(json!({"type": "secret", "id": "x"}));
         }
@@ -557,7 +642,7 @@ impl Pdp {
             "results"
         };
         let results = json!(results);
-        let last = request["page"]["token"].is_string() && token == "";
+        let last = body["page"]["token"].is_string() && token == "";
         if self.is(Fault::NoToken) || (last && self.is(Fault::NoPageAtEnd)) {
             return Ok(json!({ name: results }).to_string());
         }
@@ -590,13 +675,38 @@ impl Pdp {
             }
             Some(Fault::EmptyCapabilities) => metadata["capabilities"] = json!([]),
             Some(Fault::NullMetadata) => metadata["signed_metadata"] = json!(null),
-            // {"alg":"none"} and {"iss":"x"}.
+            // The header {"alg":"none"} and the claims {"iss":"x"}.
             Some(Fault::UnsignedMetadata) => {
                 metadata["signed_metadata"] = json!("eyJhbGciOiJub25lIn0.eyJpc3MiOiJ4In0.");
             }
+            // The header {"alg":"ES256"}, the claims {"iss":"x"}, and a signature
+            // that isn't base64url.
+            Some(Fault::BrokenSignature) => {
+                metadata["signed_metadata"] = json!("eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ4In0.***");
+            }
+            Some(Fault::NoVersion) => {
+                metadata["access_evaluation_endpoint"] = json!(format!("{base}/access/decide"));
+            }
+            Some(Fault::NoEvaluationEndpoint) => {
+                remove(&mut metadata, &["access_evaluation_endpoint"]);
+            }
+            Some(Fault::NoSearchEndpoints) => remove(
+                &mut metadata,
+                &[
+                    "search_subject_endpoint",
+                    "search_resource_endpoint",
+                    "search_action_endpoint",
+                ],
+            ),
             _ => {}
         }
         metadata
+    }
+}
+
+fn remove(metadata: &mut Value, names: &[&str]) {
+    if let Some(metadata) = metadata.as_object_mut() {
+        metadata.retain(|name, _| !names.contains(&name.as_str()));
     }
 }
 

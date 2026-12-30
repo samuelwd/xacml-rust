@@ -1,4 +1,4 @@
-//! All pages of a search.
+//! Retrieval of all pages of a search.
 
 use std::fmt;
 use std::time::Duration;
@@ -14,15 +14,15 @@ pub struct Pages<R: SearchRequest> {
     client: Client,
     request: R,
     left: usize,
-    /// The time for `collect`.
+    /// The time limit for `collect`.
     pub(super) time: Duration,
     done: bool,
-    /// The results of the page before.
+    /// The results of the previous page.
     previous: Option<Vec<R::Item>>,
 }
 
 impl<R: SearchRequest> fmt::Debug for Pages<R> {
-    /// Shows neither the request nor results.
+    /// Shows neither the request nor the results.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pages")
             .field("client", &self.client)
@@ -44,29 +44,31 @@ impl<R: SearchRequest> Pages<R> {
         }
     }
 
-    /// Sets the most pages to ask for. One more is
-    /// [`ErrorKind::TooManyResults`]. Default: 1,000.
+    /// Sets the maximum number of pages to request. If the search has more, the
+    /// result is [`ErrorKind::TooManyResults`]. Default: 1,000.
     #[must_use]
     pub fn with_max_pages(mut self, max: usize) -> Pages<R> {
         self.left = max;
         self
     }
 
-    /// Sets how long [`collect`](Self::collect) may take for all pages
-    /// together. Longer is [`ErrorKind::Timeout`]. Default: 5 minutes.
+    /// Sets the time limit of [`collect`](Self::collect) for all pages
+    /// together. If the limit is exceeded, the result is
+    /// [`ErrorKind::Timeout`]. Default: 5 minutes.
     ///
-    /// [`next`](Self::next) has no such limit, because the time between two
-    /// calls is yours. The client's timeout is for each page.
+    /// [`next`](Self::next) has no such limit, because your code controls the
+    /// time between two calls. The client's timeout applies to each page.
     #[must_use]
     pub fn with_max_time(mut self, max: Duration) -> Pages<R> {
         self.time = max;
         self
     }
 
-    /// The next page, or `None` after the last.
+    /// Returns the next page, or `None` after the last page.
     ///
-    /// After an error, the next call asks for the same page again. So `None`
-    /// always means that you have every page.
+    /// After an error, the next call requests the same page again, unless the
+    /// maximum number of pages is reached. So `None` always means that you have
+    /// received every page.
     pub async fn next(&mut self) -> Result<Option<SearchResponse<R::Item>>, Error> {
         if !self.more()? {
             return Ok(None);
@@ -75,7 +77,7 @@ impl<R: SearchRequest> Pages<R> {
         self.turn(page).map(Some)
     }
 
-    /// Whether there is a page to ask for.
+    /// Returns whether there is another page to request.
     pub(super) fn more(&self) -> Result<bool, Error> {
         if self.done {
             Ok(false)
@@ -86,13 +88,14 @@ impl<R: SearchRequest> Pages<R> {
         }
     }
 
-    /// The client, and the request for the next page.
+    /// Returns the client and the request for the next page.
     pub(super) fn call(&self) -> (Client, R) {
         (self.client.clone(), self.request.clone())
     }
 
-    /// Changes the request to that for the page after `page`. An error, or a
-    /// call that has no answer, changes nothing.
+    /// Changes the request to the one for the page after `page`. If this
+    /// function returns an error, or a call has no response, the request stays
+    /// the same.
     pub(super) fn turn(
         &mut self,
         page: SearchResponse<R::Item>,
@@ -100,8 +103,9 @@ impl<R: SearchRequest> Pages<R> {
         match page.next_token() {
             None => self.done = true,
             Some(next) => {
-                // A PDP that keeps the position may use one token for every
-                // page. The same results as well would never end.
+                // A PDP that stores the position itself may return the same
+                // token for every page. If the results are the same too, the
+                // search would probably never end, so this is an error.
                 let again = self.request.page().token.as_deref() == Some(next);
                 if again && self.previous.as_ref() == Some(&page.results) {
                     let page = Path::Member(&Path::Root, "page");
@@ -117,13 +121,14 @@ impl<R: SearchRequest> Pages<R> {
         Ok(page)
     }
 
-    /// The results of all pages that are left. More than `max` of them is
-    /// [`ErrorKind::TooManyResults`], and more time than
-    /// [`with_max_time`](Self::with_max_time) is [`ErrorKind::Timeout`]. You
-    /// never get a part of the list.
+    /// Returns the results of all remaining pages. If there are more than `max`
+    /// results, the error is [`ErrorKind::TooManyResults`]. If the time limit
+    /// of [`with_max_time`](Self::with_max_time) is exceeded, the error is
+    /// [`ErrorKind::Timeout`]. After an error, you get none of the results, not
+    /// even those of the pages that arrived.
     ///
-    /// The specification doesn't promise a snapshot: if entities are added or
-    /// removed between two pages, a result can be missing or be there twice
+    /// The specification doesn't promise a snapshot. If entities are added or
+    /// removed between two pages, a result can be missing or appear twice
     /// ([section 8.2]).
     ///
     /// [section 8.2]: https://openid.net/specs/authorization-api-1_0.html#section-8.2

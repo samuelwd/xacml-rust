@@ -1,4 +1,4 @@
-//! The service, called as an HTTP server calls it.
+//! Tests of the service. They call it directly, as an HTTP server would.
 
 mod batches;
 mod places;
@@ -22,8 +22,9 @@ use http::{HeaderMap, Method, Request};
 use serde_json::{Value, json};
 use tower_service::Service;
 
-/// Decides by the name of the action: `read` is a permit, and some others
-/// misbehave. It counts what it is asked.
+/// A PDP that decides by the name of the action. It permits `read`, and some
+/// other names make it fail, wait, or panic. It counts the evaluations and the
+/// subject searches.
 #[derive(Clone, Default)]
 pub struct Toy {
     asked: Arc<AtomicUsize>,
@@ -73,7 +74,8 @@ impl Pdp for Toy {
             "panic" => panic!("on purpose"),
             "hang" => std::future::pending().await,
             "sleep-and-permit" => {
-                // Never yields, so nothing can stop it at the deadline.
+                // This never yields, so the server can't stop it at the
+                // deadline.
                 std::thread::sleep(call.deadline() - Instant::now() + Duration::from_millis(50));
                 Ok(Decision::permit())
             }
@@ -94,12 +96,13 @@ impl Pdp for Toy {
             "hang" => std::future::pending().await,
             "wrong-type" => Ok(Found::all([Subject::new("robot", "r2")])),
             "empty-id" => Ok(Found::all([Subject::new("user", "")])),
-            // A store that says so that this was the last page.
+            // Some stores return an empty cursor after the last page.
             "empty-cursor" => Ok(Found::page(
                 [Subject::new("user", "alice")],
                 Some(String::new()),
             )),
-            // Pages of its own, with one result too many.
+            // The PDP makes the page itself, with one result more than the
+            // limit.
             "too-many" => {
                 let ids = 0..=r.page.limit.unwrap();
                 let found = ids.map(|id| Subject::new("user", id.to_string()));
@@ -194,7 +197,8 @@ async fn decisions_are_200() {
     assert_eq!(response.headers()["cache-control"], "no-store");
     let (status, body, _) = post(&service, ONE, &ask("write")).await;
     assert_eq!((status, body), (200, json!({ "decision": false })));
-    // `evaluations` is an unknown member here, and so ignored.
+    // This endpoint ignores `evaluations`, because it is an unknown member
+    // here.
     let (status, body, _) = post(&service, ONE, &ask_all(&["write"], "nonsense")).await;
     assert_eq!((status, body), (200, json!({ "decision": false })));
 }
@@ -215,7 +219,8 @@ async fn a_failed_pdp_is_500_and_says_little() {
             (500, json!({ "code": "internal", "error": message })),
             "{action}"
         );
-        // The cause is only for the program that runs the service.
+        // The source of the error is only for the program that runs the
+        // service.
         let error = response.extensions().get::<Error>().unwrap();
         let source = std::error::Error::source(error).map(|source| source.to_string());
         assert_eq!(
@@ -227,7 +232,8 @@ async fn a_failed_pdp_is_500_and_says_little() {
     assert_eq!(post(&service, ONE, &ask("read")).await.0, 200);
 }
 
-/// On a runtime with one thread, a PDP that never yields also stops the clock.
+/// On a runtime with one thread, a PDP that never yields also delays the timer
+/// of the deadline.
 #[tokio::test(flavor = "current_thread")]
 async fn a_late_permit_is_never_used_on_a_single_thread() {
     assert_eq!(post(&service(), ONE, &ask("sleep-and-permit")).await.0, 500);
@@ -289,7 +295,8 @@ async fn the_status_is_that_of_the_code() {
     }
 }
 
-/// A PDP whose caller can't be hashed, which no method of it does.
+/// A PDP whose `Caller` panics when it is hashed. The methods of the PDP
+/// themselves never fail.
 struct BadHash;
 
 struct BadCaller;

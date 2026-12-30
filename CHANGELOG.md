@@ -2,6 +2,11 @@
 
 This project uses [Semantic Versioning](https://semver.org). Before version 1.0, a minor version can break the API.
 
+## 0.3.0
+
+- `xacml-rust-server` has a FIPS mode: the feature `fips-aws-lc` uses AWS-LC's FIPS module for all cryptography, and `Dockerfile.fips` builds an image with the certified version. See [FIPS mode](docs/fips.md).
+- `xacml-rust-server` uses audit-log 0.4.0 and authzen-rust 0.3.0.
+
 ## 0.2.0
 
 - **Breaking:** A `<Function>` or `<VariableReference>` in a policy, or an `<AttributesReference>` in a request, that contains an element or text is refused with a syntax error, as the XACML schema requires. Before, the content was ignored.

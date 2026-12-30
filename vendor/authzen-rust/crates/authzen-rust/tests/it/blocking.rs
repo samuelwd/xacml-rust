@@ -1,4 +1,4 @@
-//! The blocking client, on every kind of thread.
+//! Tests of the blocking client on different kinds of threads.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,15 +32,15 @@ fn it_gives_the_same_answers() {
         .unwrap_err();
     assert_eq!(client.search_pages(find()).collect(3).unwrap().len(), 3);
     let other = client.with_request_id("id-9").unwrap();
-    // From several threads at the same time.
+    // Several threads can use one client at the same time.
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| assert!(other.is_unconditional_permit(&ask())));
         }
     });
     assert!(blocking::Client::discover(builder(&wire)).is_err());
-    // On a thread that runs async tasks it blocks, and dropping it there is no
-    // panic. The PDP is on another thread.
+    // On a thread that runs async tasks, the calls block the thread, and
+    // dropping the client there doesn't panic. The PDP runs on another thread.
     let own = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -53,7 +53,7 @@ fn it_gives_the_same_answers() {
     });
 }
 
-/// A PDP on a runtime of its own, for the blocking client.
+/// Starts a PDP on its own runtime, so that a blocking call doesn't stop it.
 fn pdp_elsewhere(
     script: impl Fn(&crate::wire::Seen) -> Reply + Send + Sync + 'static,
 ) -> (tokio::runtime::Runtime, Wire) {
@@ -66,8 +66,8 @@ fn pdp_elsewhere(
     (runtime, wire)
 }
 
-/// Load balancers and servers close a connection that is idle for too long.
-/// Nothing calls the client then, and it has to notice all the same.
+/// Load balancers and servers close connections that are idle for too long. The
+/// client must notice this even when no call is running.
 #[test]
 fn it_notices_that_a_connection_was_closed() {
     let (_runtime, wire) = pdp_elsewhere(|_| match ok(PERMIT) {
@@ -94,7 +94,7 @@ fn it_works_on_a_blocking_thread_of_a_runtime() {
     assert!(permitted);
 }
 
-/// The PDP is a task of the thread that waits for it.
+/// The PDP runs on the thread that the call blocks, so it can't respond.
 #[test]
 fn a_blocked_thread_gets_an_error_at_the_timeout() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -122,7 +122,8 @@ fn a_token_function_that_misbehaves_ends_one_call() {
         async move {
             match (call, own) {
                 (0, _) => panic!("on purpose"),
-                // It would wait for itself.
+                // This call would wait for itself, so the client returns an
+                // error.
                 (1, Some(own)) => own.evaluate(&ask()).map(|_| String::new()),
                 _ => Ok("tok".to_string()),
             }
@@ -131,20 +132,22 @@ fn a_token_function_that_misbehaves_ends_one_call() {
     let client = blocking::Client::build(builder).unwrap();
     *itself.lock().unwrap() = Some(client.clone());
     let mut all = client.search_pages(find());
-    // No page after a panic, but not the end of the pages either.
+    // A panic gives an error instead of a page, but it doesn't end the pages.
     assert_eq!(*all.next().unwrap_err().kind(), ErrorKind::Transport);
     let error = all.next().unwrap_err();
     assert_eq!(*error.kind(), ErrorKind::Token);
     assert!(format!("{error:?}").contains("can't call the client"));
     assert!(wire.seen().is_empty());
-    // The same page again, and the others after it.
+    // The next call requests the same page again, and the other pages follow.
     let ids: Vec<_> = all.collect(3).unwrap().into_iter().map(|r| r.id).collect();
     assert_eq!(ids, ["0", "1", "2"]);
-    // The client is in its own function, and would never end.
+    // The token function holds a clone of the client that owns it. Without this
+    // line, the client would never be dropped.
     *itself.lock().unwrap() = None;
 }
 
-/// The thread of the client is busy, and can't keep the timeout itself.
+/// The token function blocks the client's own thread, so that thread can't
+/// apply the timeout.
 #[test]
 fn a_token_function_that_blocks_doesn_t_hold_a_call() {
     let (_runtime, wire) = pdp_elsewhere(|_| ok(PERMIT));
@@ -170,7 +173,8 @@ fn a_token_function_that_blocks_doesn_t_hold_a_call() {
     while client.evaluate(&ask()).is_err() {
         attempts += 1;
     }
-    // The second call was still in the queue when its caller gave up.
+    // The second call was still in the queue when it timed out, so the client
+    // never called the token function for it.
     assert_eq!(calls.load(Ordering::SeqCst), 1 + attempts);
 }
 

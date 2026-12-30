@@ -1,8 +1,10 @@
-//! Responses that are no answer to the request.
+//! Tests of responses that don't answer the request.
 
 use super::*;
 
-/// The kind of error for one reply, through every method that reads it.
+/// Returns the error kind from `evaluate`. Checks that the other evaluation
+/// and search calls reject the reply and `is_unconditional_permit` returns
+/// `false`.
 async fn refused(reply: Reply) -> ErrorKind {
     let wire = Wire::start(move |_| reply.clone()).await;
     let client = builder(&wire)
@@ -40,7 +42,8 @@ async fn a_status_other_than_200_is_an_error_even_with_a_permit() {
     }
 }
 
-/// What says why the request failed stays, whatever else is wrong.
+/// The error keeps the status and message that say why the request failed, even
+/// if the response has other faults.
 #[tokio::test]
 async fn an_error_status_isn_t_lost() {
     let other_id = [("x-request-id", "of the load balancer")];
@@ -55,7 +58,7 @@ async fn an_error_status_isn_t_lost() {
             Some("busy"),
         ),
         (respond(302, &other_id, ""), ErrorKind::Redirect(302), None),
-        // The rest of the body never comes.
+        // The rest of the body never arrives.
         (
             Reply::Hang(unfinished("503")),
             ErrorKind::Status(503),
@@ -79,8 +82,8 @@ async fn an_error_status_isn_t_lost() {
     }
 }
 
-/// The PDP sends 100 kB of the body, and never the end. The client reads no
-/// more than it needs for the message, and doesn't wait for the timeout.
+/// The PDP sends 100 kB of the body, but never the end. The client reads only
+/// what it needs for the message, and doesn't wait for the timeout.
 #[tokio::test]
 async fn little_is_read_of_an_error() {
     let head = "HTTP/1.1 500 X\r\ncontent-length: 1000000\r\n\r\n";
@@ -150,7 +153,8 @@ async fn a_body_that_isn_t_a_decision_is_an_error() {
         let kind = refused(ok(body)).await;
         assert!(matches!(kind, ErrorKind::Response(_)), "{body}: {kind:?}");
     }
-    // The bytes of a compressed body aren't JSON.
+    // The client doesn't decompress a body, so compressed bytes aren't valid
+    // JSON.
     let gzip = [JSON, SAME_ID, ("content-encoding", "gzip")];
     assert!(matches!(
         refused(respond(200, &gzip, "\u{1f}not json")).await,

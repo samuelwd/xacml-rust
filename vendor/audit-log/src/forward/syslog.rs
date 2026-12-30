@@ -392,7 +392,7 @@ impl Sender {
             .settings
             .tls
             .config()
-            .map_err(|_| Trouble::Credential)?;
+            .map_err(|error| error.trouble())?;
         let name = self.server_name().ok_or(Trouble::Settings)?;
         let mut session = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
             .map_err(|_| Trouble::Tls)?;

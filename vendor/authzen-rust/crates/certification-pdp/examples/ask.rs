@@ -7,8 +7,9 @@
 //!     [--ca <certificates in PEM>] [--header <name>=<value>]
 //! ```
 //!
-//! Exits with 1 if the client returned an error, or a decision that isn't the
-//! one of the fixture.
+//! Exits with status 1 if the client returned an error, if the decisions differ
+//! from those that the fixture gives, or if a search doesn't return two
+//! results.
 
 use std::process::ExitCode;
 
@@ -90,7 +91,8 @@ async fn main() -> Result<ExitCode, Failure> {
     }
 
     use authzen_rust::Semantic::{DenyOnFirstDeny, ExecuteAll, PermitOnFirstPermit};
-    // One evaluation takes every default, and the others replace a part.
+    // The first evaluation uses every default. Each of the others replaces one
+    // part.
     let batch = EvaluationsRequest::new([
         Evaluation::new(),
         Evaluation::new().with_action(write()),

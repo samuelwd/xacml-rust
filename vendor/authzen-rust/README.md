@@ -22,8 +22,10 @@ The server calls your policy engine through the `Pdp` trait. The client works wi
 | None | Types, a strict JSON parser, and metadata validation. Depends on `serde` and `serde_json`. |
 | `server` | `PdpService`, a tower `Service` for axum, hyper, and other servers |
 | `server-fips` | The same server in [FIPS mode](https://github.com/samuelwd/authzen-rust/blob/main/docs/fips.md). Replaces `server`. |
+| `server-fips-aws-lc` | The same server in FIPS mode, with AWS-LC in place of OpenSSL. Replaces `server`. |
 | `client` | `client::Client` (async) and `client::blocking::Client`, over `reqwest` with rustls |
 | `signed-metadata` | Verification of `signed_metadata` in the client |
+| `fips-aws-lc` | With `client` and `signed-metadata`: the client in FIPS mode |
 
 ### Server
 
@@ -51,7 +53,7 @@ The server calls your policy engine through the `Pdp` trait. The client works wi
 - Limits the size, number of values, nesting, and time of requests, the time to send a response, the evaluations in a batch, and concurrent requests ([limits](https://github.com/samuelwd/authzen-rust/blob/main/docs/reference.md#server-limits))
 - Returns 500, or a denial in a batch, if a `Pdp` panics or misses its deadline
 - Protects page tokens with HMAC-SHA256, and binds them to the caller and the request
-- Uses a FIPS 140-3 validated module, the OpenSSL FIPS Provider, for all cryptography of the server in a build with the [`server-fips` feature](https://github.com/samuelwd/authzen-rust/blob/main/docs/fips.md)
+- Can use a FIPS 140-3 validated module for its cryptography. See [FIPS mode](#fips-mode).
 - The client returns an `Err` for a redirect, a status other than 200, a wrong media type, a non-boolean `decision`, or a batch response of the wrong length
 - The client requires `https`, except for loopback addresses if you allow it
 - Contains no `unsafe` code
@@ -87,6 +89,22 @@ This includes the JSON parser, a tokio task with a deadline for each evaluation,
 
 [Benchmarks](https://github.com/samuelwd/authzen-rust/blob/main/docs/speed.md) has the method, latencies, CPU time, and memory, and the figures of Cerbos, Keycloak, OpenFGA, and Topaz, which had policies of their own.
 
+## FIPS mode
+
+**authzen-rust has no FIPS certificate, and using it doesn't make your program compliant.** FIPS 140-3 certificates are for cryptographic modules. authzen-rust can use one of these for its cryptography:
+
+| Module | Feature | FIPS 140-3 validation | Tested systems |
+|---|---|---|---|
+| AWS-LC 4 Cryptographic Module (static), version 4.0.0 | `server-fips-aws-lc` instead of `server`. `fips-aws-lc` with `client` or `signed-metadata`. | Level 1, certificate [5596](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596), active until November 18, 2031 | Amazon Linux 2023, on Intel Xeon, AMD EPYC, and Graviton4 processors |
+| OpenSSL FIPS Provider, version 3.5.9 | `server-fips` instead of `server` | Level 1, certificate [5586](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5586), active until November 12, 2031 | Ubuntu, Debian 11.5 and 12, FreeBSD, Windows, and macOS, on the processors in the security policy |
+
+The API is the same, and a program uses one of the modules:
+
+- **AWS-LC:** For the server, the client, and signed metadata. The module becomes part of your program, on Linux. By default, the build compiles a later version than the certified one, so [build and link the certified version](https://github.com/samuelwd/authzen-rust/blob/main/docs/fips.md#link-the-certified-version) yourself.
+- **OpenSSL:** For the server only. You install and configure OpenSSL and its module.
+
+See [Compliance](https://github.com/samuelwd/authzen-rust/blob/main/docs/fips.md#compliance) for the Rust libraries that call the module and what you must check, and [FIPS mode](https://github.com/samuelwd/authzen-rust/blob/main/docs/fips.md) for the setup and all limits.
+
 ## Limitations
 
 Not supported:
@@ -102,6 +120,7 @@ Not supported:
 - Rust 1.88 or later
 - A C compiler for the features `client` and `signed-metadata`, which use [AWS-LC](https://github.com/aws/aws-lc-rs)
 - OpenSSL 3.5 or later, and its FIPS module, for the feature `server-fips`
+- Linux, and CMake and Go or a module that you built, for the features `fips-aws-lc` and `server-fips-aws-lc`
 - Tested on Linux x86-64
 
 ## Usage
@@ -110,7 +129,7 @@ Not supported:
 
 ```toml
 [dependencies]
-authzen-rust = { version = "0.2", features = ["server"] }
+authzen-rust = { version = "0.3", features = ["server"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
@@ -170,7 +189,7 @@ curl http://127.0.0.1:8080/access/v1/evaluation \
 
 ```toml
 [dependencies]
-authzen-rust = { version = "0.2", features = ["client"] }
+authzen-rust = { version = "0.3", features = ["client"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

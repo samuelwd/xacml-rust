@@ -1,4 +1,4 @@
-//! Searches and their pages.
+//! Tests of searches and their pages.
 
 use super::*;
 
@@ -48,7 +48,8 @@ async fn all_pages_are_read_with_only_the_token_changed() {
     );
 }
 
-/// New tokens without end, and no results to count.
+/// The PDP always returns a new token but no results, so the limit on results
+/// never applies.
 #[tokio::test]
 async fn a_search_ends_after_a_thousand_pages() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -84,7 +85,7 @@ async fn an_error_isn_t_the_end_of_the_pages() {
     assert!(all.next().await.unwrap().is_none());
 }
 
-/// A PDP that keeps the position itself may use one token for all pages.
+/// A PDP that stores the position itself may use the same token for all pages.
 #[tokio::test]
 async fn a_token_may_come_back_with_other_results() {
     let calls = AtomicUsize::new(0);
@@ -116,7 +117,7 @@ async fn a_token_that_comes_back_ends_the_search_with_an_error() {
     assert_eq!(wire.seen().len(), 2);
 }
 
-/// Each page comes in time, and there is always another.
+/// Each page arrives before the timeout, but there is always a next page.
 #[tokio::test]
 async fn all_pages_together_have_a_time_limit() {
     let wire = Wire::start(slow_pages()).await;

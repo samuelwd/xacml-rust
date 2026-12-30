@@ -1,4 +1,4 @@
-//! JSON as I-JSON wants it: a member twice is an error.
+//! Parses JSON as I-JSON requires: a repeated member name is an error.
 
 use std::fmt;
 

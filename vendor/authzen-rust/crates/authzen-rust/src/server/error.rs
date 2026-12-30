@@ -1,4 +1,4 @@
-//! The errors that a PDP answers with.
+//! The errors that a PDP can return.
 
 use std::fmt;
 use std::sync::Arc;
@@ -8,9 +8,8 @@ use crate::ParseError;
 
 /// The kinds of [`Error`], each with an HTTP status.
 ///
-/// The specification lists 400, 401, 403, and 500 ([section 10.1.2]). The
-/// others are those of HTTP for conditions that the specification doesn't
-/// mention.
+/// The specification lists 400, 401, 403, and 500 ([section 10.1.2]). The other codes
+/// are the HTTP status codes for conditions that the specification doesn't mention.
 ///
 /// [section 10.1.2]: https://openid.net/specs/authorization-api-1_0.html#section-10.1.2
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -20,12 +19,12 @@ pub enum ErrorCode {
     BadRequest,
     /// 401: the PEP isn't authenticated.
     Unauthorized,
-    /// 403: the PEP may not use this API. It isn't a denial of the access
+    /// 403: the PEP isn't allowed to use this API. This isn't a denial of the access
     /// request, which is a [`Decision`](crate::Decision).
     Forbidden,
     /// 404: there is no such path, or the PDP doesn't have this API.
     NotFound,
-    /// 405: the path needs another method.
+    /// 405: the path doesn't support this method.
     MethodNotAllowed,
     /// 408: the body didn't arrive in time.
     RequestTimeout,
@@ -37,14 +36,14 @@ pub enum ErrorCode {
     TooManyRequests,
     /// 500: the PDP failed.
     Internal,
-    /// 501: the PDP can't answer this search completely.
+    /// 501: the PDP can't return complete results for this search.
     NotImplemented,
-    /// 503: the PDP is at its limit of concurrent requests.
+    /// 503: the PDP has reached its limit of concurrent requests or searches.
     Unavailable,
 }
 
 impl ErrorCode {
-    /// The HTTP status.
+    /// Returns the HTTP status.
     pub fn status(self) -> u16 {
         match self {
             ErrorCode::BadRequest => 400,
@@ -62,7 +61,7 @@ impl ErrorCode {
         }
     }
 
-    /// The `code` in the body of the response, for example `bad_request`.
+    /// Returns the `code` in the body of the response, for example `bad_request`.
     pub fn as_str(self) -> &'static str {
         match self {
             ErrorCode::BadRequest => "bad_request",
@@ -83,9 +82,9 @@ impl ErrorCode {
 
 /// An error that ends a request, or one evaluation of a batch.
 ///
-/// The PEP gets the code and the message. It doesn't get the
-/// [source](std::error::Error::source), which is for your logs: every error
-/// response has its `Error` in the extensions of the [`http::Response`].
+/// The PEP receives the code and the message, but not the
+/// [source](std::error::Error::source), which is for your logs. Every error response has
+/// its `Error` in the extensions of the [`http::Response`].
 ///
 /// ```
 /// use authzen_rust::server::{Error, ErrorCode};
@@ -104,7 +103,7 @@ pub struct Error {
 }
 
 impl Error {
-    /// An error of any kind.
+    /// Returns an error of any kind.
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Error {
         Error {
             code,
@@ -114,13 +113,12 @@ impl Error {
         }
     }
 
-    /// [`ErrorCode::BadRequest`]: the request isn't one that this PDP accepts.
+    /// Returns an error with [`ErrorCode::BadRequest`]: this PDP doesn't accept the request.
     pub fn bad_request(message: impl Into<String>) -> Error {
         Error::new(ErrorCode::BadRequest, message)
     }
 
-    /// [`ErrorCode::Unauthorized`]: there are no credentials, or they aren't
-    /// valid.
+    /// Returns an error with [`ErrorCode::Unauthorized`]: the credentials are missing or invalid.
     pub fn unauthorized() -> Error {
         Error::new(
             ErrorCode::Unauthorized,
@@ -128,24 +126,25 @@ impl Error {
         )
     }
 
-    /// [`ErrorCode::Forbidden`]: the PEP is known, and may not use this API.
+    /// Returns an error with [`ErrorCode::Forbidden`]: the PEP is authenticated, but isn't allowed
+    /// to use this API.
     pub fn forbidden(message: impl Into<String>) -> Error {
         Error::new(ErrorCode::Forbidden, message)
     }
 
-    /// [`ErrorCode::Internal`]: the PDP can't decide. The PEP reads the
+    /// Returns an error with [`ErrorCode::Internal`]: the PDP can't decide. The PEP receives the
     /// message, so put details in the [source](Self::with_source).
     pub fn internal(message: impl Into<String>) -> Error {
         Error::new(ErrorCode::Internal, message)
     }
 
-    /// [`ErrorCode::NotImplemented`]: the PDP can't answer this search
-    /// completely.
+    /// Returns an error with [`ErrorCode::NotImplemented`]: the PDP can't return complete results
+    /// for this search.
     pub fn not_implemented(message: impl Into<String>) -> Error {
         Error::new(ErrorCode::NotImplemented, message)
     }
 
-    /// Adds the cause, which the PEP doesn't get.
+    /// Adds the cause of the error, which the PEP doesn't receive.
     #[must_use]
     pub fn with_source(
         mut self,
@@ -155,34 +154,35 @@ impl Error {
         self
     }
 
-    /// Sets the `Retry-After` header of the response, rounded up to seconds, for
-    /// example to when the PEP is below its rate again. Without it,
-    /// [`ErrorCode::TooManyRequests`] and [`ErrorCode::Unavailable`] have 1
-    /// second, and the others no header. A denial in a batch has none.
+    /// Sets the `Retry-After` header of the response, rounded up to seconds. For
+    /// example, set the time until the PEP is below its rate limit again. By default,
+    /// the header is 1 second for [`ErrorCode::TooManyRequests`] and
+    /// [`ErrorCode::Unavailable`], and other errors have no header. A denial in a batch
+    /// has no header.
     #[must_use]
     pub fn with_retry_after(mut self, wait: Duration) -> Error {
         self.retry_after = Some(wait);
         self
     }
 
-    /// The seconds in the `Retry-After` header.
+    /// Returns the seconds for the `Retry-After` header, if they were set.
     pub(super) fn retry_after(&self) -> Option<u64> {
         let wait = self.retry_after?;
         let more = u64::from(wait.subsec_nanos() > 0);
         Some(wait.as_secs().saturating_add(more))
     }
 
-    /// The kind of error.
+    /// Returns the kind of error.
     pub fn code(&self) -> ErrorCode {
         self.code
     }
 
-    /// The message that the PEP gets.
+    /// Returns the message that the PEP receives.
     pub fn message(&self) -> &str {
         &self.message
     }
 
-    /// Puts the place of the error before its message.
+    /// Adds the location of the error before its message.
     pub(super) fn at(mut self, place: std::fmt::Arguments<'_>) -> Error {
         self.message = format!("{place}: {}", self.message);
         self

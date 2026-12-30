@@ -2,8 +2,8 @@
 
 | Folder | Repository | Tag |
 |---|---|---|
-| `authzen-rust` | <https://github.com/samuelwd/authzen-rust> | `v0.2.0` |
-| `audit-log` | <https://github.com/samuelwd/audit-log-rust> | `v0.3.0` |
+| `authzen-rust` | <https://github.com/samuelwd/authzen-rust> | `v0.3.0` |
+| `audit-log` | <https://github.com/samuelwd/audit-log-rust> | `v0.4.0` |
 
 `authzen-rust` has the types and routes of the OpenID AuthZEN Authorization API 1.0 for `xacml-rust-server`, and a conformance suite for its tests. `audit-log` writes the [audit log](../docs/audit-log.md) of `xacml-rust-server` to files, syslog, and SIEMs. `cargo test` and `cargo clippy` in this repository don't check them.
 

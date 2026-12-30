@@ -42,6 +42,8 @@ Vulnerability scanners and SBOM tools find the crates in the program, and glibc 
 
 For fixes in glibc or a crate, or newer CA certificates, run `git pull` and build the image again.
 
+For FIPS mode, build [`Dockerfile.fips`](fips.md#image).
+
 ## Docker Compose
 
 [`deploy/compose`](../deploy/compose/compose.yaml) has the server and a Python application that requests a decision before it shows a report:
@@ -65,8 +67,8 @@ The chart is in [`deploy/helm/xacml-rust-server`](../deploy/helm/xacml-rust-serv
 1. Push the image to a registry that your cluster can pull from:
 
    ```sh
-   docker tag xacml-rust-server registry.example.com/xacml-rust-server:0.2.0
-   docker push registry.example.com/xacml-rust-server:0.2.0
+   docker tag xacml-rust-server registry.example.com/xacml-rust-server:0.3.0
+   docker push registry.example.com/xacml-rust-server:0.3.0
    ```
 
 2. Create a ConfigMap with the policies, and Secrets with the certificate and the [tokens](server.md#bearer-tokens). The certificate must have the host name of the URL in step 3, such as `xacml-rust-server.default.svc`. The key in the Secret must be `tokens`.
@@ -263,7 +265,7 @@ In the pod of an application, the server listens on the loopback address, which 
 ```yaml
 initContainers:
   - name: pdp
-    image: registry.example.com/xacml-rust-server:0.2.0
+    image: registry.example.com/xacml-rust-server:0.3.0
     restartPolicy: Always
     env:
       - name: XACML_SERVER_LISTEN

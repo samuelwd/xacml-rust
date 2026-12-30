@@ -1,1 +1,1 @@
-# rustfmt's settings: its defaults. A project may set its own here.
+# This project uses rustfmt's default settings.

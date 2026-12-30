@@ -18,6 +18,7 @@ use ureq::unversioned::transport::{Connector as _, DefaultConnector, NextTimeout
 use super::address::{Forbidden, may_receive};
 use super::hidden::Hidden;
 use super::tls::{Tls, Unusable, read};
+use crate::primitives;
 use crate::{Delivery, Format, Item, Service, Transport, Trouble};
 
 /// Where a receiver is, and how to sign in there.
@@ -334,9 +335,9 @@ impl Client {
         let tls = TlsConfig::builder()
             .root_certs(roots)
             .client_cert(identity.transpose()?)
-            .unversioned_rustls_crypto_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
+            // ureq builds its own TLS configuration. A configuration with the same settings has
+            // already been checked in `Material`.
+            .unversioned_rustls_crypto_provider(Arc::new(primitives::tls::provider()))
             .build();
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
@@ -364,7 +365,7 @@ impl Client {
     ) -> Result<Answer, Delivery> {
         let agent = self
             .agent()
-            .map_err(|_| Delivery::Again(Trouble::Credential, None))?;
+            .map_err(|error| Delivery::Again(error.trouble(), None))?;
         let secrets = self
             .headers()
             .map_err(|_| Delivery::Again(Trouble::Credential, None))?;
@@ -376,9 +377,11 @@ impl Client {
             return Err(Delivery::Again(Trouble::Settings, None));
         };
         let target = url.path_and_query().map_or("", |target| target.as_str());
-        let target = self
-            .hidden
-            .put(target.strip_prefix('/').unwrap_or(target).as_bytes());
+        let hide = |bytes: &[u8]| {
+            let name = self.hidden.put(bytes);
+            name.map_err(|_| Delivery::Again(Trouble::Fips, None))
+        };
+        let target = hide(target.strip_prefix('/').unwrap_or(target).as_bytes())?;
         let mut request = agent
             .post(format!("{scheme}://{authority}/{target}"))
             .header("content-type", content_type);
@@ -386,7 +389,7 @@ impl Client {
             request = request.header(name, value);
         }
         for (name, value) in secrets {
-            request = request.header(name, self.hidden.put(value.as_bytes()));
+            request = request.header(name, hide(value.as_bytes())?);
         }
         let body = if self.gzip {
             request = request.header("content-encoding", "gzip");

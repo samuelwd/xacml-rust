@@ -135,7 +135,7 @@ Lookalike characters, such as Latin and Cyrillic `a`, are different. Identifiers
 
 ### Cryptography
 
-The `xacml-rust` library contains no cryptography, with any of its Cargo features, so it needs no FIPS module. Signatures, encryption, and TLS are up to your program. The library's indexes use hash tables with random keys from the Rust standard library, which only protect against hash-flooding attacks.
+The `xacml-rust` library contains no cryptography, with any of its Cargo features, so it needs no FIPS module. Signatures, encryption, and TLS are up to your program. For the cryptography of `xacml-rust-server`, see [FIPS mode](fips.md). The library's indexes use hash tables with random keys from the Rust standard library, which only protect against hash-flooding attacks.
 
 A test in [`dependencies.rs`](../crates/xacml-rust/tests/it/dependencies.rs) fails if a dependency is added that isn't on its list of packages without cryptography or random number generation.
 

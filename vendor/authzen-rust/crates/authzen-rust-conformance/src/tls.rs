@@ -1,12 +1,13 @@
 //! A certificate authority for one run, so that a client can be tested over
-//! https as the standard asks.
+//! HTTPS, as the specification requires.
 
 use std::sync::Arc;
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, date_time_ymd};
 use rustls::ServerConfig;
 
-/// An authority made for the run, and server certificates of it.
+/// A certificate authority created for the run, and the server configurations
+/// with its certificates.
 pub struct Authority {
     pem: String,
     proper: Arc<ServerConfig>,
@@ -15,7 +16,7 @@ pub struct Authority {
 }
 
 impl Authority {
-    /// Makes them, with fresh keys.
+    /// Creates the authority and its server certificates with new keys.
     pub fn new() -> Result<Authority, String> {
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -30,22 +31,24 @@ impl Authority {
         })
     }
 
-    /// The authority's own certificate, which a client is to trust.
+    /// Returns the authority's own certificate in PEM format. The client under
+    /// test must trust it.
     pub fn pem(&self) -> &str {
         &self.pem
     }
 
-    /// What a server at `127.0.0.1` or `localhost` serves with.
+    /// Returns the configuration for a server at `127.0.0.1` or `localhost`.
     pub fn server(&self) -> Arc<ServerConfig> {
         self.proper.clone()
     }
 
-    /// With the certificate of another host, `pdp.example.com`.
+    /// Returns a configuration with a certificate for a different host,
+    /// `pdp.example.com`.
     pub(crate) fn elsewhere(&self) -> Arc<ServerConfig> {
         self.elsewhere.clone()
     }
 
-    /// With a certificate that ended long ago.
+    /// Returns a configuration with an expired certificate.
     pub(crate) fn expired(&self) -> Arc<ServerConfig> {
         self.expired.clone()
     }

@@ -1,5 +1,5 @@
-//! The client against a PDP that lies, fails, or takes too long. Whatever it
-//! does, there is no permit but for a correct one.
+//! Tests of the client against a PDP that sends wrong responses, fails, or
+//! takes too long. The client must report a permit only for a correct one.
 
 mod discovery;
 mod request_ids;
@@ -133,15 +133,16 @@ async fn the_request_is_what_the_specification_says() {
     );
     assert_eq!(seen[1].header("x-request-id"), Some("id-7"));
     assert_ne!(first.header("x-request-id"), seen[2].header("x-request-id"));
-    // A random UUID, by its version and variant.
+    // The version and variant digits of a random UUID.
     let id = first.header("x-request-id").unwrap().as_bytes();
     assert_eq!(id[14], b'4');
     assert!(b"89ab".contains(&id[19]));
-    // One connection for all.
+    // All three requests used one connection.
     assert_eq!(seen[2].connection, 0);
 }
 
-/// Some PDPs send an empty context with every permit. A reason is no empty one.
+/// Some PDPs send an empty context with every permit. A context with a reason
+/// isn't empty, so that permit isn't unconditional.
 #[tokio::test]
 async fn a_permit_with_an_empty_context_is_unconditional() {
     let wire = Wire::start(|seen| {
@@ -166,7 +167,8 @@ async fn a_permit_with_an_empty_context_is_unconditional() {
         assert_eq!(client.is_unconditional_permit(&one).await, unconditional);
         assert!(client.evaluate(&one).await.unwrap().is_permit());
 
-        // The permit that ends a batch, as the guide reads it.
+        // The permit that ends a batch can also have a reason, as the guide
+        // explains.
         let mut three = ask_three(Semantic::PermitOnFirstPermit);
         three.action = Some(Action::new(action).into());
         let response = client.evaluate_all(&three).await.unwrap();
@@ -209,7 +211,9 @@ async fn batches_are_read_against_their_request() {
             );
         }
     }
-    // Nothing is sent for a batch that the PDP would answer in another form.
+    // The client rejects these batches before sending them: an empty batch
+    // would get a single decision, another lacks required parts, and the last
+    // has an ambiguous `null`.
     let wire = Wire::start(|_| ok(PERMIT)).await;
     let client = builder(&wire).build().unwrap();
     for request in [
@@ -218,7 +222,8 @@ async fn batches_are_read_against_their_request() {
             .with_action(Action::new("read"))
             .with_resource(Resource::new("document", "1")),
         EvaluationsRequest::new([Evaluation::new()]),
-        // It isn't clear which context this one means.
+        // It isn't clear whether `null` stands for the default context or for
+        // no context.
         EvaluationsRequest::from_slice(
             br#"{"subject":{"type":"user","id":"a"},"action":{"name":"read"},"context":{"x":1},
                 "resource":{"type":"document","id":"1"},"evaluations":[{"context":null}]}"#,
@@ -315,7 +320,8 @@ async fn secrets_are_in_no_output() {
     assert!(!format!("{error:?} {error}").contains("hunter2"));
 }
 
-/// Three pages of one document each. `page.token` is the number of the page.
+/// Returns one of three pages with one document each. `page.token` is the
+/// number of the page.
 pub fn pages(seen: &crate::wire::Seen) -> Reply {
     let body: Value = serde_json::from_str(&seen.body).unwrap();
     let page = body["page"]["token"]
@@ -332,7 +338,8 @@ pub fn pages(seen: &crate::wire::Seen) -> Reply {
     ok(&json!({ "page": { "next_token": next }, "results": results }).to_string())
 }
 
-/// Pages without results and without an end, each after 20 ms.
+/// Returns pages without results, each after 20 ms. There is always a next
+/// page.
 pub fn slow_pages() -> impl Fn(&Seen) -> Reply {
     let calls = AtomicUsize::new(0);
     move |_| {

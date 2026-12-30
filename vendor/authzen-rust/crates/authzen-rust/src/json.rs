@@ -1,11 +1,10 @@
-//! A strict JSON parser that follows the I-JSON profile ([RFC 7493]), as
-//! [section 11.5] of the specification asks of every implementation.
+//! A strict JSON parser that follows the I-JSON profile ([RFC 7493]), as [section 11.5] of the
+//! specification recommends.
 //!
-//! The parser is this crate's own because `serde_json` reads a document
-//! differently from what is needed here: it keeps the last of two members
-//! with the same name, rounds integers outside 64 bits, and gives a meaning
-//! to member names that begin with `$serde_json::private::` when another
-//! crate in the program turns on one of its features.
+//! This crate has its own parser because `serde_json` behaves differently: it keeps the last of two
+//! members with the same name, rounds integers outside 64 bits, and gives a special meaning to
+//! member names that begin with `$serde_json::private::` if another crate in the program enables
+//! one of its features.
 //!
 //! [RFC 7493]: https://www.rfc-editor.org/rfc/rfc7493
 //! [section 11.5]: https://openid.net/specs/authorization-api-1_0.html#section-11.5
@@ -14,40 +13,40 @@ use serde_json::{Map, Number, Value};
 
 use crate::{ParseError, ParseErrorCode};
 
-/// The nesting that the `from_slice` functions of this crate accept.
+/// The maximum nesting depth that the `from_slice` functions of this crate accept.
 pub const DEFAULT_MAX_DEPTH: usize = 64;
 
-/// How many values the `from_slice` functions of this crate accept.
+/// The maximum number of values that the `from_slice` functions of this crate accept.
 pub const DEFAULT_MAX_VALUES: usize = 100_000;
 
-/// The deepest nesting that [`parse`] accepts, whatever `max_depth` is.
+/// The maximum nesting depth that [`parse`] accepts, whatever `max_depth` is.
 pub const DEEPEST: usize = 128;
 
-/// The most significant digits of a number with a fraction or an exponent.
-/// 17 identify every double; the text of a number needs no more.
+/// The maximum number of significant digits of a number with a fraction or an exponent. 17 digits
+/// identify every double, so a number never needs more.
 const SIGNIFICANT_DIGITS: usize = 17;
 
-/// 2 to the power of 53. A double holds every whole number below it.
+/// 2 to the power of 53. A double can represent every integer up to this magnitude exactly.
 const EVERY_INTEGER: f64 = 9_007_199_254_740_992.0;
 
 /// Parses one JSON document.
 ///
-/// It returns an error for:
+/// Returns an error for:
 ///
 /// - text that isn't UTF-8, and strings with an unpaired surrogate or a
 ///   noncharacter
 /// - an object with two members of the same name, compared after escape
 ///   sequences are resolved
-/// - an integer outside 64 bits, a number too large for a double or so small
-///   that it becomes zero, a fraction with more than 17 significant digits,
-///   and a number from 2^53 with a fraction or an exponent, such as
-///   `9007199254740993.0`, that a double can't tell from another
+/// - an integer outside 64 bits, and a number too large for a double or so small that it becomes
+///   zero
+/// - a number with a fraction or an exponent that has more than 17 significant digits, or that is
+///   at least 2^53 in magnitude and differs from the shortest decimal form of its double, such as
+///   `9007199254740993.0`
 /// - arrays and objects nested deeper than `max_depth`, which is itself
 ///   limited to [`DEEPEST`]
-/// - more than `max_values` values: objects, arrays, strings, numbers,
-///   booleans, and `null`, at every level. A value of 5 bytes can take more
-///   than 600 bytes of memory
-/// - a byte order mark, and anything after the document but white space
+/// - more than `max_values` values: objects, arrays, strings, numbers, booleans, and `null`, at
+///   every level. A value of 5 bytes can take more than 600 bytes of memory
+/// - a byte order mark, and anything except white space after the document
 ///
 /// ```
 /// use authzen_rust::{ParseErrorCode, json};
@@ -73,9 +72,14 @@ pub fn parse(document: &[u8], max_depth: usize, max_values: usize) -> Result<Val
     Ok(value)
 }
 
-/// Whether a `Content-Type` is `application/json`. A `charset`, which JSON
-/// doesn't have, may only be UTF-8. Other parameters are ignored.
-#[cfg(any(feature = "server", feature = "server-fips", feature = "client"))]
+/// Returns whether a `Content-Type` is `application/json`. JSON has no `charset` parameter, so a
+/// `charset` is accepted only if it is UTF-8. Other parameters are ignored.
+#[cfg(any(
+    feature = "server",
+    feature = "server-fips",
+    feature = "server-fips-aws-lc",
+    feature = "client"
+))]
 pub(crate) fn is_json(content_type: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(content_type) else {
         return false;
@@ -96,7 +100,7 @@ struct Parser<'a> {
     text: &'a str,
     bytes: &'a [u8],
     at: usize,
-    /// How many more values there may be.
+    /// How many more values the document may contain.
     values: usize,
 }
 
@@ -109,7 +113,7 @@ impl Parser<'_> {
         self.bytes.get(self.at).copied()
     }
 
-    /// Takes the next byte if it is `wanted`.
+    /// Consumes the next byte if it is `wanted`, and returns whether it was.
     fn eat(&mut self, wanted: u8) -> bool {
         let found = self.peek() == Some(wanted);
         self.at += usize::from(found);
@@ -122,7 +126,7 @@ impl Parser<'_> {
         }
     }
 
-    /// `levels` is the nesting still allowed.
+    /// Parses a value. `levels` is the remaining nesting depth.
     fn value(&mut self, levels: usize) -> Result<Value, ParseError> {
         self.values = self
             .values
@@ -213,12 +217,12 @@ impl Parser<'_> {
         }
     }
 
-    /// A string, from its opening quote.
+    /// Parses a string, starting at its opening quote.
     fn string(&mut self) -> Result<String, ParseError> {
         let start = self.at;
         self.at += 1;
         let mut out = String::new();
-        // What is copied goes from `run` to the next quote or backslash. Both
+        // `run` is the start of the text to copy, which ends at the next quote or backslash. Both
         // are ASCII, so every slice ends between two characters.
         let mut run = self.at;
         loop {
@@ -245,7 +249,8 @@ impl Parser<'_> {
         Ok(out)
     }
 
-    /// The character of an escape sequence, from the byte after the backslash.
+    /// Parses an escape sequence, starting at the byte after the backslash, and returns its
+    /// character.
     fn escape(&mut self) -> Result<char, ParseError> {
         let kind = self.peek();
         let character = match kind {
@@ -266,7 +271,7 @@ impl Parser<'_> {
         Ok(character)
     }
 
-    /// `\uXXXX`, or two of them for a surrogate pair, from the first digit.
+    /// Parses `\uXXXX`, or two of them for a surrogate pair, starting at the first digit.
     fn unicode(&mut self, start: usize) -> Result<char, ParseError> {
         let unpaired = || ParseError::at_offset(ParseErrorCode::InvalidUnicode, start);
         let first = self.hex4()?;
@@ -283,7 +288,7 @@ impl Parser<'_> {
             }
             other => other,
         };
-        // `from_u32` refuses a low surrogate without a high one.
+        // `from_u32` returns `None` for a low surrogate without a high one.
         char::from_u32(code).ok_or_else(unpaired)
     }
 
@@ -297,7 +302,7 @@ impl Parser<'_> {
         Ok(code)
     }
 
-    /// Takes one digit or more.
+    /// Consumes one or more digits.
     fn digits(&mut self) -> Result<(), ParseError> {
         if !matches!(self.peek(), Some(b'0'..=b'9')) {
             return Err(self.error(ParseErrorCode::Syntax));
@@ -311,7 +316,7 @@ impl Parser<'_> {
     fn number(&mut self) -> Result<Number, ParseError> {
         let start = self.at;
         self.eat(b'-');
-        // No leading zero: `0` stands alone.
+        // JSON doesn't allow leading zeros, so an integer part that begins with `0` ends there.
         if !self.eat(b'0') {
             self.digits()?;
         }
@@ -331,8 +336,8 @@ impl Parser<'_> {
         let text = &self.text[start..self.at];
         let out_of_range = || ParseError::at_offset(ParseErrorCode::NumberOutOfRange, start);
         if integer {
-            // Exact in 64 bits. A larger one would be rounded, and two
-            // different numbers could become equal.
+            // 64-bit integers are exact. A larger integer would be rounded, and two different
+            // numbers could become equal.
             let signed = text.parse::<i64>().map(Number::from);
             return signed
                 .or_else(|_| text.parse::<u64>().map(Number::from))
@@ -350,10 +355,10 @@ impl Parser<'_> {
         if count - trailing_zeros > SIGNIFICANT_DIGITS || (value == 0.0 && !zero) {
             return Err(out_of_range());
         }
-        // `None` for an infinity.
+        // `from_f64` returns `None` for an infinity.
         let number = Number::from_f64(value).ok_or_else(out_of_range)?;
-        // From here on, a double stands for several whole numbers. Only the
-        // one that it is written as is accepted.
+        // From 2^53 on, a double can stand for several integers. Accepts the number only if it
+        // equals the shortest decimal form of its double.
         if value.abs() >= EVERY_INTEGER && decimal(text) != decimal(&format!("{value:e}")) {
             return Err(out_of_range());
         }
@@ -361,8 +366,9 @@ impl Parser<'_> {
     }
 }
 
-/// The significant digits of a number, and the power of ten that they are a
-/// fraction of. Two texts of one number have the same.
+/// Returns the significant digits of a number other than zero, and the exponent of the power of ten
+/// by which `0.<digits>` must be multiplied. Leaves out the sign. Two spellings of the same number
+/// give the same result. Returns `None` if the exponent doesn't fit in 64 bits.
 fn decimal(text: &str) -> Option<(String, i64)> {
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
@@ -376,8 +382,8 @@ fn decimal(text: &str) -> Option<(String, i64)> {
     Some((significant, exponent.checked_add(before)?))
 }
 
-/// U+FDD0 to U+FDEF, and the last two code points of every plane (RFC 7493,
-/// section 2.1).
+/// Returns whether a character is a noncharacter: U+FDD0 to U+FDEF, or one of the last two code
+/// points of a plane (RFC 7493, section 2.1).
 fn is_noncharacter(c: char) -> bool {
     let code = u32::from(c);
     (0xFDD0..=0xFDEF).contains(&code) || code & 0xFFFE == 0xFFFE
@@ -540,8 +546,8 @@ mod tests {
             "1E400",
             "3.141592653589793238462643383279",
             "0.123456789012345678",
-            // They would become 9007199254740992, 12345678901234568, and
-            // 9007199254740992.
+            // A double would round these to 9007199254740992, 12345678901234568, and
+            // -9007199254740992.
             "9007199254740993.0",
             "9007199254740993e0",
             "-9007199254740.993e3",

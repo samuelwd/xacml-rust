@@ -1,11 +1,11 @@
-//! The reference decision table: known policies and data for the server under
-//! test, as plain data, and a reader of it.
+//! The reference decision table: the policies and data for the server under
+//! test, and functions that evaluate them.
 //!
 //! A server under test answers from this table, so that every case has one
-//! right answer. An adapter in Rust calls [`Table::decide`] and
-//! [`Table::search_page`]; an engine with a policy language of its own loads
-//! the same file, `data/reference.json`, and reads it by the three rules in
-//! [`Table`]'s description.
+//! correct response. An adapter in Rust calls [`Table::decide`] and
+//! [`Table::search_page`]. An engine with its own policy language loads the
+//! same file, `data/reference.json`, and follows the three rules in the
+//! documentation of [`Table`].
 
 use std::fmt;
 
@@ -15,15 +15,15 @@ use serde_json::{Map, Value, json};
 /// Policies and data, read from `data/reference.json` or
 /// `data/certification.json`.
 ///
-/// 1. A subject, resource or action that the table lists lends the request
-///    each of its properties that the request does not give.
-/// 2. The rules are read in order, and the first whose `when` holds answers. A
-///    `when` holds if the request has, at each dotted path, exactly the value
-///    given.
-/// 3. If no rule holds, the answer is a deny.
+/// 1. If the table lists a subject, resource, or action of the request, the
+///    evaluation adds each listed property that the request doesn't contain.
+/// 2. The first rule in order whose `when` matches gives the decision, or the
+///    error [`EvaluationFailed`]. A `when` matches if the request has exactly
+///    the given value at each dotted path.
+/// 3. If no rule matches, the decision is a deny.
 ///
-/// A search tries the listed entities of the type asked for, one by one, and
-/// returns those whose decision is a permit.
+/// A search evaluates each listed entity of the requested type, and returns the
+/// entities for which the decision is a permit.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Table {
     subjects: Vec<Value>,
@@ -48,17 +48,18 @@ enum Answer {
     Error,
 }
 
-/// What the table says to one evaluation.
+/// The table's result for one evaluation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Verdict {
-    /// Whether it is permitted.
+    /// Whether the access is permitted.
     pub decision: bool,
     /// The decision's `context`, if the rule has one.
     pub context: Option<Map<String, Value>>,
 }
 
-/// The table's rule says that this evaluation fails, as a policy engine's own
-/// evaluation may. The server under test answers as it does to such a failure.
+/// The table's rule says that this evaluation fails, as an evaluation in a
+/// policy engine can fail. The server under test must respond as it does to
+/// such a failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EvaluationFailed;
 
@@ -70,7 +71,7 @@ impl fmt::Display for EvaluationFailed {
 
 impl std::error::Error for EvaluationFailed {}
 
-/// Which entities a search looks for.
+/// The kind of entity that a search looks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Subjects (Section 8.4).
@@ -82,7 +83,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The request's member that the search answers.
+    /// Returns the name of the request member that the search looks for.
     pub fn member(self) -> &'static str {
         match self {
             Kind::Subject => "subject",
@@ -95,25 +96,26 @@ impl Kind {
 /// One page of a search's results.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchPage {
-    /// The entities on this page.
+    /// The entities on this page, without their properties.
     pub results: Vec<Value>,
-    /// The token of the next page, empty if this is the last.
+    /// The token of the next page, or an empty string if this is the last page.
     pub next_token: String,
-    /// How many results the whole search has.
+    /// The number of results of the whole search.
     pub total: usize,
 }
 
-/// A page token that no answer to this same request has given.
+/// The page token doesn't belong to a page of this request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnknownToken;
 
 impl Table {
-    /// The working group's fixture and what our own cases need beside it.
+    /// Returns the working group's fixture together with the data that this
+    /// project's own cases need.
     pub fn reference() -> Table {
         Table::parse(include_str!("../data/reference.json"))
     }
 
-    /// The working group's fixture alone.
+    /// Returns only the working group's fixture.
     pub fn certification() -> Table {
         Table::parse(include_str!("../data/certification.json"))
     }
@@ -122,13 +124,14 @@ impl Table {
         serde_json::from_str(text).expect("the table shipped with this crate is well formed")
     }
 
-    /// The decision on `subject`, `action`, `resource` and `context` of a
-    /// request, already checked and with its defaults filled in.
+    /// Returns the decision for the `subject`, `action`, `resource`, and
+    /// `context` of a request. The caller must already have validated the
+    /// request and filled in its defaults.
     pub fn decide(&self, request: &Value) -> Result<Verdict, EvaluationFailed> {
         let mut facts = request.clone();
-        self.lend(&mut facts, "subject", &self.subjects);
-        self.lend(&mut facts, "resource", &self.resources);
-        self.lend(&mut facts, "action", &self.actions);
+        lend(&mut facts, Kind::Subject, &self.subjects);
+        lend(&mut facts, Kind::Resource, &self.resources);
+        lend(&mut facts, Kind::Action, &self.actions);
         for rule in &self.rules {
             if rule
                 .when
@@ -152,8 +155,8 @@ impl Table {
         })
     }
 
-    /// Every entity that the search's request finds, in the table's order. An
-    /// `id` given for what is searched is ignored.
+    /// Returns all entities that the request finds, in the table's order.
+    /// Ignores an `id` in the member that the search looks for.
     pub fn search(&self, kind: Kind, request: &Value) -> Vec<Value> {
         let listed = match kind {
             Kind::Subject => &self.subjects,
@@ -174,9 +177,10 @@ impl Table {
             .collect()
     }
 
-    /// One page of [`Table::search`], by the request's `page`. The token holds
-    /// a sum of the request, so that it is refused with a changed one. The sum
-    /// is no protection against forgery.
+    /// Returns the page of [`Table::search`] that the request's `page` asks
+    /// for. The token contains a checksum of the request, so that a changed
+    /// request with the same token is rejected. The checksum doesn't protect
+    /// against forged tokens.
     pub fn search_page(&self, kind: Kind, request: &Value) -> Result<SearchPage, UnknownToken> {
         let all = self.search(kind, request);
         let page = &request["page"];
@@ -210,26 +214,32 @@ impl Table {
             total: all.len(),
         })
     }
+}
 
-    fn lend(&self, facts: &mut Value, member: &str, listed: &[Value]) {
-        let Some(asked) = facts.get_mut(member).and_then(Value::as_object_mut) else {
-            return;
-        };
-        let known = listed.iter().find(|entity| {
-            ["type", "id", "name"]
-                .iter()
-                .all(|key| entity.get(key) == asked.get(*key))
-        });
-        let Some(lent) = known.and_then(|entity| entity["properties"].as_object()) else {
-            return;
-        };
-        let own = asked
-            .entry("properties")
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Some(own) = own.as_object_mut() {
-            for (name, value) in lent {
-                own.entry(name.clone()).or_insert_with(|| value.clone());
-            }
+/// Adds the listed properties of the request's subject, resource, or action that
+/// the request doesn't contain. Other members don't matter for finding the
+/// entity in the list, because a receiver must ignore unknown members (Section
+/// 10.1.1).
+fn lend(facts: &mut Value, kind: Kind, listed: &[Value]) {
+    let Some(asked) = facts.get_mut(kind.member()).and_then(Value::as_object_mut) else {
+        return;
+    };
+    let keys: &[&str] = match kind {
+        Kind::Subject | Kind::Resource => &["type", "id"],
+        Kind::Action => &["name"],
+    };
+    let known = listed
+        .iter()
+        .find(|entity| keys.iter().all(|key| entity.get(key) == asked.get(*key)));
+    let Some(lent) = known.and_then(|entity| entity["properties"].as_object()) else {
+        return;
+    };
+    let own = asked
+        .entry("properties")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(own) = own.as_object_mut() {
+        for (name, value) in lent {
+            own.entry(name.clone()).or_insert_with(|| value.clone());
         }
     }
 }
@@ -238,7 +248,7 @@ fn at<'a>(facts: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(facts, |value, key| value.get(key))
 }
 
-/// FNV-1a.
+/// Returns the FNV-1a hash of the text.
 fn sum(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |sum, byte| {
         (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
@@ -260,7 +270,8 @@ mod tests {
             .decision
     }
 
-    /// The nine decision rules of the scenario's Section 4.4, in both tables.
+    /// Checks the nine decision rules in Section 4.4 of the scenario with both
+    /// tables.
     #[test]
     fn the_working_groups_rules_hold() {
         let alice = json!({"type": "user", "id": "alice"});
@@ -288,6 +299,24 @@ mod tests {
                 let got = decide(&table, subject.clone(), action.clone(), resource.clone());
                 assert_eq!(got, expected, "{subject} {action} {resource}");
             }
+        }
+    }
+
+    /// Section 10.1.1: unknown members must be ignored. `name` is unknown in a
+    /// subject and a resource, and `type` and `id` are unknown in an action.
+    #[test]
+    fn unknown_members_dont_hide_the_listed_properties() {
+        let alice = json!({"type": "user", "id": "alice"});
+        let bob = json!({"type": "user", "id": "bob", "name": "Bob"});
+        let two = json!({"type": "record", "id": "record-2", "name": "Two"});
+        let write = json!({"name": "write"});
+        for mut table in [Table::certification(), Table::reference()] {
+            assert!(!decide(&table, alice.clone(), write.clone(), two.clone()));
+            assert!(decide(&table, bob.clone(), write.clone(), two.clone()));
+            table.actions = vec![json!({"name": "delete", "properties": {"soft": true}})];
+            let delete = json!({"name": "delete", "type": "x", "id": "y"});
+            let one = json!({"type": "record", "id": "record-1"});
+            assert!(decide(&table, alice.clone(), delete, one));
         }
     }
 

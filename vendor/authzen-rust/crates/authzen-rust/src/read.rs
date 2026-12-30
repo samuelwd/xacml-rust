@@ -1,10 +1,12 @@
-//! Reading members out of a parsed document, with the path of each for errors.
+//! Functions that read members of a parsed document, and that record the path
+//! of each member for errors.
 
 use serde_json::{Map, Value};
 
 use crate::{ParseError, ParseErrorCode};
 
-/// Where a value is. Nothing is written until there is an error.
+/// The position of a value in the document. The path is written as text only if
+/// there is an error.
 #[derive(Clone, Copy)]
 pub(crate) enum Path<'a> {
     Root,
@@ -37,8 +39,9 @@ impl Path<'_> {
     }
 }
 
-/// An object whose members are taken out one by one. What is left over is
-/// ignored: "receivers MUST ignore unknown fields" (section 10.1.1).
+/// An object whose members are removed as they are read. The remaining members
+/// are ignored, unless the caller takes them with [`Object::rest`]: "receivers
+/// MUST ignore unknown fields" (section 10.1.1).
 pub(crate) struct Object<'a> {
     members: Map<String, Value>,
     path: Path<'a>,
@@ -56,14 +59,14 @@ impl<'a> Object<'a> {
         &self.path
     }
 
-    /// An error about the member `name`.
+    /// Returns an error about the member `name`.
     pub(crate) fn error(&self, name: &'static str, code: ParseErrorCode) -> ParseError {
         Path::Member(&self.path, name).error(code)
     }
 
-    /// A member read by `read`, or `None` if it is absent or `null`: "A
-    /// receiver MUST accept a property whose value is null, and MAY treat it as
-    /// absent" (section 11.5, with the errata of 3 December 2026).
+    /// Reads a member with `read`, or returns `None` if the member is absent or
+    /// `null`: "A receiver MUST accept a property whose value is null, and MAY
+    /// treat it as absent" (section 11.5, with the errata of 3 December 2026).
     pub(crate) fn optional<T>(
         &mut self,
         name: &'static str,
@@ -75,13 +78,13 @@ impl<'a> Object<'a> {
         }
     }
 
-    /// Whether a member is there and `null`.
+    /// Returns whether a member is present and `null`.
     pub(crate) fn is_null(&self, name: &str) -> bool {
         self.members.get(name).is_some_and(Value::is_null)
     }
 
-    /// A member that must be there. `null` reaches `read`, which finds the
-    /// wrong type.
+    /// Reads a required member with `read`. A `null` is passed to `read`, which
+    /// returns an error about the wrong type.
     pub(crate) fn required<T>(
         &mut self,
         name: &'static str,
@@ -93,7 +96,7 @@ impl<'a> Object<'a> {
         read(value, Path::Member(&self.path, name))
     }
 
-    /// The members that nothing took.
+    /// Returns the members that weren't read.
     pub(crate) fn rest(self) -> Map<String, Value> {
         self.members
     }
@@ -120,7 +123,8 @@ pub(crate) fn string(value: Value, path: Path<'_>) -> Result<String, ParseError>
     }
 }
 
-/// A `type`, `id`, or `name`: an empty one identifies nothing.
+/// Reads a `type`, `id`, or `name`. An empty string is an error, because it
+/// identifies nothing.
 pub(crate) fn identifier(value: Value, path: Path<'_>) -> Result<String, ParseError> {
     let text = string(value, path)?;
     if text.is_empty() {
@@ -136,7 +140,7 @@ pub(crate) fn boolean(value: Value, path: Path<'_>) -> Result<bool, ParseError> 
         .ok_or_else(|| path.error(ParseErrorCode::WrongType))
 }
 
-/// A non-negative integer, written without a fraction or an exponent.
+/// Reads a non-negative integer without a fraction or an exponent.
 pub(crate) fn count(value: Value, path: Path<'_>) -> Result<u64, ParseError> {
     value
         .as_u64()

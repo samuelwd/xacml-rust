@@ -9,9 +9,11 @@ Types and methods are in the [API docs](https://docs.rs/authzen-rust).
 | None | Types, `json`, `Metadata`, `PdpIdentifier` | `serde`, `serde_json` |
 | `server` | `server` | `tokio`, `http`, `http-body`, `tower-service`, `hmac`, `sha2` |
 | `server-fips` | `server`, in [FIPS mode](fips.md). Replaces `server`. | The same with `openssl` instead of `hmac` and `sha2` |
+| `server-fips-aws-lc` | `server`, in [FIPS mode](fips.md#aws-lc) with AWS-LC. Replaces `server`. | The same with `aws-lc-rs` instead of `hmac` and `sha2` |
 | `client` | `client` | `reqwest` with rustls, `tokio`, `http` |
 | `signed-metadata` | `client::SignedMetadataKeys`. Includes `client`. | `jsonwebtoken` |
 | `fips` | Nothing. A build with it and `server`, `client`, or `signed-metadata` fails. Included in `server-fips`. | |
+| `fips-aws-lc` | [FIPS mode](fips.md#aws-lc) of `client` and `signed-metadata`. Adds nothing without them. A build with it and `server`, `fips`, or `server-fips` fails. Included in `server-fips-aws-lc`. | `aws-lc-rs` with its feature `fips` |
 
 No feature is enabled by default. `client` and `signed-metadata` need a C compiler for [AWS-LC](https://github.com/aws/aws-lc-rs).
 
@@ -80,7 +82,7 @@ Each request goes through these steps, and stops at the first that fails:
 | `Content-Type` is `application/json`, and `Content-Encoding` is missing or `identity` | 415 |
 | Body | 413, 408 |
 | [Strict parsing](#strict-parsing), required members, options | 400 |
-| Page token and `page.limit` | 400. In [FIPS mode](fips.md#checks-of-the-module), 500 if the FIPS module can't be used. |
+| Page token and `page.limit` | 400. In [FIPS mode](fips.md#what-is-refused), 500 if the FIPS module can't be used. |
 | `max_concurrent_searches` | 503, with `Retry-After: 1` |
 | `Pdp::validate`, `evaluate`, or a search method | 500, or the error that it returns. A search method that returns more results than `page.limit`, or a result of another type or without an ID, is a 500. |
 
@@ -163,7 +165,7 @@ Fixed limits: 256 KiB for the metadata document, 64 levels of nesting and 100,00
 
 | Kind | Cause |
 |---|---|
-| `Configuration` | An invalid setting |
+| `Configuration` | An invalid setting, or in [FIPS mode](fips.md#what-is-refused) a module that can't be used or a key that isn't approved |
 | `Request` | A batch without evaluations or with an incomplete one, an invalid request ID, or a `blocking::Client` from before a fork of the process. Nothing was sent. |
 | `NotOffered` | The metadata has no endpoint for this API. Nothing was sent. |
 | `Token` | The function of `bearer_token_with` failed, or its token has invalid characters. Nothing was sent. With the blocking client, this includes a function that calls the client that it belongs to. |

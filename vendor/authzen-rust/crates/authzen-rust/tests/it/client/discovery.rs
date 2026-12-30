@@ -1,4 +1,4 @@
-//! The settings and the metadata.
+//! Tests of the client's settings and of the PDP's metadata.
 
 use super::*;
 
@@ -8,7 +8,7 @@ fn settings_that_can_t_work_are_errors() {
     for refused in [
         Client::builder("http://pdp.example.com"),
         Client::builder("http://127.0.0.1:8080"),
-        // `http` is for this machine alone, even when it is allowed.
+        // `allow_http_on_loopback` allows `http` only for loopback addresses.
         Client::builder("http://pdp.example.com").allow_http_on_loopback(),
         Client::builder("http://127.0.0.1.example.com").allow_http_on_loopback(),
         Client::builder("http://10.0.0.1").allow_http_on_loopback(),
@@ -62,7 +62,8 @@ fn settings_that_can_t_work_are_errors() {
     );
 }
 
-/// A PDP with this metadata, where `BASE` is its URL.
+/// Starts a PDP with this metadata. `BASE` in the document stands for the PDP's
+/// URL.
 async fn with_metadata(headers: &'static [(&str, &str)], document: Value) -> Wire {
     Wire::start(move |seen| {
         if !seen.path().starts_with("/.well-known/") {
@@ -116,7 +117,7 @@ async fn discovery_uses_the_endpoints_of_the_metadata() {
             .head
             .starts_with("GET /.well-known/authzen-configuration/tenant1 HTTP/1.1\r\n")
     );
-    // The document is public: it needs no credentials.
+    // The metadata is public, so the client sends no credentials for it.
     assert_eq!(
         (seen[0].header("authorization"), seen[0].header("x-api-key")),
         (None, None)

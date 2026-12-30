@@ -1,10 +1,10 @@
-//! The server suite passes a right server, and finds each fault.
+//! Tests that the server suite passes a correct server and finds each fault.
 
 use std::collections::BTreeSet;
 
 use authzen_rust_conformance::{
     report::{Origin, Report, Row, Verdict},
-    server::{self, Fixture, Settings},
+    server::{self, Area, Fixture, Settings},
     table::Table,
     tls::Authority,
 };
@@ -30,7 +30,8 @@ fn a_right_server_passes_everything() {
     pdp.authorization = Some("Bearer right".to_owned());
     let report = run(pdp);
     assert!(report.passed(true), "{report}");
-    // Only what this server leaves out: it signs no metadata.
+    // The suite skips only this case, because this server doesn't sign
+    // metadata.
     assert_eq!(
         ids(&report, Verdict::Skip),
         BTreeSet::from(["AR-M02"]),
@@ -39,7 +40,8 @@ fn a_right_server_passes_everything() {
     assert!(report.count(Origin::WorkingGroup, Verdict::Pass) > 60);
 }
 
-/// Section 8.2: a server may page a search that has no `page`.
+/// Section 8.2: a server may split the results of a search into pages even if
+/// the request has no `page`.
 #[test]
 fn a_server_that_pages_by_itself_passes() {
     for size in [1, 10] {
@@ -50,7 +52,8 @@ fn a_server_that_pages_by_itself_passes() {
     }
 }
 
-/// Section 8.3 gives the results no order, and lets one come twice.
+/// Section 8.3 defines no order for the results, and allows a result to be
+/// returned twice.
 #[test]
 fn a_server_without_an_order_that_repeats_results_passes() {
     for size in [None, Some(5)] {
@@ -62,7 +65,9 @@ fn a_server_without_an_order_that_repeats_results_passes() {
     }
 }
 
-/// The three answers to `null` in the place of a default, and the note of each.
+/// A server may reject `null` in place of a default, or deny the evaluation.
+/// Checks that AR-B04 passes for both, and that its notes say which of the two
+/// the server did.
 #[test]
 fn null_for_a_default_may_be_refused_or_denied_and_the_note_says_which() {
     for (denies, expected) in [
@@ -93,8 +98,8 @@ fn over_tls_and_without_metadata() {
     let mut settings = Settings::new(listener.url());
     settings.ca_pem = Some(authority.pem().to_owned());
     let report = server::run(&settings).unwrap();
-    // Section 9 recommends metadata: one warning, and the other areas go on at
-    // the default paths.
+    // Section 9 recommends metadata, so the suite gives one warning. It tests
+    // the other areas at the default paths.
     assert!(report.passed(false), "{report}");
     assert_eq!(ids(&report, Verdict::Warn), BTreeSet::from(["c-6-6"]));
     let skipped = BTreeSet::from(["AR-M01", "AR-M02", "AR-M03", "c-6-2", "c-6-3", "c-6-4"]);
@@ -130,8 +135,59 @@ fn no_server_is_no_pass() {
     assert!(server::run(&Settings::new("pdp.example.com")).is_err());
 }
 
-/// Each fault, a case that must find it, and whether the text requires it
-/// (a failure) or recommends it (a warning).
+/// Checks that a server whose metadata has no search endpoint doesn't pass the
+/// cases about searches: the suite can't run them.
+#[test]
+fn cases_about_searches_are_skipped_without_searches() {
+    let mut pdp = Pdp::new(Some(Fault::NoSearchEndpoints));
+    pdp.authorization = Some("Bearer right".to_owned());
+    let report = run(pdp);
+    let skipped = ids(&report, Verdict::Skip);
+    for row in &report.rows {
+        let search = ["AR-S", "AR-P", "c-4-"]
+            .iter()
+            .any(|start| row.id.starts_with(start));
+        assert_eq!(
+            search || row.id == "AR-M02",
+            skipped.contains(row.id),
+            "{}",
+            row.id
+        );
+    }
+}
+
+/// Checks that AR-M04 tests the endpoints in a run with only the area
+/// `Discovery`.
+#[test]
+fn the_version_is_tested_with_the_metadata_alone() {
+    let pdp = Pdp::new(Some(Fault::NoVersion));
+    let mut settings = Settings::new(String::new());
+    settings.identifier.clone_from(&pdp.identifier);
+    settings.areas = BTreeSet::from([Area::Discovery]);
+    let listener = pdp.start(None);
+    settings.base_url = listener.url();
+    let report = server::run(&settings).unwrap();
+    assert!(ids(&report, Verdict::Warn).contains("AR-M04"), "{report}");
+}
+
+/// Checks that the note of AR-E06 calls a response a deny only if it is one.
+#[test]
+fn a_failed_evaluation_is_called_a_deny_only_if_it_is_one() {
+    let mut pdp = Pdp::new(Some(Fault::FailurePermits));
+    pdp.authorization = Some("Bearer right".to_owned());
+    let report = run(pdp);
+    let row = report.rows.iter().find(|row| row.id == "AR-E06").unwrap();
+    let texts: Vec<_> = row
+        .findings
+        .iter()
+        .map(|finding| finding.text.as_str())
+        .collect();
+    assert_eq!(texts, ["a permit"]);
+}
+
+/// Each fault, a case that must find it, and the result of that case: a failure
+/// if the specification requires the behavior, or a warning if it recommends
+/// it.
 const FAULTS: &[(Fault, &str, Verdict)] = {
     use Fault::*;
     use Verdict::{Fail, Warn};
@@ -204,6 +260,37 @@ const FAULTS: &[(Fault, &str, Verdict)] = {
         (NullIsTwo, "AR-B04", Fail),
         (LosesBetweenPages, "AR-S02", Fail),
         (DropsStrangers, "AR-A05", Fail),
+        (CreatedStatus, "AR-T07", Fail),
+        (CreatedStatus, "AR-T10", Fail),
+        (CreatedStatus, "AR-P13", Fail),
+        (AlwaysDenies, "AR-T01", Fail),
+        (AlwaysDenies, "AR-T11", Fail),
+        (AlwaysDenies, "c-3-2-1", Fail),
+        (AlwaysDenies, "c-5-2", Fail),
+        (NoResultsMember, "c-5-2", Fail),
+        (NoResultsMember, "AR-M03", Fail),
+        (NameHidesEntity, "AR-J02", Fail),
+        (EmptyTypeIsRecord, "AR-F13", Fail),
+        (EmptyIdIsRecord2, "AR-F13", Fail),
+        (LargeIsDeny, "AR-J14", Fail),
+        (LargeIsDeny, "AR-J15", Fail),
+        (CutsLongBatch, "AR-B11", Fail),
+        (OwnContextIsDeny, "c-3-2-6", Fail),
+        (UnknownFindsNothing, "c-5-5", Fail),
+        (StrangerFindsAll, "AR-S02", Fail),
+        (StrangerFindsAll, "AR-S03", Fail),
+        (FiltersByAnyId, "AR-S09", Fail),
+        (ActionNameInId, "AR-S03", Fail),
+        (OddPageFindsNothing, "AR-P06", Fail),
+        (OddPageFindsNothing, "AR-P10", Fail),
+        (OddPageFindsNothing, "AR-P11", Fail),
+        (OddPageFindsNothing, "AR-P12", Fail),
+        (ZeroLimitLacksResults, "AR-P07", Fail),
+        (SixtyOnePages, "AR-P01", Fail),
+        (EmptyChallenge, "AR-A03", Warn),
+        (NoEvaluationEndpoint, "c-2-2-1", Fail),
+        (NoVersion, "AR-M04", Warn),
+        (BrokenSignature, "AR-M02", Fail),
     ]
 };
 

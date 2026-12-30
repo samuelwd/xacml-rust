@@ -10,7 +10,8 @@ use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
 
-use crate::primitives::sha256;
+use crate::Trouble;
+use crate::primitives::{self, UNUSABLE, sha256, unready};
 
 /// The most bytes that a file with a credential, certificate, or key can have.
 const LONGEST: u64 = 1 << 20;
@@ -53,11 +54,22 @@ pub(super) enum Unusable {
     Files,
     /// No file with CA certificates is set, and the system has none.
     NoSystemRoots,
+    /// The FIPS module can't be used, or something in the settings isn't approved.
+    Fips,
+}
+
+impl Unusable {
+    pub fn trouble(&self) -> Trouble {
+        match self {
+            Unusable::Files | Unusable::NoSystemRoots => Trouble::Credential,
+            Unusable::Fips => Trouble::Fips,
+        }
+    }
 }
 
 impl From<io::Error> for Unusable {
-    fn from(_: io::Error) -> Self {
-        Unusable::Files
+    fn from(error: io::Error) -> Self {
+        unready(&error).map_or(Unusable::Files, |_| Unusable::Fips)
     }
 }
 
@@ -68,6 +80,7 @@ impl fmt::Display for Unusable {
             Unusable::NoSystemRoots => {
                 "the system has no CA certificates that can be read: name a file with `ca_file`"
             }
+            Unusable::Fips => UNUSABLE,
         })
     }
 }
@@ -135,7 +148,7 @@ impl Material {
     }
 
     fn config_for(&self, connects: bool) -> Result<ClientConfig, Unusable> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = Arc::new(primitives::tls::provider());
         let builder = ClientConfig::builder_with_provider(Arc::clone(&provider));
         let builder = builder
             .with_safe_default_protocol_versions()
@@ -157,7 +170,7 @@ impl Material {
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(verifier))
         };
-        Ok(match &self.identity {
+        let config = match &self.identity {
             Some(Identity { chain, key }) => {
                 let key = PrivateKeyDer::from_pem_slice(key).map_err(invalid)?;
                 builder
@@ -165,6 +178,8 @@ impl Material {
                     .map_err(invalid)?
             }
             None => builder.with_no_client_auth(),
-        })
+        };
+        primitives::tls::check(&config).map_err(|_| Unusable::Fips)?;
+        Ok(config)
     }
 }

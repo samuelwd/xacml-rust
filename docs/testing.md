@@ -37,6 +37,7 @@ Run these commands from the root of the repository:
 | `cargo test --workspace --features json` | Unit, integration, and documentation tests of the library, the conformance program, and the HTTP server |
 | `cargo test -p xacml-rust` | The tests of the library without the Cargo feature `json` |
 | `sh scripts/check.sh` | All tests, with and without JSON, `cargo fmt --check`, and Clippy |
+| `sh scripts/check-fips.sh` | The server in [FIPS mode](fips.md#run-the-tests). Without a compiled module, only a check of its dependencies, as in `check.sh` |
 | `XACML_SUITE=<folder> sh scripts/check.sh` | The same, and the OASIS suite |
 
 To download the suite, see [Run the suite](conformance.md#run-the-suite).

@@ -1,4 +1,4 @@
-//! `requirements.md` and the cases say the same.
+//! Tests that `requirements.md` and the cases agree.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +12,8 @@ fn cases() -> Vec<server::Description> {
     cases
 }
 
-/// The rows of the tables: a number, and the cases in the last column.
+/// Returns the rows of the tables: each requirement's number, and the cases in
+/// the last column.
 fn rows() -> BTreeMap<String, BTreeSet<String>> {
     TEXT.lines()
         .filter_map(|line| line.strip_prefix("| ")?.strip_suffix(" |"))

@@ -1,4 +1,4 @@
-//! What a request must be: its caller, headers, and body.
+//! Tests of the requirements for a request: its caller, headers, and body.
 
 use super::*;
 
@@ -112,7 +112,8 @@ async fn callers_are_authenticated_before_the_body_is_read() {
         .www_authenticate(r#"Bearer realm="pdp""#)
         .build()
         .unwrap();
-    // A body that never comes: only a 401 before it can be the answer.
+    // The body never arrives, so the server must send the 401 without reading
+    // it.
     let body = Body::new(Never);
     let unauthenticated = Request::post(ONE)
         .header("content-type", "text/plain")
@@ -135,7 +136,7 @@ async fn callers_are_authenticated_before_the_body_is_read() {
     }
 }
 
-/// A body whose first byte never comes.
+/// A body whose first byte never arrives.
 struct Never;
 
 impl axum::body::HttpBody for Never {
@@ -178,7 +179,7 @@ async fn bodies_are_limited_in_size_and_time() {
 }
 
 /// A body that always has an empty frame ready. It ends after 5 seconds, so
-/// that the test does too.
+/// that the test ends even if the server applies no timeout.
 struct Empty(Instant);
 
 impl axum::body::HttpBody for Empty {
@@ -193,11 +194,12 @@ impl axum::body::HttpBody for Empty {
     }
 }
 
-/// `{"":0},` has 7 bytes, and takes more than 600 as a map.
+/// `{"":0},` has 7 bytes in JSON, but takes more than 600 bytes in memory as a
+/// map.
 #[tokio::test]
 async fn the_values_in_a_body_are_limited() {
     let service = service();
-    // `ask` has 9 values, and `x` is one.
+    // `ask` has 9 values, and the array `x` counts as one more.
     for (maps, status) in [(4_995, 200), (4_996, 400), (37_000, 400)] {
         let mut body = ask("read");
         body["x"] = json!(vec![json!({ "": 0 }); maps]);
@@ -209,7 +211,7 @@ async fn the_values_in_a_body_are_limited() {
             assert!(error.contains("more values than the limit"), "{error}");
         }
     }
-    // A large batch, with 25 values in each evaluation.
+    // A large batch with 25 values in each evaluation is accepted.
     let mut body = ask_all(&["read"; 100], "execute_all");
     for item in body["evaluations"].as_array_mut().unwrap() {
         item["context"] = json!({ "a": vec![0; 20] });
@@ -217,7 +219,7 @@ async fn the_values_in_a_body_are_limited() {
     assert_eq!(post(&service, MANY, &body).await.0, 200);
 }
 
-/// Section 10.1.3. The client refuses a 200 without it.
+/// Section 10.1.3. By default, the client rejects a 200 without the ID.
 #[tokio::test]
 async fn the_request_id_comes_back_on_every_response() {
     let plain = service();
@@ -237,7 +239,8 @@ async fn the_request_id_comes_back_on_every_response() {
         let (service, body) = (service.clone(), ask("hang"));
         tokio::spawn(async move { post(&service, path, &body).await });
     }
-    // Both have taken the only place.
+    // Gives the two requests time to take the only place of their service: one
+    // for requests, and one for searches.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let bad = PdpService::builder(BadHash).build().unwrap();
 
@@ -376,7 +379,7 @@ async fn the_request_id_comes_back_on_every_response() {
 
 #[tokio::test]
 async fn the_request_id_comes_back_byte_for_byte() {
-    // Not ASCII, but a header may have it.
+    // The last ID isn't ASCII, but a header value may contain such bytes.
     for id in ["a b", &"x".repeat(5000), "é"] {
         let mut request = request(ONE, ask("read").to_string());
         let sent = http::HeaderValue::from_bytes(id.as_bytes()).unwrap();

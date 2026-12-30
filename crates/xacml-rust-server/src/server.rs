@@ -20,6 +20,7 @@ use crate::config::Config;
 use crate::connections::Place;
 use crate::decide::{self, decide};
 use crate::events::{self, Asker, Decision, Event, Events, Refusal, Trace};
+use crate::fips;
 use crate::hosts::Hosts;
 use crate::load::{Failure, Files, Loaded};
 use crate::loads::Loads;
@@ -310,6 +311,9 @@ impl Server {
         if let Some(audit) = self.audit().filter(|_| side == Side::Admin) {
             let (state, destinations) = audit.health();
             text += &format!(",\"audit_log\":\"{state}\",\"audit_destinations\":{destinations}");
+        }
+        if fips::ON && side == Side::Admin {
+            text += ",\"fips\":true";
         }
         json(status, text + "}\n")
     }

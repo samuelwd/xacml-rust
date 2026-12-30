@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use ureq::unversioned::transport::{Buffers, ConnectionDetails, Connector, NextTimeout, Transport};
 
 use crate::event::Ids;
+use crate::primitives::Unready;
 use crate::status::hold;
 
 /// The values that are hidden in the next request.
@@ -34,17 +35,15 @@ impl Hidden {
         hold(&self.0).clear();
     }
 
-    /// Hides a value, and returns its placeholder.
-    pub fn put(&self, bytes: &[u8]) -> String {
-        let name = Ids::new()
-            .unwrap_or_else(|unready| unready.never())
-            .next()
-            .to_string();
+    /// Hides a value, and returns its placeholder. Returns an error if the FIPS module gives no
+    /// random numbers.
+    pub fn put(&self, bytes: &[u8]) -> Result<String, Unready> {
+        let name = Ids::new()?.next().to_string();
         hold(&self.0).push(StandIn {
             name: name.clone(),
             real: bytes.to_owned(),
         });
-        name
+        Ok(name)
     }
 
     /// Returns the bytes with the real values instead of the placeholders, or
@@ -132,7 +131,9 @@ mod tests {
     #[test]
     fn a_stand_in_is_replaced_once() {
         let hidden = Hidden::default();
-        let (path, token) = (hidden.put(b"in?key=1"), hidden.put(b"Bearer t"));
+        let (path, token) = ["in?key=1", "Bearer t"]
+            .map(|text| hidden.put(text.as_bytes()).unwrap())
+            .into();
         let head = format!("POST /{path} HTTP/1.1\r\nauthorization: {token}\r\n\r\n");
         let sent = hidden.reveal(head.as_bytes()).unwrap();
         assert_eq!(
@@ -140,7 +141,7 @@ mod tests {
             b"POST /in?key=1 HTTP/1.1\r\nauthorization: Bearer t\r\n\r\n"
         );
         assert_eq!(hidden.reveal(b"a body"), None);
-        let _ = hidden.put(b"unused");
+        let _ = hidden.put(b"unused").unwrap();
         assert!(!format!("{hidden:?}").contains("unused"));
         hidden.clear();
         assert_eq!(hidden.reveal(b"a body"), None);

@@ -1,18 +1,19 @@
-//! Enough of JWS (RFC 7515) for the test client: ES256 and one set of keys.
+//! The parts of JWS (RFC 7515) that the test client needs: ES256 with one JWK
+//! Set.
 
 use rustls::pki_types::alg_id::{ECDSA_P256, ECDSA_SHA256};
 use serde_json::{Map, Value};
 
 type Got<T> = Result<T, String>;
 
-/// The claims, whoever signed them.
+/// Returns the claims without checking the signature.
 pub fn claims(text: &Value) -> Got<Map<String, Value>> {
     let text = text.as_str().ok_or("no text")?;
     let claims = text.split('.').nth(1).ok_or("no claims")?;
     serde_json::from_slice(&decode(claims)?).map_err(|error| error.to_string())
 }
 
-/// The claims, if a key of the set signed them by ES256.
+/// Returns the claims if a key in the set signed them with ES256.
 pub fn verified(text: &Value, keys: &Value) -> Got<Map<String, Value>> {
     let whole = text.as_str().ok_or("no text")?;
     let parts: Vec<&str> = whole.split('.').collect();
@@ -47,7 +48,7 @@ pub fn verified(text: &Value, keys: &Value) -> Got<Map<String, Value>> {
     claims(text)
 }
 
-/// A DER integer.
+/// Encodes an unsigned number as a DER integer.
 fn integer(bytes: &[u8]) -> Vec<u8> {
     let zeros = bytes.iter().take_while(|byte| **byte == 0).count();
     let mut digits = bytes[zeros.min(bytes.len() - 1)..].to_vec();

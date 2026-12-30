@@ -1,5 +1,5 @@
-//! The fixture of the [certification scenario], sections "Required Fixture"
-//! and "Required Policy Behaviour".
+//! The fixture of the [certification scenario], from its sections "Required
+//! Fixture" and "Required Policy Behaviour".
 //!
 //! [certification scenario]: https://openid.github.io/authzen/authorization-api-1_0-certification-scenario.html
 
@@ -9,12 +9,14 @@ use serde_json::{Value, json};
 const USERS: [&str; 2] = ["alice", "bob"];
 const RECORDS: [&str; 2] = ["record-1", "record-2"];
 
-/// The property that the request has, else the one of the fixture.
+/// Returns the property from the request, or `stored`, the value in the
+/// fixture, if the request doesn't have it.
 fn property(sent: &Properties, name: &str, stored: Option<&str>) -> Option<Value> {
     sent.get(name).cloned().or_else(|| stored.map(Value::from))
 }
 
-/// The nine rules. Everything that they don't name is denied.
+/// Applies the nine rules of the scenario to all users and records of the
+/// fixture. Everything that the rules don't permit is denied.
 pub fn decide(subject: &Subject, action: &Action, resource: &Resource) -> bool {
     let known = subject.r#type == "user"
         && USERS.contains(&subject.id.as_str())
@@ -46,7 +48,7 @@ pub fn decide(subject: &Subject, action: &Action, resource: &Resource) -> bool {
     }
 }
 
-/// The subjects of a type, with the properties that a request has for them.
+/// Returns the subjects of a type, with the properties from the request.
 pub fn subjects(r#type: &str, sent: &Properties) -> Vec<Subject> {
     if r#type != "user" {
         return Vec::new();
@@ -56,7 +58,7 @@ pub fn subjects(r#type: &str, sent: &Properties) -> Vec<Subject> {
         .to_vec()
 }
 
-/// The resources of a type, with the properties that a request has for them.
+/// Returns the resources of a type, with the properties from the request.
 pub fn resources(r#type: &str, sent: &Properties) -> Vec<Resource> {
     if r#type != "record" {
         return Vec::new();
@@ -66,7 +68,8 @@ pub fn resources(r#type: &str, sent: &Properties) -> Vec<Resource> {
         .to_vec()
 }
 
-/// The actions. `delete` is denied without `soft`, so no search returns it.
+/// Returns all actions. The policy denies `delete` without `soft`, so no search
+/// returns it.
 pub fn actions() -> Vec<Action> {
     ["read", "write", "delete"].map(Action::new).to_vec()
 }
@@ -96,7 +99,7 @@ mod tests {
         assert!(decide(&alice(), &delete(true), &record(1)));
         assert!(!decide(&alice(), &delete(false), &record(1)));
         assert!(decide(&alice(), &read, &record(2)));
-        // Beyond the rules.
+        // Cases that the nine rules don't name.
         assert!(!decide(&alice(), &Action::new("delete"), &record(1)));
         assert!(!decide(
             &bob().with_property("role", "clerk"),

@@ -1,4 +1,5 @@
-//! `signed_metadata`: signatures, issuers, and what they protect.
+//! Tests of `signed_metadata`: signatures, issuers, and which values the
+//! signature protects.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +20,7 @@ fn signer() -> KeyPair {
 }
 
 fn jwk(key: &KeyPair, id: &str) -> Value {
-    // An uncompressed point: 4, x, and y.
+    // An uncompressed point: the byte 4, then x and y.
     let point = key.der_bytes();
     let part = |range| URL_SAFE_NO_PAD.encode(&point[range]);
     json!({ "kty": "EC", "crv": "P-256", "kid": id, "use": "sig", "x": part(1..33), "y": part(33..65) })
@@ -47,9 +48,11 @@ fn now() -> u64 {
         .as_secs()
 }
 
-/// Discovers a PDP whose plain metadata has all five endpoints, below `/plain`.
-/// `jwt` makes `signed_metadata` from the claims that a PDP needs, which name
-/// `/signed`. Returns the metadata, without the origin of its URLs.
+/// Discovers a PDP whose plain metadata names all five endpoints with the path
+/// `/plain`. `jwt` returns the value of `signed_metadata`. Its argument has the
+/// claims that a PDP needs, with the path `/signed`. Returns the metadata, with
+/// an empty PDP identifier, and without the origin in
+/// `access_evaluation_endpoint`.
 async fn discover(
     jwt: impl Fn(Value) -> Option<String> + Send + Sync + 'static,
     trusted: SignedMetadataKeys,
@@ -85,7 +88,7 @@ async fn discover(
     Ok(metadata)
 }
 
-/// The claims with these changes. `null` removes a claim.
+/// Returns the claims with these changes. `null` removes a claim.
 fn change(mut claims: Value, changes: &Value) -> Value {
     for (name, value) in changes.as_object().unwrap() {
         if value.is_null() {
@@ -188,7 +191,8 @@ async fn a_signature_is_checked_and_its_issuer_and_times() {
         );
     }
 
-    // The setting turns off nothing else.
+    // `accept_metadata_that_never_expires` turns off no other check, and an
+    // `exp` that is present must still be valid.
     let forever = || trusted().accept_metadata_that_never_expires();
     for (changes, accepted) in [
         (json!({ "exp": null, "iat": 1_600_000_000 }), true),
@@ -244,8 +248,9 @@ async fn a_signature_is_checked_and_its_issuer_and_times() {
     }
 }
 
-/// Section 9.1.3. Whoever can change the document can add a plain endpoint to
-/// it, or put another JWT of the issuer in it, such as an access token.
+/// Section 9.1.3. An attacker who can change the document can add a plain
+/// endpoint to it, or insert another JWT of the issuer, such as an access
+/// token.
 #[tokio::test]
 async fn only_what_is_signed_counts() {
     let key = signer();
@@ -287,14 +292,15 @@ async fn only_what_is_signed_counts() {
     }
 }
 
-/// `Cache-Control` isn't signed, and whoever changes the response chooses it.
+/// `Cache-Control` isn't signed, so an attacker who can change the response can
+/// set it to any value.
 #[tokio::test]
 async fn the_metadata_is_never_older_than_its_signature_allows() {
     let key = signer();
     for (header_value, exp, at_most) in [
         (Some("max-age=600"), Some(300), 300),
         (None, Some(300), 300),
-        // Within the tolerance.
+        // Expired, but within the tolerance for clock differences.
         (Some("max-age=600"), Some(-10), 0),
         (Some("max-age=20"), Some(300), 20),
         (Some("max-age=20"), None, 20),
@@ -330,7 +336,8 @@ async fn the_metadata_is_never_older_than_its_signature_allows() {
     }
 }
 
-/// The signed claims are right, and the document around them is another PDP's.
+/// The signed claims are valid, but the document around them is from another
+/// PDP.
 #[tokio::test]
 async fn the_document_must_be_of_the_same_pdp() {
     let key = signer();
@@ -392,4 +399,85 @@ fn a_key_set_needs_a_key_for_signatures() {
         assert!(!format!("{error:?}").contains("aHVudGVyMg"));
     }
     assert!(read("", json!({ "keys": [jwk(&key, "k1")] })).is_err());
+}
+
+/// Reads the modulus from the DER of an RSA public key with the exponent 65,537:
+/// the headers of the sequence and of the modulus, the modulus, and the exponent.
+fn modulus(key: &KeyPair) -> &[u8] {
+    let der = key.der_bytes();
+    let modulus = &der[8..der.len() - 5];
+    // DER puts a zero before a number whose first bit is 1. A JWK doesn't.
+    modulus.strip_prefix(&[0]).unwrap_or(modulus)
+}
+
+/// With `fips-aws-lc`, a key that the FIPS module doesn't approve is skipped.
+#[tokio::test]
+async fn only_approved_rsa_keys_verify_in_fips_mode() {
+    let fips = cfg!(feature = "fips-aws-lc");
+    let rsa = |n: &[u8]| json!({ "kty": "RSA", "n": URL_SAFE_NO_PAD.encode(n), "e": "AQAB" });
+    let read = |jwks: &[Value]| {
+        SignedMetadataKeys::from_jwks(ISSUER, json!({ "keys": jwks }).to_string().as_bytes())
+    };
+    let odd = KeyPair::from_pem(crate::tls::ODD_RSA_KEY).unwrap();
+    for (key, approved) in [
+        (
+            KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap(),
+            true,
+        ),
+        (odd, false),
+    ] {
+        assert_eq!(read(&[rsa(modulus(&key))]).is_ok(), approved || !fips);
+        for algorithm in [
+            Algorithm::RS256,
+            Algorithm::RS384,
+            Algorithm::RS512,
+            Algorithm::PS256,
+            Algorithm::PS384,
+            Algorithm::PS512,
+        ] {
+            // With the key `k1`, the set still has a key if the RSA key is skipped.
+            let trusted = read(&[jwk(&signer(), "k1"), rsa(modulus(&key))]).unwrap();
+            let pem = key.serialize_pem();
+            let sign = move |claims| {
+                let key = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
+                Some(jsonwebtoken::encode(&Header::new(algorithm), &claims, &key).unwrap())
+            };
+            let result = discover(sign, trusted).await;
+            assert_eq!(
+                result.is_ok(),
+                approved || !fips,
+                "{algorithm:?}: {result:?}"
+            );
+        }
+    }
+    // The normal build reads a key of 1,024 bits, but verifies nothing with it.
+    assert_eq!(read(&[rsa(&[0xFF; 128])]).is_ok(), !fips);
+}
+
+/// A program can install another provider in `jsonwebtoken`, which could verify
+/// outside the FIPS module. The test runs again in a new process, because the
+/// provider applies to the whole process.
+#[test]
+fn another_provider_is_refused_in_fips_mode() {
+    use jsonwebtoken::crypto::aws_lc;
+    const ROLE: &str = "AUTHZEN_RUST_TEST_PROVIDER";
+    if std::env::var_os(ROLE).is_none() {
+        let test = "signed_metadata::another_provider_is_refused_in_fips_mode";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(ROLE, "another")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{text}"
+        );
+        return;
+    }
+    let another = Box::leak(Box::new(aws_lc::DEFAULT_PROVIDER.clone()));
+    another.install_default().unwrap();
+    let jwks = json!({ "keys": [jwk(&signer(), "k1")] }).to_string();
+    let read = SignedMetadataKeys::from_jwks(ISSUER, jwks.as_bytes());
+    assert_eq!(read.is_ok(), !cfg!(feature = "fips-aws-lc"), "{read:?}");
 }

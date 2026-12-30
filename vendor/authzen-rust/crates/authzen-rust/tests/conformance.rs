@@ -1,8 +1,13 @@
-//! The suite of `authzen-rust-conformance` against the server, the client, and
-//! the blocking client. The suite isn't published, so this file isn't in the
-//! package (`exclude` in `Cargo.toml`), and the other tests don't need it.
+//! Runs the suite of `authzen-rust-conformance` against the server, the client,
+//! and the blocking client. The suite isn't published, so `exclude` in
+//! `Cargo.toml` leaves this file out of the package. The other tests don't need
+//! the suite.
 
-#![cfg(any(all(feature = "client", feature = "server"), feature = "server-fips"))]
+#![cfg(any(
+    all(feature = "client", feature = "server"),
+    feature = "server-fips",
+    feature = "server-fips-aws-lc"
+))]
 
 #[cfg(feature = "client")]
 #[path = "conformance/clients.rs"]
@@ -29,10 +34,10 @@ use tokio::runtime::Runtime;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
-/// Answers from the reference table.
+/// A PDP that takes its decisions and results from the reference table.
 struct Reference {
     table: Table,
-    /// Whether searches return one page, with a cursor of the table's.
+    /// Whether each search returns one page, with a cursor from the table.
     own_pages: bool,
 }
 
@@ -135,8 +140,8 @@ impl axum::serve::Listener for Tls {
     }
 }
 
-/// Fails if a case failed, if one gave a warning that isn't in `warnings`, or
-/// if one that isn't in `skipped` wasn't run.
+/// Fails if a case failed, if a case that isn't in `warnings` gave a warning, or
+/// if the skipped cases aren't exactly those in `skipped`.
 fn check(report: &Report, warnings: &[&str], skipped: &[&str]) {
     println!("{report}");
     let ids = |verdict| {
@@ -187,20 +192,20 @@ fn the_server_passes() {
     let mut settings = server::Settings::new(url);
     settings.authorization = Some("Bearer reference".to_string());
     settings.ca_pem = Some(authority.pem().to_string());
-    // It opens a hundred connections, and does so only over HTTP.
+    // AR-T11 opens a hundred connections, and runs only over plain HTTP.
     let skipped = ["AR-T11"];
     check(&server::run(&settings).unwrap(), &[], &skipped);
 }
 
-/// Without the proxy that terminates TLS, and with searches that return one
-/// page.
+/// Runs the suite over plain HTTP, as behind a proxy that terminates TLS, with
+/// searches that return one page at a time.
 #[test]
 fn the_server_passes_behind_a_proxy() {
     passes_over_http(true, Limits::default());
 }
 
-/// Section 8.2: a server may return a part of the results, with a token, to a
-/// request without a `page`.
+/// Section 8.2: a server may return only some of the results, with a token for
+/// the next page, even if the request has no `page`.
 #[test]
 fn a_server_with_small_pages_passes() {
     let mut limits = Limits::default();

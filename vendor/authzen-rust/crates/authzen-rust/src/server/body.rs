@@ -1,4 +1,4 @@
-//! Bodies: the one that a response has, and reading that of a request.
+//! The body of a response, and a function that reads the body of a request.
 
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
@@ -15,21 +15,22 @@ use super::Error;
 use super::ErrorCode::{BadRequest, ContentTooLarge};
 use super::pdp::Slot;
 
-/// The most bytes in a frame of a response. What an HTTP server has taken from
-/// the body and not sent yet can't be taken back, so it gets little at a time.
+/// The maximum number of bytes in a frame of a response. The service can't take
+/// back bytes that an HTTP server has received but not yet sent, so each frame
+/// is small.
 const FRAME: usize = 16 * 1024;
 
 /// The body of a response.
 ///
-/// It goes out in frames of up to 16 KiB. The request keeps its places under
+/// The body is sent in frames of up to 16 KiB. The request keeps its places in
 /// [`Limits::max_concurrent_requests`](super::Limits::max_concurrent_requests)
 /// and
 /// [`Limits::max_concurrent_searches`](super::Limits::max_concurrent_searches)
-/// until the last frame and every clone of the body are dropped: an HTTP server
-/// does so when it has sent them, or when the connection is gone. After
-/// [`Limits::response_timeout`](super::Limits::response_timeout) the body gives
-/// up its bytes and its places. The next frame is then an error, so that a PEP
-/// doesn't take the part that it has for the whole.
+/// until the last frame and every clone of the body are dropped. An HTTP server
+/// drops them when it has sent them, or when the connection ends. After
+/// [`Limits::response_timeout`](super::Limits::response_timeout), the body
+/// releases its bytes and its places. The next frame is then an error, so that
+/// a PEP doesn't mistake the part that it received for the whole response.
 #[derive(Clone, Default)]
 pub struct Body {
     shared: Option<Arc<Shared>>,
@@ -37,9 +38,9 @@ pub struct Body {
     sent: usize,
 }
 
-/// What a body, its clones, and the frames of it that aren't sent yet share.
+/// The state that a body, its clones, and its unsent frames share.
 struct Shared {
-    /// `None` after the time for sending.
+    /// `None` once the time for sending has ended.
     content: Mutex<Option<Content>>,
     timer: OnceLock<AbortHandle>,
 }
@@ -49,10 +50,11 @@ struct Content {
     held: Option<Held>,
 }
 
-/// What a request keeps until its response is sent.
+/// The values that a request keeps until its response is sent.
 pub(super) struct Held {
     pub(super) _slot: Slot,
-    /// It can hold a place of the PDP's own.
+    /// The caller. Its type belongs to the PDP, and may hold a place in a limit
+    /// of the PDP's own.
     pub(super) _caller: Arc<dyn Send + Sync>,
 }
 
@@ -63,7 +65,8 @@ impl Shared {
 
     fn give_up(&self) {
         let content = self.content().take();
-        // Dropped without the lock: the caller is a type of the program.
+        // Drops the content after releasing the lock, because the drop runs the
+        // PDP's own code for the caller.
         drop(content);
     }
 }
@@ -76,7 +79,8 @@ impl Drop for Shared {
     }
 }
 
-/// A frame that keeps what the request holds.
+/// A frame of the response. The request keeps its places until the frame is
+/// dropped or the response timeout ends.
 struct Piece {
     bytes: Bytes,
     _shared: Arc<Shared>,
@@ -101,14 +105,14 @@ impl Body {
         }
     }
 
-    /// Keeps `held` until the body is sent, for at most `timeout`.
+    /// Keeps `held` until the body is sent, but at most for `timeout`.
     pub(super) fn hold(&self, held: Held, timeout: Duration) {
         let Some(shared) = &self.shared else { return };
         if let Some(content) = &mut *shared.content() {
             content.held = Some(held);
         }
-        // A task, because an HTTP server doesn't poll the body of a PEP that
-        // doesn't read.
+        // The timeout needs its own task, because an HTTP server doesn't poll
+        // the body if the PEP doesn't read.
         let body = Arc::downgrade(shared);
         let timer = tokio::spawn(async move {
             tokio::time::sleep(timeout).await;
@@ -119,10 +123,12 @@ impl Body {
         let _ = shared.timer.set(timer.abort_handle());
     }
 
-    /// The bytes that aren't sent yet, for example for a log. There are none
-    /// after [`Limits::response_timeout`](super::Limits::response_timeout).
+    /// Returns the bytes that aren't sent yet, for example for a log. After
+    /// [`Limits::response_timeout`](super::Limits::response_timeout), there are
+    /// none.
     ///
-    /// They stay in memory as long as you keep them, outside every limit.
+    /// The bytes stay in memory as long as you keep them, and don't count
+    /// toward any limit.
     pub fn to_bytes(&self) -> Bytes {
         let content = self.shared.as_ref().map(|shared| shared.content());
         let bytes = content.as_ref().and_then(|content| content.as_ref());
@@ -143,7 +149,8 @@ impl Body {
         if held.is_none() {
             return Some(Ok(piece));
         }
-        // A slice would keep the whole body in memory after `give_up`.
+        // Copies a part of the body, because a slice would keep the whole body
+        // in memory after `give_up`.
         let whole = piece.len() == self.len;
         let bytes = if whole {
             piece
@@ -156,7 +163,7 @@ impl Body {
 }
 
 impl fmt::Debug for Body {
-    /// Shows nothing of the response.
+    /// Shows only lengths, and nothing from the response.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Body")
             .field("len", &self.len)
@@ -185,7 +192,7 @@ impl http_body::Body for Body {
     }
 }
 
-/// Reads a whole body of at most `max` bytes.
+/// Reads a whole body. A body of more than `max` bytes is an error.
 pub(super) async fn read<B: http_body::Body>(body: B, max: usize) -> Result<Vec<u8>, Error> {
     let too_large = || {
         Error::new(
@@ -193,20 +200,21 @@ pub(super) async fn read<B: http_body::Body>(body: B, max: usize) -> Result<Vec<
             format!("the body is larger than {max} bytes"),
         )
     };
-    // `Content-Length`, if there is one: refused before anything is read.
+    // If the size is already known to be too large, for example from
+    // `Content-Length`, rejects the body before reading any of it.
     if body.size_hint().lower() > max as u64 {
         return Err(too_large());
     }
     let mut body = pin!(body);
     let mut out = Vec::new();
     loop {
-        // A body that always has a frame ready, for example an empty one, would
-        // never let the timeout end this.
+        // Without this call, a body that always has a frame ready, for example
+        // an empty one, would never let the timeout end this loop.
         tokio::task::coop::consume_budget().await;
         let Some(frame) = poll_fn(|cx| body.as_mut().poll_frame(cx)).await else {
             return Ok(out);
         };
-        // The error is of the connection, and has nothing for the PEP.
+        // The error describes the connection, and isn't useful to the PEP.
         let frame = frame.map_err(|_| Error::new(BadRequest, "the body didn't arrive whole"))?;
         let Ok(mut data) = frame.into_data() else {
             continue;
@@ -232,8 +240,8 @@ mod tests {
 
     const TIMEOUT: Duration = Duration::from_secs(30);
 
-    /// A body of `len` bytes that has the one place of the semaphore, and a
-    /// view of its memory.
+    /// Returns a body of `len` bytes that holds the only place of the
+    /// semaphore, the semaphore, and a weak reference to the body's memory.
     fn body(len: usize) -> (Body, Arc<Semaphore>, std::sync::Weak<Vec<u8>>) {
         struct Watched(Arc<Vec<u8>>);
         impl AsRef<[u8]> for Watched {
@@ -272,7 +280,8 @@ mod tests {
             let (mut body, places, memory) = body(len);
             let mut frames = Vec::new();
             while let Some(bytes) = frame(&mut body) {
-                // Ends where the rest begins.
+                // Checks that the size hint matches the bytes that aren't sent
+                // yet.
                 let rest = body.to_bytes().len();
                 assert_eq!(body.size_hint().exact(), Some(rest as u64));
                 assert!(!body.is_end_stream() || body.size_hint().exact() == Some(0));
@@ -293,7 +302,7 @@ mod tests {
         }
     }
 
-    /// The HTTP server can keep one frame for ever, or never ask for one.
+    /// An HTTP server may keep a frame forever, or never request one.
     #[tokio::test(start_paused = true)]
     async fn a_response_that_nobody_reads_is_given_up() {
         for read in [0, 1, 2] {
@@ -304,7 +313,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(2)).await;
             assert_eq!((places.available_permits(), memory.strong_count()), (1, 0));
             assert!(body.to_bytes().is_empty());
-            // Never a clean end after a part.
+            // A body that was only partly sent must never end without an error.
             assert!(!body.is_end_stream());
             assert_eq!(frame(&mut body), Some(Err(io::ErrorKind::TimedOut)));
             assert_eq!(frame(&mut body), None);
@@ -312,7 +321,7 @@ mod tests {
         }
     }
 
-    /// 1 MB at 40 kB a second, with the default.
+    /// Reads 1 MB at 40 kB a second, with the default timeout.
     #[tokio::test(start_paused = true)]
     async fn a_slow_reader_gets_a_large_page() {
         let timeout = super::super::Limits::default().response_timeout;

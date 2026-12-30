@@ -1,4 +1,4 @@
-//! The types against the examples and rules of sections 5 to 8.
+//! Tests of the types against the examples and rules in sections 5 to 8.
 
 use authzen_rust::{
     Action, ActionSearchRequest, Decision, EntityType, Evaluation, EvaluationRequest,
@@ -11,7 +11,7 @@ fn bytes(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).unwrap()
 }
 
-/// The code and path of an error.
+/// Returns the code and path of the error.
 fn fault<T: std::fmt::Debug>(result: Result<T, ParseError>) -> (ParseErrorCode, String) {
     let error = result.unwrap_err();
     (error.code(), error.path().to_string())
@@ -175,7 +175,7 @@ fn batch() -> Value {
     })
 }
 
-/// The evaluations of a batch in which none is an error.
+/// Returns the evaluations of a batch, and panics if one of them is an error.
 fn whole(request: &EvaluationsRequest) -> Vec<EvaluationRequest> {
     let resolved = request.resolve().unwrap().into_iter();
     resolved.map(Result::unwrap).collect()
@@ -202,10 +202,10 @@ fn defaults_fill_in_and_an_evaluation_replaces_them_whole() {
         resolved[0].context.as_ref().unwrap()["time"],
         "2024-05-31T15:22-07:00"
     );
-    // Nothing of the default action or context is left.
+    // The evaluation keeps nothing of the default action or context.
     assert!(resolved[2].action.properties.is_empty());
     assert!(resolved[2].context.as_ref().unwrap().is_empty());
-    // Shared, not copied.
+    // The evaluations share the default subject instead of copying it.
     assert!(std::sync::Arc::ptr_eq(
         &resolved[0].subject,
         &resolved[1].subject
@@ -234,7 +234,7 @@ fn an_evaluation_without_a_part_is_an_error_of_the_request() {
         ("evaluations", json!({}), WrongType, "evaluations"),
         ("evaluations", json!([[]]), WrongType, "evaluations[0]"),
         ("evaluations", json!([null]), WrongType, "evaluations[0]"),
-        // A default that nothing uses must still be valid.
+        // A default must be valid even if no evaluation uses it.
         (
             "resource",
             json!({ "type": "document" }),
@@ -270,7 +270,7 @@ fn an_evaluation_without_a_part_is_an_error_of_the_request() {
     }
 }
 
-/// Section 11.5 with its errata: `null` for an optional member is accepted.
+/// Section 11.5 with its errata: `null` is accepted for an optional member.
 #[test]
 fn null_for_an_optional_member_is_the_same_as_none() {
     let mut body = evaluation();
@@ -327,7 +327,8 @@ fn null_instead_of_a_default_is_an_error_of_that_evaluation_alone() {
         let mut body = body.clone();
         body["evaluations"][1][name] = json!(null);
         let request = EvaluationsRequest::from_value(body.clone()).unwrap();
-        // Written as it was: without the `null`, a reader takes the default.
+        // The JSON keeps the `null`, because without it a reader would use the
+        // default.
         assert_eq!(serde_json::to_value(&request).unwrap(), body);
         let mut resolved = request.resolve().unwrap();
         assert!(resolved[0].is_ok() && resolved[2].is_ok());
@@ -336,7 +337,7 @@ fn null_instead_of_a_default_is_an_error_of_that_evaluation_alone() {
             (WrongType, format!("evaluations[1].{name}"))
         );
 
-        // Without a default there is no doubt.
+        // If there is no default, `null` means the same as a missing member.
         body.as_object_mut().unwrap().remove(name);
         for item in [0, 2] {
             body["evaluations"][item][name] = body["evaluations"][2][name].clone();
@@ -357,7 +358,7 @@ fn null_instead_of_a_default_is_an_error_of_that_evaluation_alone() {
             assert_eq!(fault(request.resolve()), expected);
         }
     }
-    // A part that the program sets counts, whatever the JSON had.
+    // A part that the program sets replaces the `null` from the JSON.
     body["evaluations"][1]["context"] = json!(null);
     let mut request = EvaluationsRequest::from_value(body).unwrap();
     request.evaluations[1].context = Some(Default::default());
@@ -396,7 +397,8 @@ fn other_options_stay() {
     assert_eq!(serde_json::to_value(&request).unwrap()["options"], options);
 }
 
-/// Two members with one name would make a request that every server refuses.
+/// The strict parser rejects an object with the same member twice, so the
+/// request must contain the semantic only once.
 #[test]
 fn the_semantic_is_written_once() {
     let mut request = EvaluationsRequest::from_value(batch()).unwrap();
@@ -421,8 +423,8 @@ fn three(semantic: Semantic) -> EvaluationsRequest {
         .with_action(Action::new("read"))
 }
 
-/// Every answer of up to four decisions to three evaluations, against the
-/// rule written another way.
+/// Tests every response with zero to four decisions to a batch of three evaluations.
+/// `valid` states the rule in a different way than the library.
 #[test]
 fn a_batch_answer_has_the_length_that_its_semantic_allows() {
     for semantic in [
@@ -493,7 +495,7 @@ fn a_batch_answer_with_another_form_is_an_error() {
             (code, path.to_string())
         );
     }
-    // Section 7.2: a `decision` beside `evaluations` is ignored.
+    // Section 7.2: `decision` is ignored if the response also has `evaluations`.
     let denied = json!({ "decision": true, "evaluations": vec![json!({ "decision": false }); 3] });
     assert!(
         !request
@@ -501,7 +503,7 @@ fn a_batch_answer_with_another_form_is_an_error() {
             .unwrap()
             .any_unconditional_permit()
     );
-    // No answer fits a request that asks nothing.
+    // An empty batch has no permits, so `all_unconditional_permits` returns false.
     let nothing = EvaluationsRequest::default();
     assert!(
         !nothing
@@ -562,7 +564,7 @@ fn searches_ignore_the_id_that_is_searched_for_and_need_the_others() {
         (Missing, "subject.id".into())
     );
 
-    // An action in an Action Search is an unknown member.
+    // In an Action Search, `action` is an unknown member and is ignored.
     let mut with_action = evaluation();
     with_action["action"] = json!(5);
     let request = ActionSearchRequest::from_value(with_action).unwrap();
@@ -613,7 +615,7 @@ fn search_answers_have_only_the_type_asked_for() {
         ]
     );
     assert_eq!(serde_json::to_value(&response).unwrap(), body);
-    // Section 8.3 recommends that `page` is first.
+    // Section 8.3 recommends `page` as the first member.
     assert!(
         serde_json::to_string(&response)
             .unwrap()
@@ -656,7 +658,7 @@ fn search_answers_have_only_the_type_asked_for() {
             "results[0].type",
         ),
         (json!({ "results": ["1"] }), WrongType, "results[0]"),
-        // `next_token` is required. The errata put it into the example of section 8.3.
+        // `next_token` is required. The errata added it to the example in section 8.3.
         (
             json!({ "results": [], "page": { "count": 0 } }),
             Missing,
@@ -699,10 +701,11 @@ fn errors_quote_nothing_of_the_document() {
     assert!(!format!("{error:?}").contains("hunter2"));
 }
 
-/// Also of a response, which the client reads with the same function.
+/// The client reads a decision with [`Decision::from_slice`], so the limit of
+/// 100,000 values also applies to a response.
 #[test]
 fn the_number_of_values_is_limited() {
-    // With the document, `decision`, `context`, and the array itself.
+    // The document, `decision`, `context`, and the array itself also count as values.
     for (zeros, right) in [(99_996, true), (99_997, false)] {
         let body = bytes(&json!({ "decision": true, "context": { "a": vec![0; zeros] } }));
         match Decision::from_slice(&body) {

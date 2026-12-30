@@ -50,7 +50,7 @@ pub struct Subject {
     pub r#type: String,
     /// The identifier, unique within the type.
     pub id: String,
-    /// More attributes. Left out of the JSON if there are none.
+    /// More attributes. The JSON omits the member if there are none.
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub properties: Properties,
 }
@@ -65,12 +65,12 @@ pub struct Resource {
     pub r#type: String,
     /// The identifier, unique within the type.
     pub id: String,
-    /// More attributes. Left out of the JSON if there are none.
+    /// More attributes. The JSON omits the member if there are none.
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub properties: Properties,
 }
 
-/// What the subject wants to do ([section 5.3]).
+/// The operation that the subject wants to perform ([section 5.3]).
 ///
 /// [section 5.3]: https://openid.net/specs/authorization-api-1_0.html#section-5.3
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -78,7 +78,7 @@ pub struct Resource {
 pub struct Action {
     /// The name of the action, for example `read`.
     pub name: String,
-    /// More attributes. Left out of the JSON if there are none.
+    /// More attributes. The JSON omits the member if there are none.
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub properties: Properties,
 }
@@ -88,7 +88,7 @@ properties!(Resource);
 properties!(Action);
 
 impl Subject {
-    /// A subject without properties.
+    /// Returns a subject without properties.
     pub fn new(r#type: impl Into<String>, id: impl Into<String>) -> Subject {
         Subject {
             r#type: r#type.into(),
@@ -110,7 +110,7 @@ impl Subject {
 }
 
 impl Resource {
-    /// A resource without properties.
+    /// Returns a resource without properties.
     pub fn new(r#type: impl Into<String>, id: impl Into<String>) -> Resource {
         Resource {
             r#type: r#type.into(),
@@ -132,7 +132,7 @@ impl Resource {
 }
 
 impl Action {
-    /// An action without properties.
+    /// Returns an action without properties.
     pub fn new(name: impl Into<String>) -> Action {
         Action {
             name: name.into(),
@@ -153,9 +153,9 @@ impl Action {
 
 /// An Access Evaluation request ([section 6.1]).
 ///
-/// The parts are in an [`Arc`] because the evaluations of a batch share their
-/// defaults. Without that, a small request with many evaluations could fill
-/// the memory with copies.
+/// Each part is in an [`Arc`] because the evaluations of a batch share their
+/// defaults. If each evaluation had its own copy, a small request with many
+/// evaluations could fill the memory.
 ///
 /// ```
 /// use authzen_rust::{Action, EvaluationRequest, Resource, Subject};
@@ -174,7 +174,7 @@ impl Action {
 pub struct EvaluationRequest {
     /// The principal.
     pub subject: Arc<Subject>,
-    /// What the subject wants to do.
+    /// The operation that the subject wants to perform.
     pub action: Arc<Action>,
     /// The target of the action.
     pub resource: Arc<Resource>,
@@ -184,7 +184,7 @@ pub struct EvaluationRequest {
 }
 
 impl EvaluationRequest {
-    /// A request without context.
+    /// Returns a request without context.
     pub fn new(
         subject: impl Into<Arc<Subject>>,
         action: impl Into<Arc<Action>>,
@@ -222,7 +222,7 @@ impl EvaluationRequest {
     }
 }
 
-/// The answer to an access request ([section 5.5]).
+/// The response to an access request ([section 5.5]).
 ///
 /// [section 5.5]: https://openid.net/specs/authorization-api-1_0.html#section-5.5
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -231,14 +231,14 @@ impl EvaluationRequest {
 pub struct Decision {
     /// `true` permits the request, and `false` denies it.
     pub decision: bool,
-    /// More about the decision, such as reasons and obligations. Its content
-    /// is between the PDP and the PEP.
+    /// More information about the decision, such as reasons and obligations.
+    /// The PDP and the PEP agree on its content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<Context>,
 }
 
 impl From<bool> for Decision {
-    /// `true` is a [permit](Decision::permit), and `false` a
+    /// Converts `true` to a [permit](Decision::permit), and `false` to a
     /// [denial](Decision::deny).
     fn from(permitted: bool) -> Decision {
         if permitted {
@@ -250,7 +250,7 @@ impl From<bool> for Decision {
 }
 
 impl Decision {
-    /// `true`, without context.
+    /// Returns a permit without context.
     pub fn permit() -> Decision {
         Decision {
             decision: true,
@@ -258,7 +258,7 @@ impl Decision {
         }
     }
 
-    /// `false`, without context.
+    /// Returns a denial without context.
     pub fn deny() -> Decision {
         Decision {
             decision: false,
@@ -272,7 +272,8 @@ impl Decision {
         self
     }
 
-    /// `false`, with `context.error` as in the example of [section 7.2.1].
+    /// Returns a denial with `context.error`, as in the example of [section
+    /// 7.2.1].
     ///
     /// [section 7.2.1]: https://openid.net/specs/authorization-api-1_0.html#section-7.2.1
     pub fn error(status: u16, message: &str) -> Decision {
@@ -284,15 +285,16 @@ impl Decision {
         Decision::deny().with_context(context)
     }
 
-    /// Whether the request is permitted, with or without context. If there is
-    /// a [`context`](Self::context), read it: it can carry obligations.
+    /// Returns whether the request is permitted, with or without context. If
+    /// there is a [`context`](Self::context), read it, because it can contain
+    /// obligations.
     #[must_use]
     pub fn is_permit(&self) -> bool {
         self.decision
     }
 
-    /// Whether the request is permitted and the decision has no context, or an
-    /// empty one.
+    /// Returns whether the request is permitted and the decision has no
+    /// context, or an empty one.
     #[must_use]
     pub fn is_unconditional_permit(&self) -> bool {
         self.decision && self.context.as_ref().is_none_or(Map::is_empty)

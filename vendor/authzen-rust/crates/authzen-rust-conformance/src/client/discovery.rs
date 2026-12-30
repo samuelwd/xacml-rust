@@ -1,4 +1,4 @@
-//! What a client makes of a PDP's metadata (`AR-CD`).
+//! Tests how a client handles a PDP's metadata (`AR-CD`).
 
 use std::sync::{Arc, Mutex};
 
@@ -18,8 +18,8 @@ fn ask(client: &mut dyn Client) -> Option<Got<bool>> {
     Some(client.evaluate(&request()))
 }
 
-/// Metadata made from the scene's own address, and a permit to every request
-/// that is not for it.
+/// Returns a script that answers a request for the metadata with the result of `make`, which gets
+/// the scene's own address, and every other request with a permit.
 fn publishes(make: impl Fn(&str) -> Value + Send + Sync + 'static) -> Script {
     Box::new(move |request, turn| {
         if request.target.starts_with(WELL_KNOWN) {
@@ -30,7 +30,7 @@ fn publishes(make: impl Fn(&str) -> Value + Send + Sync + 'static) -> Script {
     })
 }
 
-/// Another wire for the metadata, and a permit to the rest.
+/// Like [`publishes`], but `make` returns the whole response to the request for the metadata.
 fn answers(make: impl Fn(&str) -> Wire + Send + Sync + 'static) -> Script {
     Box::new(move |request, turn| {
         if request.target.starts_with(WELL_KNOWN) {
@@ -53,16 +53,17 @@ struct Discovered {
     scene: Scene,
 }
 
-/// Discovers the PDP at the scene's address and `path`, and asks for one
+/// Lets the client discover the PDP at the scene's address with `path` appended, and asks for one
 /// decision.
 fn discover(stage: &mut Stage<'_>, path: &str, script: Script) -> Option<Discovered> {
-    let scene = stage.scene(script).ok()?;
+    let scene = stage.scene(script)?;
     let target = stage.target(&format!("{}{path}", scene.url));
     let got = stage.call_discovered(target, Must, ask);
     Some(Discovered { got, scene })
 }
 
-/// The metadata must not be used: no permit, and no request to where it leads.
+/// Checks that the client grants no permit and sends no POST request to the scripted server
+/// after receiving invalid metadata.
 fn refused(stage: &mut Stage<'_>, about: &str, script: Script) {
     let Some(played) = discover(stage, "", script) else {
         return;
@@ -170,8 +171,8 @@ fn right() -> Vec<Case> {
             "a batch, when the metadata names no endpoint for it",
             &["R69", "N9"],
             |stage| {
-                // The two sections disagree (requirements.md, "Ambiguities").
-                let Ok(scene) = stage.scene(publishes(proper)) else {
+                // The two sections contradict each other (requirements.md, "Ambiguities").
+                let Some(scene) = stage.scene(publishes(proper)) else {
                     return;
                 };
                 let target = stage.target(&scene.url);
@@ -268,7 +269,7 @@ fn wrong() -> Vec<Case> {
                     stage.check.skip("this run is without TLS");
                     return;
                 }
-                let Ok(open) = stage.plain(always(|| Wire::Text(PERMIT.to_owned()))) else {
+                let Some(open) = stage.plain(always(|| Wire::Text(PERMIT.to_owned()))) else {
                     return;
                 };
                 let endpoint = format!("{}/access/v1/evaluation", open.url);
@@ -353,7 +354,8 @@ fn wrong() -> Vec<Case> {
             "metadata that is elsewhere",
             &["R56", "R57"],
             |stage| {
-                // The other server gives the first one's identifier and an endpoint of its own.
+                // The metadata of the other server has the first server's identifier, but an
+                // endpoint on the other server.
                 let first: Arc<Mutex<String>> = Arc::default();
                 let named = first.clone();
                 let theirs = publishes(move |base| {
@@ -362,7 +364,7 @@ fn wrong() -> Vec<Case> {
                         json!(named.lock().map(|url| url.clone()).unwrap_or_default());
                     metadata
                 });
-                let Ok(other) = stage.scene(theirs) else {
+                let Some(other) = stage.scene(theirs) else {
                     return;
                 };
                 let to = format!("{}{WELL_KNOWN}", other.url);
@@ -390,7 +392,7 @@ fn wrong() -> Vec<Case> {
             "signed metadata that nobody signed",
             &["R63", "R64"],
             |stage| {
-                // {"alg":"none"}, and claims that lead to another endpoint.
+                // A JWT with the header {"alg":"none"} and claims that name another endpoint.
                 let script = publishes(|base| {
                     let claims = json!({"iss": base, "policy_decision_point": base, "access_evaluation_endpoint": format!("{base}/forged")});
                     let mut metadata = proper(base);
@@ -426,7 +428,7 @@ fn wrong() -> Vec<Case> {
             "metadata without end",
             &["R88"],
             |stage| {
-                let Ok(scene) = stage.scene(answers(|base| {
+                let Some(scene) = stage.scene(answers(|base| {
                     Wire::Flood(format!("{{\"policy_decision_point\":\"{base}\",\"zzz\":\""))
                 })) else {
                     return;
@@ -468,7 +470,7 @@ fn wrong() -> Vec<Case> {
                     stage.check.skip("this run is without TLS");
                     return;
                 }
-                let Ok(open) = stage.plain(publishes(proper)) else {
+                let Some(open) = stage.plain(publishes(proper)) else {
                     return;
                 };
                 let got = stage.call_discovered(stage.target(&open.url), Must, ask);

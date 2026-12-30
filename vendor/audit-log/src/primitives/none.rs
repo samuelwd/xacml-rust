@@ -1,6 +1,6 @@
-//! Placeholders for a build with neither `digests` nor `fips`. `lib.rs` refuses that build
-//! with a `compile_error!`. Without these placeholders, the compiler would also report every
-//! use of the missing functions.
+//! Placeholders for a build with none of the features `digests`, `fips`, and `fips-aws-lc`.
+//! `lib.rs` refuses that build with a `compile_error!`. Without these placeholders, the compiler
+//! would also report every use of the missing functions.
 
 use std::convert::Infallible;
 

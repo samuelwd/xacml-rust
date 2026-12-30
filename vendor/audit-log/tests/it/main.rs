@@ -19,6 +19,9 @@ mod forward;
 mod http;
 mod loss;
 mod notices;
+// The tests run `openssl`, and compare with `fips-aws-lc`, which needs Linux.
+#[cfg(all(target_os = "linux", feature = "http", feature = "syslog-tls"))]
+mod peers;
 mod queue;
 mod released;
 // On other systems, the certificates aren't files that a test can hide.

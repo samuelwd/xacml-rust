@@ -1,6 +1,5 @@
 //! Receivers for the tests: TCP, TLS, and HTTP on this machine, and logs that send to them.
-//! The TLS and HTTP receivers are only built with the features for them, which can't be
-//! combined with `fips`.
+//! The TLS and HTTP receivers are only built with the features for them.
 
 #[cfg(feature = "http")]
 use std::io::{BufRead as _, BufReader};
@@ -28,6 +27,13 @@ impl<T: Read + Write + Send> Stream for T {}
 pub type Tls = Arc<rustls::ServerConfig>;
 #[cfg(not(any(feature = "http", feature = "syslog-tls")))]
 pub type Tls = std::convert::Infallible;
+
+/// The algorithms and the versions of TLS that a server has.
+#[cfg(any(feature = "http", feature = "syslog-tls"))]
+pub type Only = (
+    rustls::crypto::CryptoProvider,
+    &'static [&'static rustls::SupportedProtocolVersion],
+);
 
 /// Sets short retry delays, and lingers for 100 ms so that waiting records go in one batch.
 pub fn quick(destination: Destination) -> Destination {
@@ -102,9 +108,18 @@ impl Certificates {
 
     /// Writes `<name>.pem` and `<name>.key`.
     pub fn issue(&self, name: &str, host: &str) {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let params = rcgen::CertificateParams::new(vec![host.to_owned()]).unwrap();
-        let certificate = params.signed_by(&key, &self.issuer).unwrap();
+        self.issue_for(name, host, &rcgen::KeyPair::generate().unwrap());
+    }
+
+    /// Writes `<name>.pem` and `<name>.key` for this key.
+    pub fn issue_for(&self, name: &str, host: &str, key: &rcgen::KeyPair) {
+        let mut params = rcgen::CertificateParams::new(vec![host.to_owned()]).unwrap();
+        // The default name is also that of the authority, so OpenSSL would take the certificate
+        // for a self-signed one.
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, host);
+        let certificate = params.signed_by(key, &self.issuer).unwrap();
         std::fs::write(self.path(&format!("{name}.pem")), certificate.pem()).unwrap();
         std::fs::write(self.path(&format!("{name}.key")), key.serialize_pem()).unwrap();
     }
@@ -114,8 +129,21 @@ impl Certificates {
     pub fn server(&self, host: &str, asks: bool) -> Arc<rustls::ServerConfig> {
         self.serve_with(
             rcgen::CertificateParams::new(vec![host.to_owned()]).unwrap(),
+            &rcgen::KeyPair::generate().unwrap(),
             asks,
+            (
+                rustls::crypto::aws_lc_rs::default_provider(),
+                rustls::ALL_VERSIONS,
+            ),
         )
+    }
+
+    /// Returns the settings of a server for `localhost` with this key, and with only these
+    /// algorithms and versions of TLS.
+    #[cfg(all(feature = "http", feature = "syslog-tls"))]
+    pub fn server_with(&self, key: &rcgen::KeyPair, asks: bool, only: Only) -> Tls {
+        let params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]);
+        self.serve_with(params.unwrap(), key, asks, only)
     }
 
     /// Returns the settings of a server with an expired certificate.
@@ -126,19 +154,22 @@ impl Certificates {
             rcgen::date_time_ymd(2020, 1, 1),
             rcgen::date_time_ymd(2021, 1, 1),
         );
-        self.serve_with(params, false)
+        let key = rcgen::KeyPair::generate().unwrap();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        self.serve_with(params, &key, false, (provider, rustls::ALL_VERSIONS))
     }
 
     fn serve_with(
         &self,
         params: rcgen::CertificateParams,
+        key: &rcgen::KeyPair,
         asks: bool,
+        (provider, versions): Only,
     ) -> Arc<rustls::ServerConfig> {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let certificate = params.signed_by(&key, &self.issuer).unwrap();
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let certificate = params.signed_by(key, &self.issuer).unwrap();
+        let provider = Arc::new(provider);
         let builder = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider));
-        let builder = builder.with_safe_default_protocol_versions().unwrap();
+        let builder = builder.with_protocol_versions(versions).unwrap();
         let builder = if asks {
             let mut roots = rustls::RootCertStore::empty();
             roots.add(self.ca.der().clone()).unwrap();
@@ -160,12 +191,24 @@ impl Certificates {
     }
 }
 
+/// Listens on a free port of 127.0.0.1. Skips a port on which another program listens at `::1`,
+/// because senders to `localhost` try `::1` first and would reach that program.
+pub fn bind() -> TcpListener {
+    loop {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if TcpStream::connect(("::1", port)).is_err() {
+            return listener;
+        }
+    }
+}
+
 /// Listens on a free port, and calls a function for each connection in a new thread.
 pub fn listen(
     tls: Option<Tls>,
     serve: impl Fn(Box<dyn Stream>) + Send + Sync + 'static,
 ) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind();
     let address = listener.local_addr().unwrap();
     let serve = Arc::new(serve);
     std::thread::spawn(move || {

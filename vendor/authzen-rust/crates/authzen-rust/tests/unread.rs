@@ -1,7 +1,12 @@
-//! PEPs that don't read what they asked for, with axum. A program of its own,
-//! because it measures the memory of the process.
+//! Tests with axum of PEPs that don't read the responses to their requests.
+//! This is a separate test program, because it measures the memory of the
+//! process.
 
-#![cfg(any(feature = "server", feature = "server-fips"))]
+#![cfg(any(
+    feature = "server",
+    feature = "server-fips",
+    feature = "server-fips-aws-lc"
+))]
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +17,7 @@ use authzen_rust::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// Every page has 1,000 results of 5 kB.
+/// A PDP whose search returns 1,000 results of 5 kB each.
 struct Large;
 
 impl Pdp for Large {
@@ -65,12 +70,13 @@ fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-/// The status of each of `count` searches on one HTTP/2 connection, whose
-/// windows have no room for any byte of a body. Whether it is 200.
+/// Sends `count` searches on one HTTP/2 connection whose flow-control windows
+/// allow no body bytes. Returns the connection, and whether the status of each
+/// response is 200.
 async fn without_window(address: &str, count: u32) -> (TcpStream, Vec<bool>) {
     let mut stream = TcpStream::connect(address).await.unwrap();
     let mut hello = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
-    // SETTINGS_INITIAL_WINDOW_SIZE is 0.
+    // Sets SETTINGS_INITIAL_WINDOW_SIZE to 0.
     hello.extend(frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]));
     stream.write_all(&hello).await.unwrap();
     let mut head = Vec::new();
@@ -81,7 +87,7 @@ async fn without_window(address: &str, count: u32) -> (TcpStream, Vec<bool>) {
         (":path", SEARCH),
         ("content-type", "application/json"),
     ] {
-        // A literal that isn't indexed (RFC 7541, section 6.2.2).
+        // A literal header field without indexing (RFC 7541, section 6.2.2).
         head.extend([0, name.len() as u8]);
         head.extend(name.as_bytes());
         head.push(value.len() as u8);
@@ -101,7 +107,7 @@ async fn without_window(address: &str, count: u32) -> (TcpStream, Vec<bool>) {
             stream.read_exact(&mut payload).await.unwrap();
             assert_ne!(start[3], 0, "a body without a window");
             if start[3] == 1 {
-                // `:status: 200` is the entry 8 of the static table.
+                // `:status: 200` is entry 8 of the static table.
                 statuses.push(payload[0] == 0x88);
                 break;
             }
@@ -110,8 +116,9 @@ async fn without_window(address: &str, count: u32) -> (TcpStream, Vec<bool>) {
     (stream, statuses)
 }
 
-/// One search over HTTP/1.1, whose response is read after `wait`: the length
-/// that it says, and what arrived.
+/// Sends one search over HTTP/1.1, and reads the response after `wait`. Returns
+/// the length in its `content-length` header, and the number of body bytes that
+/// arrived.
 async fn over_http1(address: &str, wait: Duration) -> (usize, usize) {
     let mut stream = TcpStream::connect(address).await.unwrap();
     let body = body();
@@ -123,7 +130,7 @@ async fn over_http1(address: &str, wait: Duration) -> (usize, usize) {
     stream.write_all(request.as_bytes()).await.unwrap();
     tokio::time::sleep(wait).await;
     let mut response = Vec::new();
-    // An error is one way for a connection to end.
+    // The server may end the connection with an error.
     let _ = stream.read_to_end(&mut response).await;
     let end = response.windows(4).position(|four| four == b"\r\n\r\n");
     let head = String::from_utf8_lossy(&response[..end.unwrap()]).to_lowercase();
@@ -157,7 +164,8 @@ async fn unread_responses_have_a_limit_in_memory_and_in_time() {
     let app = axum::Router::new().fallback_service(service);
     tokio::spawn(async move { axum::serve(listener, app).await });
 
-    // One that is read. Its memory is there for the next ones.
+    // The first response is read completely. Later responses can reuse its
+    // memory.
     let (length, arrived) = over_http1(&address, Duration::ZERO).await;
     assert!(length > 5_000_000 && arrived == length);
 
@@ -168,21 +176,23 @@ async fn unread_responses_have_a_limit_in_memory_and_in_time() {
         let (connection, statuses) = without_window(&address, 20).await;
         connections.push(connection);
         let made = statuses.iter().filter(|made| **made).count();
-        // Without time to give one up, only the first two have an answer.
+        // Before `TIMEOUT`, the server drops no response, so only the first two
+        // searches get a 200.
         if begun.elapsed() < TIMEOUT {
             assert_eq!(made, if number == 0 { 2 } else { 0 }, "{number}");
         }
     }
-    // Without the limit it's 400 MB.
+    // Without the limit, the responses would take 400 MB.
     let grown = memory().saturating_sub(before) / MIB;
     assert!(grown < 60, "{grown} MiB for two responses of 5 MB");
 
-    // The PEP that doesn't read loses its places, though it is still there.
+    // After the response timeout, the unread responses no longer count toward
+    // `max_concurrent_searches`, although their connections are still open.
     tokio::time::sleep(TIMEOUT + Duration::from_millis(500)).await;
     let (length, arrived) = over_http1(&address, Duration::ZERO).await;
     assert_eq!(length, arrived);
 
-    // A part of a response is never taken for the whole.
+    // A client can see that a partial response isn't complete.
     let (length, arrived) = over_http1(&address, TIMEOUT + Duration::from_secs(1)).await;
     assert!(arrived < length, "{arrived} of {length}");
 }

@@ -95,7 +95,8 @@ pub(crate) struct Sender {
     json: bool,
     /// The members of each event other than `time` and `event`.
     metadata: Map<String, Value>,
-    /// The ID by which Splunk keeps the acknowledgments of different senders apart.
+    /// The ID by which Splunk keeps the acknowledgments of different senders apart. `prepare`
+    /// sets it.
     channel: String,
     pending: Option<Pending>,
 }
@@ -107,10 +108,7 @@ impl Sender {
             settings,
             json: true,
             metadata: Map::new(),
-            channel: Ids::new()
-                .unwrap_or_else(|unready| unready.never())
-                .next()
-                .to_string(),
+            channel: String::new(),
             pending: None,
         }
     }
@@ -192,6 +190,8 @@ impl Transport for Sender {
             .into_iter()
             .filter_map(|(name, value)| Some((name.to_owned(), value?.into())));
         self.metadata = members.collect();
+        let ids = Ids::new().map_err(|unready| unready.to_string())?;
+        self.channel = ids.next().to_string();
         self.client.prepare()
     }
 

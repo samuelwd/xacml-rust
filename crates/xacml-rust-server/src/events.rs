@@ -20,6 +20,8 @@ use crate::log::Repeated;
 use crate::metrics::Metrics;
 
 pub(crate) enum Event<'t> {
+    /// The program is a FIPS build, and contains the FIPS module.
+    Fips,
     /// The server listens for requests of the kind `what`.
     Listens {
         what: &'static str,
@@ -166,6 +168,7 @@ impl Events {
             }
             Event::Refused(refusal) => self.refused(refusal),
             Event::Decided(decision) => decided(decision),
+            Event::Fips => info!("all cryptography uses AWS-LC's FIPS module"),
             Event::Stops => info!("stopping"),
             Event::CutOff { connections } => warn!(connections, "open connections are closed"),
         }

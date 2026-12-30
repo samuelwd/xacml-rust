@@ -1,8 +1,9 @@
-//! A PDP with the fixture of the AuthZEN certification scenario, and with each
-//! kind of authentication that the plans of the OpenID conformance suite have.
+//! A PDP with the fixture of the AuthZEN certification scenario. It supports
+//! each kind of authentication in the plans of the OpenID conformance suite.
 //! `conformance/openid/run.sh` runs the suite against it.
 //!
-//! Not for anything else: its credentials are arguments.
+//! Use this program only for tests, because it takes its credentials as
+//! command-line arguments.
 
 mod fault;
 mod fixture;
@@ -51,7 +52,7 @@ usage: certification-pdp [option value]...
   --fault <name>          answers wrongly on purpose, in one of the ways that
                           src/fault.rs lists";
 
-/// Set on a connection whose client certificate is valid.
+/// Marks the requests of a connection whose client certificate is valid.
 #[derive(Clone, Copy)]
 struct TrustedCertificate;
 
@@ -220,7 +221,8 @@ impl Settings {
 
     fn service(&self) -> Result<PdpService<FixturePdp>, AnyError> {
         let mut limits = Limits::default();
-        // The searches here take no longer than an evaluation.
+        // A search in this PDP only filters a few entities in memory, so
+        // searches need no lower limit than other requests.
         limits.max_concurrent_searches = limits.max_concurrent_requests;
         let mut service = PdpService::builder(FixturePdp {
             credentials: self.credentials()?,
@@ -243,7 +245,8 @@ impl Settings {
         Ok(service.build()?)
     }
 
-    /// The metadata as a JWT ([section 9.1.3]). `iss` is the identifier.
+    /// Returns the metadata as a signed JWT ([section 9.1.3]). `iss` is the
+    /// identifier.
     ///
     /// [section 9.1.3]: https://openid.net/specs/authorization-api-1_0.html#section-9.1.3
     fn sign(&self, identifier: &str, key: &[u8]) -> Result<String, AnyError> {
@@ -272,8 +275,9 @@ impl Settings {
             Some(file) => {
                 let mut roots = RootCertStore::empty();
                 roots.add(CertificateDer::from_pem_file(file)?)?;
-                // Metadata needs no credentials, so a request without a
-                // certificate gets its 401 from the PDP.
+                // The metadata needs no credentials, so TLS accepts a client
+                // without a certificate. The PDP returns the 401 for its other
+                // requests.
                 config.with_client_cert_verifier(
                     WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
                         .allow_unauthenticated()
@@ -304,7 +308,8 @@ async fn serve(
         }
         request
     };
-    // An error is a client that went away, or that didn't speak HTTP.
+    // An error concerns only this connection. For example, the client closed it
+    // or didn't send valid HTTP.
     let _ = match fault {
         None => {
             let answer = |request| service.call(marked(request));
@@ -326,7 +331,8 @@ async fn main() -> Result<(), AnyError> {
     println!("listening on {address}");
     loop {
         let Ok((stream, _)) = listener.accept().await else {
-            // For example, too many open files.
+            // This can happen if the process has too many open files, for
+            // example.
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             continue;
         };

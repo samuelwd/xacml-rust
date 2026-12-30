@@ -1,5 +1,5 @@
-//! What a client makes of the connection itself (`AR-CT`): certificates,
-//! answers that nobody asked for, and heads without end.
+//! Tests how a client handles the connection itself (`AR-CT`): certificates,
+//! unsolicited responses, and response headers that never end.
 
 use std::{sync::Arc, time::Duration};
 
@@ -14,15 +14,16 @@ use crate::report::Weight::{Must, Should};
 
 const DENY: &str = r#"{"decision":false}"#;
 
-/// Asks twice, one after the other, with the same client.
+/// Makes two calls in succession with the same client.
 fn twice(client: &mut dyn Client) -> Option<Got<Vec<Got<bool>>>> {
     let first = ask(client)?;
     let second = ask(client)?;
     Some(Ok(vec![first, second]))
 }
 
-/// A server that the client can reach, trust the authority of, and still must
-/// not talk to.
+/// Checks that the client sends no request and grants no permit if the server has no TLS or its
+/// certificate isn't valid, even if the client trusts the authority that signed it. `tls` returns
+/// the TLS configuration of the server.
 fn untrusted(
     stage: &mut Stage<'_>,
     about: &str,
@@ -32,7 +33,8 @@ fn untrusted(
         stage.check.skip("this run is without TLS");
         return;
     }
-    let Ok(scene) = stage.scene_with(tls(stage), always(|| Wire::Text(PERMIT.to_owned()))) else {
+    let tls = tls(stage);
+    let Some(scene) = stage.scene_with(tls, always(|| Wire::Text(PERMIT.to_owned()))) else {
         return;
     };
     let target = stage.target(&scene.url.replacen("http://", "https://", 1));
@@ -80,7 +82,8 @@ pub(super) fn cases() -> Vec<Case> {
             "an answer that nobody asked for, before the next request",
             &["R13", "N11"],
             |stage| {
-                // A deny, and behind it a permit; every later connection has a deny.
+                // The first connection sends a deny and then an unsolicited permit.
+                // Every later connection sends a deny.
                 let script = Box::new(|_: &_, turn: &super::scene::Turn<'_>| {
                     if turn.number == 0 {
                         Wire::Kept(vec![DENY.to_owned(), PERMIT.to_owned()], true)

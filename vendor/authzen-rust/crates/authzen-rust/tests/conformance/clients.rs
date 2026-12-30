@@ -1,4 +1,4 @@
-//! The suite against the client and the blocking client.
+//! Runs the suite against the client and the blocking client.
 
 use std::sync::Arc;
 
@@ -52,8 +52,8 @@ fn values<T: Serialize>(found: Vec<T>) -> Vec<Value> {
     found.into_iter().map(value).collect()
 }
 
-/// All results of a search, by a function that is the same for the three
-/// types of request.
+/// Parses the request as the type for `$kind`, passes it to `$all`, and returns
+/// all results of the search.
 macro_rules! search {
     ($kind:expr, $request:expr, $all:expr) => {
         match $kind {
@@ -165,7 +165,7 @@ impl client::Client for SyncClient {
     }
 }
 
-/// The cases of signed metadata, which a build without the feature can't run.
+/// The cases that need the feature `signed-metadata`, and are skipped without it.
 #[cfg(feature = "signed-metadata")]
 const UNSIGNED: [&str; 0] = [];
 #[cfg(not(feature = "signed-metadata"))]
@@ -173,9 +173,10 @@ const UNSIGNED: [&str; 8] = [
     "AR-CD20", "AR-CD21", "AR-CD22", "AR-CD23", "AR-CD24", "AR-CD25", "AR-CD26", "AR-CD27",
 ];
 
-/// The server closes a connection between two requests. The runtime of
-/// `AsyncClient` has threads that notice it, but on a busy machine the second
-/// request can be on its way before, and the client doesn't send it again.
+/// Cases whose result can depend on timing. In AR-CT05, the server closes a
+/// connection between two requests. The runtime threads of `AsyncClient` usually
+/// notice this before the second request. On a busy machine, the client can send
+/// that request first, and it doesn't repeat it.
 const RACES: [&str; 1] = ["AR-CT05"];
 
 #[test]
@@ -184,7 +185,8 @@ fn the_client_passes() {
     check(&report, &RACES, &UNSIGNED);
 }
 
-/// Without a warning: the thread of the client also runs between two calls.
+/// `RACES` isn't needed here: the thread of the blocking client also runs between
+/// two calls.
 #[test]
 fn the_blocking_client_passes() {
     let report = client::run(Arc::new(Sync), &Settings::default()).unwrap();

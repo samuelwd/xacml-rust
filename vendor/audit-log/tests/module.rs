@@ -10,6 +10,7 @@
 #[allow(dead_code)]
 mod common;
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -311,7 +312,18 @@ fn a_chained_file_waits() {
         (2, 6)
     );
     turn();
-    let running = log();
+    // The thread that couldn't write in time ends after `shutdown` has returned, and holds the
+    // file until then.
+    let mut started = None;
+    wait("the file", || {
+        let to = Destination::file(LogFile::new(&path).chain());
+        started = match builder().to(to).start() {
+            Err(StartError::Open(_, error)) if error.kind() == ErrorKind::ResourceBusy => None,
+            other => Some(other.unwrap()),
+        };
+        started.is_some()
+    });
+    let running = started.unwrap();
     give(&running, 8..9);
     assert_eq!(running.shutdown(LONG).records, 0);
     assert_eq!(lines(), 7);

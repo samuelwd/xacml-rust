@@ -1,33 +1,66 @@
-//! The only module that calls cryptography libraries, for SHA-256, HMAC-SHA-256, and random
-//! numbers. The exception is TLS, in the features `http` and `syslog-tls`.
+//! The only module that calls cryptography libraries: for SHA-256, HMAC-SHA-256, and random
+//! numbers, and in `tls` for the algorithms that rustls uses.
 //!
-//! Two implementations have the same functions: `digests` uses the RustCrypto crates, and
-//! `fips` uses an OpenSSL FIPS module. Only the functions of `fips` can return an error.
+//! Three implementations have the same functions: `digests` uses the RustCrypto crates, `fips`
+//! uses an OpenSSL FIPS module, and `aws_lc` (the feature `fips-aws-lc`) uses the FIPS module of
+//! AWS-LC. The functions of `digests` never return an error.
 
-#[cfg(all(feature = "digests", not(feature = "fips")))]
+// `lib.rs` refuses a build with two of the features. The conditions here still select one
+// implementation, so that the compiler reports no other errors.
+#[cfg(all(feature = "fips-aws-lc", not(feature = "fips")))]
+mod aws_lc;
+#[cfg(all(
+    feature = "digests",
+    not(any(feature = "fips", feature = "fips-aws-lc"))
+))]
 mod digests;
+#[cfg(all(test, any(feature = "fips", feature = "fips-aws-lc")))]
+mod fault;
 #[cfg(feature = "fips")]
 mod fips;
-#[cfg(all(test, feature = "fips", feature = "forward"))]
+#[cfg(all(
+    test,
+    any(feature = "fips", feature = "fips-aws-lc"),
+    feature = "forward"
+))]
 mod lost;
-#[cfg(not(any(feature = "digests", feature = "fips")))]
+#[cfg(not(any(feature = "digests", feature = "fips", feature = "fips-aws-lc")))]
 mod none;
+#[cfg(any(feature = "http", feature = "syslog-tls"))]
+pub(crate) mod tls;
 
 use std::fmt;
 use std::io;
 
-#[cfg(all(feature = "digests", not(feature = "fips")))]
+#[cfg(all(feature = "fips-aws-lc", not(feature = "fips")))]
+use aws_lc::Why;
+#[cfg(all(feature = "fips-aws-lc", not(feature = "fips")))]
+pub(crate) use aws_lc::{MacKey, Scatter, ready, sha256};
+#[cfg(all(
+    feature = "digests",
+    not(any(feature = "fips", feature = "fips-aws-lc"))
+))]
 use digests::Why;
-#[cfg(all(feature = "digests", not(feature = "fips")))]
+#[cfg(all(
+    feature = "digests",
+    not(any(feature = "fips", feature = "fips-aws-lc"))
+))]
 pub(crate) use digests::{MacKey, Scatter, ready, sha256};
 #[cfg(feature = "fips")]
 use fips::Why;
 #[cfg(feature = "fips")]
 pub(crate) use fips::{MacKey, Scatter, ready, sha256};
-#[cfg(not(any(feature = "digests", feature = "fips")))]
+#[cfg(not(any(feature = "digests", feature = "fips", feature = "fips-aws-lc")))]
 use none::Why;
-#[cfg(not(any(feature = "digests", feature = "fips")))]
+#[cfg(not(any(feature = "digests", feature = "fips", feature = "fips-aws-lc")))]
 pub(crate) use none::{MacKey, Scatter, ready, sha256};
+
+/// Says that the FIPS module of this build can't be used, without the reason.
+pub(crate) const UNUSABLE: &str = if cfg!(feature = "fips-aws-lc") {
+    "the AWS-LC FIPS module can't be used"
+} else {
+    "the OpenSSL FIPS module can't be used"
+};
 
 /// The error that the FIPS module can't be used, with the reason.
 #[derive(Debug, Clone)]
@@ -35,20 +68,11 @@ pub(crate) struct Unready(Why);
 
 impl fmt::Display for Unready {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the OpenSSL FIPS module can't be used: {}", self.0)
+        write!(f, "{UNUSABLE}: {}", self.0)
     }
 }
 
 impl std::error::Error for Unready {}
-
-#[cfg(feature = "http")]
-impl Unready {
-    /// Panics. For code that is only built with TLS, which excludes the feature `fips`, so an
-    /// [`Unready`] can't exist there.
-    pub fn never(self) -> ! {
-        unreachable!("{self}")
-    }
-}
 
 impl From<Unready> for io::Error {
     fn from(unready: Unready) -> Self {
@@ -64,7 +88,7 @@ pub(crate) fn unready(error: &io::Error) -> Option<Unready> {
 
 /// Returns a random number for the delay between retries, so that many senders don't retry
 /// at the same time. It has no security function, so it comes from the standard library in
-/// both builds.
+/// every build.
 pub(crate) fn jitter() -> u64 {
     use std::hash::{BuildHasher as _, RandomState};
     RandomState::new().hash_one(0)
@@ -106,8 +130,8 @@ mod tests {
 
     #[test]
     fn macs_are_hmac_sha_256() {
-        // RFC 4231, test cases 1, 3, 4, 6, and 7. The key of case 2 is too short for the FIPS
-        // module, and case 5 truncates the MAC.
+        // RFC 4231, test cases 1, 3, 4, 6, and 7. In FIPS mode, the key of case 2 is refused
+        // because it is too short. Case 5 truncates the MAC.
         let long = "This is a test using a larger than block-size key and a larger than \
                     block-size data. The key needs to be hashed before being used by the \
                     HMAC algorithm.";
@@ -144,9 +168,9 @@ mod tests {
     }
 
     /// Compares the implementation of this build with the RustCrypto crates, which are
-    /// dependencies of the tests in both builds.
+    /// dependencies of the tests in every build.
     #[test]
-    fn both_implementations_agree() {
+    fn the_implementations_agree() {
         use hmac::{KeyInit as _, Mac as _};
         use sha2::Digest as _;
         let bytes: Vec<u8> = (0_u32..70_000).map(|at| (at * 31 % 251) as u8).collect();
@@ -171,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "fips")]
+    #[cfg(any(feature = "fips", feature = "fips-aws-lc"))]
     fn the_module_takes_no_key_under_112_bits() {
         assert!(MacKey::new(&[1; 13]).unwrap().is_none());
         assert!(MacKey::new(&[1; 14]).unwrap().unwrap().mac(b"a").is_ok());

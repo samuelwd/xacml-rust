@@ -1,10 +1,13 @@
 #!/bin/sh
 # Tests an image: its files, its user, and decisions with the options of docs/deployment.md.
-#   sh deploy/test/image.sh <image>
+#   sh deploy/test/image.sh <image> [fips]
+# Add `fips` to test an image that was built from Dockerfile.fips. The list of files isn't
+# checked then.
 # Needs Docker, curl, and openssl.
 set -eu
 cd "$(dirname "$0")/../.."
 image=$1
+fips=${2:-}
 work=$(mktemp -d)
 name=xacml-image-test-$$
 finish() {
@@ -23,6 +26,7 @@ cp crates/xacml-rust/tests/data/team.xml "$work/policies/"
 chmod -R a+rX "$work"
 sh deploy/compose/keys.sh "$work/server" "$work/client" localhost
 
+if [ -z "$fips" ]; then
 # Docker adds empty files and folders for its mounts, which this list leaves out.
 docker create --name "$name" "$image" > /dev/null
 docker export "$name" | tar -tf - | grep -v '/$' \
@@ -42,6 +46,7 @@ xacml-rust-server
 FILES
 diff "$work/expected" "$work/files" || fail "the image has other files"
 echo "ok: files"
+fi
 is "user" "$(docker inspect --format '{{.Config.User}}' "$image")" 65532:65532
 echo "size: $(docker inspect --format '{{.Size}} bytes, {{.Architecture}}' "$image")"
 
@@ -81,6 +86,8 @@ arenas() {
 
 start -e XACML_SERVER_INSECURE_LISTEN=true
 is "the server's arenas of glibc" "$(arenas "$name")" ""
+docker logs "$name" 2>&1 | grep -q "uses AWS-LC's FIPS module" && says=fips || says=
+is "FIPS mode in the log" "$says" "$fips"
 is "decision without TLS" "$(ask "http://127.0.0.1:$port" payments)" "200 Permit"
 is "decision for another team" "$(ask "http://127.0.0.1:$port" sales)" "200 Deny"
 stop

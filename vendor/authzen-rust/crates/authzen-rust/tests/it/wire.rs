@@ -1,4 +1,5 @@
-//! An HTTP server that answers with any bytes, true or not.
+//! An HTTP server for tests that sends any bytes, whether they are valid or
+//! not.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -6,13 +7,13 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-/// A request as it arrived.
+/// A request as the server received it.
 #[derive(Debug, Clone)]
 pub struct Seen {
     /// The request line and the headers.
     pub head: String,
     pub body: String,
-    /// The connection it came on, from 0.
+    /// The number of the connection that the request arrived on, starting at 0.
     pub connection: usize,
 }
 
@@ -34,13 +35,15 @@ impl Seen {
 pub enum Reply {
     /// Sends these bytes.
     Bytes(Vec<u8>),
-    /// Sends these bytes, and then nothing more, with the connection open.
+    /// Sends these bytes, then nothing more, and keeps the connection open for
+    /// 60 seconds.
     Hang(Vec<u8>),
     /// Sends these bytes, and closes the connection.
     Close(Vec<u8>),
 }
 
-/// A response with a status and headers, and the length of its body.
+/// Returns a response with this status, these headers, and the length of its
+/// body.
 pub fn respond(status: u16, headers: &[(&str, &str)], body: &str) -> Reply {
     let mut head = format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\n", body.len());
     headers
@@ -49,15 +52,18 @@ pub fn respond(status: u16, headers: &[(&str, &str)], body: &str) -> Reply {
     Reply::Bytes(format!("{head}\r\n{body}").into_bytes())
 }
 
-/// The `X-Request-ID` of the request, in a [`Reply`].
+/// A header for a [`Reply`]. The server replaces the value with the
+/// `X-Request-ID` of the request.
 pub const SAME_ID: (&str, &str) = ("x-request-id", "{same}");
 
-/// Status 200, `application/json`, and the `X-Request-ID` of the request.
+/// Returns a response with status 200, `application/json`, and the
+/// `X-Request-ID` of the request.
 pub fn ok(body: &str) -> Reply {
     respond(200, &[("content-type", "application/json"), SAME_ID], body)
 }
 
-/// The reply with the `X-Request-ID` of the request in its head.
+/// Replaces the placeholder of [`SAME_ID`] in the reply with the `X-Request-ID`
+/// of the request.
 fn with_id(reply: Vec<u8>, seen: &Seen) -> Vec<u8> {
     let Some(at) = reply
         .windows(SAME_ID.1.len())
@@ -96,7 +102,7 @@ impl Wire {
     }
 }
 
-/// Answers the requests on one connection.
+/// Responds to the requests on one connection.
 pub async fn serve(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     connection: usize,
@@ -135,7 +141,7 @@ pub async fn serve(
             Reply::Close(bytes) => (bytes, Some(Duration::ZERO)),
         };
         let bytes = with_id(bytes, &seen);
-        // The client may have gone.
+        // The client may have closed the connection.
         let _ = stream.write_all(&bytes).await;
         let _ = stream.flush().await;
         if let Some(pause) = hang {

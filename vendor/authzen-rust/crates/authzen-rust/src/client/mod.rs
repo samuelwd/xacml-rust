@@ -29,6 +29,7 @@ mod error;
 mod pages;
 #[cfg(feature = "signed-metadata")]
 mod signed;
+mod tls;
 
 pub mod blocking;
 
@@ -58,7 +59,7 @@ use crate::{
 
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
-/// The characters of an error's body that are kept.
+/// The maximum number of characters of an error body to keep.
 const MAX_MESSAGE: usize = 1024;
 
 /// A client of one PDP.
@@ -67,15 +68,15 @@ const MAX_MESSAGE: usize = 1024;
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
-    /// For the next request. Clones share it, so that only one of them sends
-    /// it.
+    /// The `X-Request-ID` for the next request. Clones share the value, so that only one of them
+    /// sends it.
     request_id: Option<Arc<Mutex<Option<HeaderValue>>>>,
 }
 
 struct Inner {
-    /// For `https` URLs. It may use a proxy.
+    /// For `https` URLs. This client may use a proxy.
     http: reqwest::Client,
-    /// For `http` URLs, which are on this machine. It never uses a proxy.
+    /// For `http` URLs, which are on this machine. This client never uses a proxy.
     without_tls: reqwest::Client,
     identifier: PdpIdentifier,
     scheme: Scheme,
@@ -91,7 +92,7 @@ struct Inner {
 }
 
 impl fmt::Debug for Client {
-    /// Shows no header or token.
+    /// Shows no headers and no token.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
             .field("identifier", &self.inner.identifier)
@@ -100,18 +101,17 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    /// Begins a client for the PDP with this identifier, or base URL.
+    /// Returns a builder for a client of the PDP with this identifier, or base URL.
     pub fn builder(identifier: impl Into<String>) -> ClientBuilder {
         ClientBuilder::new(identifier.into())
     }
 
-    /// A client that sends this `X-Request-ID` with its first request, and
-    /// shares everything else with this one. Every other request has a random
-    /// one, also the second page of a search.
+    /// Returns a client that sends this `X-Request-ID` with its first request, and shares
+    /// everything else with this client. Every other request has a random ID, including the second
+    /// page of a search.
     ///
-    /// Use a new ID for each request, and never one that a user chose. If two
-    /// requests have the same one, the client can't tell their responses
-    /// apart: see [`RequestIdCheck`].
+    /// Use a new ID for each request, and never an ID that a user chose. If two requests have the
+    /// same ID, the client can't tell their responses apart: see [`RequestIdCheck`].
     ///
     /// ```no_run
     /// # async fn example(client: authzen_rust::client::Client, request: authzen_rust::EvaluationRequest) {
@@ -132,31 +132,31 @@ impl Client {
         })
     }
 
-    /// The identifier of the PDP.
+    /// Returns the identifier of the PDP.
     pub fn identifier(&self) -> &PdpIdentifier {
         &self.inner.identifier
     }
 
-    /// The metadata, if the client was built with
-    /// [`discover`](ClientBuilder::discover).
+    /// Returns the metadata, if the client was built with [`discover`](ClientBuilder::discover).
     pub fn metadata(&self) -> Option<&Metadata> {
         self.inner.metadata.as_ref()
     }
 
-    /// How long the metadata may be used, counted from
-    /// [`discover`](ClientBuilder::discover): by `Cache-Control: max-age`
-    /// ([section 11.9]), and with verified `signed_metadata` no longer than its
-    /// `exp`. At most a year.
+    /// Returns how long the metadata may be used, counted from the call to
+    /// [`discover`](ClientBuilder::discover). The time comes from `Cache-Control: max-age`
+    /// ([section 11.9]), and is zero for `no-cache` and `no-store`. For verified `signed_metadata`,
+    /// it ends at the latest when `exp` does. The maximum is one year. Returns `None` if neither
+    /// gives a time, or if the client has no metadata.
     ///
     /// [section 11.9]: https://openid.net/specs/authorization-api-1_0.html#section-11.9
     pub fn metadata_max_age(&self) -> Option<Duration> {
         self.inner.metadata_max_age
     }
 
-    /// Asks for one decision ([section 6]).
+    /// Requests one decision ([section 6]).
     ///
-    /// The three results are a permit, a denial, and an error. Allow access
-    /// only for a permit, and read its `context` first.
+    /// The result is a permit, a denial, or an error. Allow access only for a permit, and read its
+    /// `context` first.
     ///
     /// [section 6]: https://openid.net/specs/authorization-api-1_0.html#section-6
     pub async fn evaluate(&self, request: &EvaluationRequest) -> Result<Decision, Error> {
@@ -164,9 +164,8 @@ impl Client {
             .await
     }
 
-    /// Whether the PDP permits a request with no `context` on the decision,
-    /// or an empty one. A permit with any other context is `false`, like a
-    /// denial and every error.
+    /// Returns `true` if the PDP permits the request and the decision has no `context`, or an empty
+    /// one. Returns `false` for a permit with any other context, for a denial, and for every error.
     ///
     /// If your PDP adds a context to permits, use
     /// [`evaluate`](Self::evaluate) and read it. See
@@ -178,12 +177,11 @@ impl Client {
             .is_ok_and(|decision| decision.is_unconditional_permit())
     }
 
-    /// Asks for several decisions ([section 7]). The response is checked
-    /// against the request, as [`EvaluationsRequest::read_response`]
-    /// describes.
+    /// Requests several decisions ([section 7]). The client checks the response against the
+    /// request, as [`EvaluationsRequest::read_response`] describes.
     ///
-    /// A request without evaluations is an error. Use
-    /// [`evaluate`](Self::evaluate) for a single one.
+    /// A request without evaluations is an error. Use [`evaluate`](Self::evaluate) for a single
+    /// evaluation.
     ///
     /// [section 7]: https://openid.net/specs/authorization-api-1_0.html#section-7
     pub async fn evaluate_all(
@@ -204,11 +202,11 @@ impl Client {
         .await
     }
 
-    /// Asks for one page of a search ([section 8]): subjects, resources, or
-    /// actions, depending on the request.
+    /// Requests one page of a search ([section 8]). The type of the request determines whether it
+    /// searches for subjects, resources, or actions.
     ///
-    /// If [`SearchResponse::next_token`] returns a token, there are more
-    /// results. [`search_pages`](Self::search_pages) gets them all.
+    /// If [`SearchResponse::next_token`] returns a token, there is another page. To request all
+    /// pages, use [`search_pages`](Self::search_pages).
     ///
     /// ```no_run
     /// use authzen_rust::{Action, EntityType, ResourceSearchRequest, Subject};
@@ -233,8 +231,8 @@ impl Client {
             .await
     }
 
-    /// The pages of a search, one after the other. It sends the same request
-    /// each time with only the token changed, as [section 8.2] requires.
+    /// Returns the pages of a search, one after the other. The client sends the same request for
+    /// each page and changes only the token, as [section 8.2] requires.
     ///
     /// [section 8.2]: https://openid.net/specs/authorization-api-1_0.html#section-8.2
     pub fn search_pages<R: SearchRequest>(&self, request: R) -> Pages<R> {
@@ -280,8 +278,8 @@ impl Client {
 }
 
 impl Inner {
-    /// The client for a URL. The endpoints in the metadata can have another
-    /// scheme than the identifier.
+    /// Returns the HTTP client for a URL. An endpoint in the metadata can have a different scheme
+    /// than the identifier.
     fn http(&self, url: &str) -> &reqwest::Client {
         if url.starts_with("https://") {
             &self.http
@@ -290,28 +288,29 @@ impl Inner {
         }
     }
 
-    /// Sends a request, and returns the body and headers of a response that
-    /// has status 200, the right request ID, and the right media type.
+    /// Sends a request. Returns the body and headers of a response that has status 200, the media
+    /// type `application/json`, and a request ID that `request_id_check` accepts. `id` is `None`
+    /// for a request for metadata, whose response needs no ID.
     async fn exchange(
         &self,
         request: reqwest::RequestBuilder,
         id: Option<&HeaderValue>,
         max: usize,
     ) -> Result<(Vec<u8>, HeaderMap), Error> {
-        // An error status, and what has arrived of its body. A timeout while
-        // the rest is on its way doesn't lose them.
+        // An error status and the part of its body that has arrived. They are outside the future,
+        // so that a timeout during the rest of the body doesn't lose them.
         let mut refusal: Option<(u16, Vec<u8>)> = None;
         let exchange = async {
             let mut request = request;
-            // Only a call to an API has credentials.
+            // Only a call to an API sends the bearer token. A request for metadata has no ID.
             if id.is_some()
                 && let Some(token) = self.fresh_token().await?
             {
                 request = request.header(AUTHORIZATION, token);
             }
             let mut response = request.send().await.map_err(failed)?;
-            // The status first: a proxy that answers for the PDP may send an
-            // X-Request-ID of its own.
+            // Checks the status before the request ID, because a proxy that responds instead of the
+            // PDP may send its own X-Request-ID.
             let status = response.status().as_u16();
             if response.status().is_redirection() {
                 return Err(Error::new(ErrorKind::Redirect(status)));
@@ -341,8 +340,8 @@ impl Inner {
             {
                 return Err(Error::new(ErrorKind::ContentType));
             }
-            // Last, because a proxy that answers for the PDP sends no ID, and
-            // its media type says more.
+            // Checks for a missing ID last. A proxy that responds instead of the PDP usually sends
+            // no ID, and an error about its media type is more helpful.
             if no_id {
                 return Err(Error::new(ErrorKind::NoRequestId));
             }
@@ -352,7 +351,7 @@ impl Inner {
                     return Err(Error::new(ErrorKind::ResponseTooLarge));
                 }
                 body.extend_from_slice(&chunk);
-                // So that the timeout ends this if a chunk is always ready.
+                // Lets the timeout end this loop even if a chunk is always ready.
                 consume_budget().await;
             }
             Ok((body, std::mem::take(response.headers_mut())))
@@ -378,12 +377,11 @@ fn failed(error: reqwest::Error) -> Error {
     Error::new(kind).with_source(error.without_url())
 }
 
-/// 128 random bits as a UUID of version 4.
+/// Returns 128 random bits, of which 6 are replaced, as a version 4 UUID.
 fn random_id() -> Result<HeaderValue, Error> {
-    let failed =
-        |e: getrandom::Error| Error::new(ErrorKind::Request(format!("no random request ID: {e}")));
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(failed)?;
+    aws_lc_rs::rand::fill(&mut bytes)
+        .map_err(|e| Error::new(ErrorKind::Request(format!("no random request ID: {e}"))))?;
     bytes[6] = bytes[6] & 0x0F | 0x40;
     bytes[8] = bytes[8] & 0x3F | 0x80;
     let hex = |range: std::ops::Range<usize>| {

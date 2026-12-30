@@ -1,7 +1,9 @@
-//! The FIPS build without its module. OpenSSL reads its configuration once for a
-//! process, so each case has a process of its own.
+//! Tests of `server-fips` in processes where the FIPS module is missing, isn't the
+//! default, or becomes unavailable, or where OpenSSL has other sources of
+//! cryptography. OpenSSL reads its configuration once per process, so each case
+//! runs in its own process.
 //!
-//! `scripts/fips-env.sh` writes the configurations and runs these tests.
+//! Run them with `scripts/fips-env.sh`, which writes the OpenSSL configurations.
 #![cfg(feature = "server-fips")]
 
 use std::error::Error as _;
@@ -20,25 +22,27 @@ use http::Request;
 use serde_json::{Value, json};
 use tower_service::Service;
 
-/// The configurations' folder.
+/// The folder with the OpenSSL configurations that `scripts/fips-env.sh` wrote.
 fn folder() -> PathBuf {
     let folder = std::env::var_os("AUTHZEN_RUST_FIPS");
     let folder = folder.expect("run the tests of the FIPS build with scripts/fips-env.sh");
     PathBuf::from(folder)
 }
 
-/// Runs one of the tests below in a process with this configuration.
+/// Runs one of the ignored tests below in a new process with this OpenSSL
+/// configuration. `says` is the text that the test expects in errors. `preload` is
+/// a library to load into the process, or an empty path.
 #[track_caller]
 fn alone(test: &str, configuration: &str, says: &str, preload: &Path) {
     alone_with(test, configuration, says, preload, &[]);
 }
 
-/// The same with more variables in its environment.
+/// Like `alone`, with additional environment variables.
 #[track_caller]
 fn alone_with(test: &str, configuration: &str, says: &str, preload: &Path, more: &[(&str, &str)]) {
     let out = Command::new(std::env::current_exe().expect("the test knows its file"))
         .args(["--exact", test, "--ignored", "--nocapture"])
-        // An absolute path stands for itself.
+        // `join` returns an absolute `configuration` unchanged.
         .env("OPENSSL_CONF", folder().join(configuration))
         .env("LD_PRELOAD", preload)
         .env("SAYS", says)
@@ -53,7 +57,7 @@ fn alone_with(test: &str, configuration: &str, says: &str, preload: &Path, more:
     );
 }
 
-/// Makes a library of `module/<name>.c`, to be loaded into a process.
+/// Compiles `tests/module/<name>.c` to a shared library, and returns its path.
 fn compile(name: &str) -> PathBuf {
     let library = folder().join(name).with_extension("so");
     let made = Command::new("cc")
@@ -69,12 +73,14 @@ fn compile(name: &str) -> PathBuf {
     library
 }
 
-/// `lose.c` takes the default property away.
+/// Calls `getppid`. In a process with `lose.c`, this removes `fips=yes` from the
+/// default properties.
 fn lose() {
     assert!(std::os::unix::process::parent_id() > 0);
 }
 
-/// Finds two entities, and counts how often it is asked.
+/// A PDP whose searches return two entities. It counts the searches, and calls
+/// `lose` during a search for the action `lose`.
 #[derive(Clone, Default)]
 struct Two(Arc<AtomicUsize>);
 
@@ -137,7 +143,8 @@ fn service(pdp: Two) -> Fixture {
     builder.build().expect("the module is there")
 }
 
-/// The status and body of the response, and the error in its extensions.
+/// Sends the request, and returns the status and body of the response, and the
+/// error in its extensions.
 async fn post(service: &Fixture, path: &str, body: &Value) -> (u16, Value, Option<Error>) {
     let request = Request::post(path)
         .header("content-type", "application/json")
@@ -154,7 +161,8 @@ async fn post(service: &Fixture, path: &str, body: &Value) -> (u16, Value, Optio
     )
 }
 
-/// The first page of each search, by the name of its action.
+/// The path and body of a request for the first page of each search API. `action`
+/// is the name of the action in the searches for subjects and resources.
 fn searches(action: &str) -> [(&'static str, Value); 3] {
     let (user, record) = (
         json!({ "type": "user", "id": "alice@example.com" }),
@@ -177,8 +185,9 @@ fn searches(action: &str) -> [(&'static str, Value); 3] {
     ]
 }
 
-/// The error of a server that has lost the module: the PEP learns that it isn't
-/// about its token, and the log of the host learns why.
+/// Checks the response of a server whose FIPS module is no longer available. The
+/// body for the PEP says that the server can't use page tokens. Only the error for
+/// the host's log contains the cause.
 #[track_caller]
 fn check_lost((status, body, error): (u16, Value, Option<Error>)) {
     assert_eq!(status, 500, "{body}");
@@ -191,7 +200,6 @@ fn check_lost((status, body, error): (u16, Value, Option<Error>)) {
         source.starts_with("the OpenSSL FIPS module can't be used: "),
         "{source}"
     );
-    // OpenSSL's reasons are for the log.
     assert!(!body.to_string().contains("OpenSSL"), "{body}");
 }
 
@@ -216,12 +224,13 @@ fn nothing_builds() {
     let says = std::env::var("SAYS").expect("run by another test");
     let mut wrong = Limits::default();
     wrong.max_body_bytes = 0;
-    // Twice: a first try must not leave the process in a state that passes.
+    // The second round checks that a failed build doesn't change the OpenSSL state
+    // so that the next one passes.
     for _ in 0..2 {
         for builder in [
             PdpService::builder(Two::default()),
             PdpService::builder(Two::default()).page_token_key([7; 32]),
-            // Before the settings are read.
+            // The error is about the module and not about these invalid settings.
             PdpService::builder(Two::default()).limits(wrong.clone()),
             PdpService::builder(Two::default()).identifier("no URL"),
         ] {
@@ -235,7 +244,8 @@ fn nothing_builds() {
     }
 }
 
-/// OpenSSL's own provider may be there too, when the default property keeps it out.
+/// `beside.cnf` also loads OpenSSL's `default` provider, which isn't used while the
+/// default property is `fips=yes`.
 #[test]
 fn a_process_that_stops_using_the_module_stops_every_search() {
     let library = compile("lose");
@@ -271,7 +281,7 @@ async fn every_search_stops() {
     assert_eq!(pdp.0.load(Ordering::SeqCst), asked, "no search began");
     assert!(PdpService::builder(pdp).build().is_err());
 
-    // An evaluation has no page token, and needs no cryptography.
+    // Evaluations use no page tokens, so they still work without the module.
     let evaluation = json!({
         "subject": { "type": "user", "id": "alice@example.com" },
         "action": { "name": "read" },
@@ -281,8 +291,9 @@ async fn every_search_stops() {
     assert_eq!((status, &body["decision"]), (200, &json!(true)));
 }
 
-/// The module is lost while the PDP searches, so its page has no token, and the
-/// PEP must not take it for the last one.
+/// The module becomes unavailable during the search, so the server can't create the
+/// token for the next page. It must return an error, because a page without a token
+/// would look like the last one.
 #[tokio::test]
 #[ignore = "run by another test, in a process of its own"]
 async fn no_token_is_made() {
@@ -293,8 +304,8 @@ async fn no_token_is_made() {
     assert_eq!(pdp.0.load(Ordering::SeqCst), 1);
 }
 
-/// The key of a server without `page_token_key` comes from the module, wherever
-/// the process takes its other random numbers from.
+/// Without `page_token_key`, the random key comes from the module, even if OpenSSL's
+/// other random numbers come from the host's own function or another provider.
 #[test]
 fn a_random_key_is_the_module_s_own() {
     let library = compile("random");
@@ -303,9 +314,10 @@ fn a_random_key_is_the_module_s_own() {
     alone("another_generator_isn_t_asked", "random.cnf", "", &library);
 }
 
-/// A second provider that says `fips=yes` of its algorithms gives no server its
-/// key or its MACs, whether OpenSSL takes it before the module or after. OpenSSL
-/// takes them by name, and in the list they are in the same order here.
+/// No server is built if a second provider offers an algorithm that the server uses
+/// with `fips=yes`. OpenSSL can prefer the second provider or the module, so both
+/// orders are tested. The names `acme` and `zacme` give the same order whether
+/// OpenSSL sorts the providers by name or by their place in the list.
 #[test]
 fn beside_another_approved_provider_no_server_is_built() {
     let module = compile("acme");
@@ -324,7 +336,7 @@ fn beside_another_approved_provider_no_server_is_built() {
             let more = [("ACME", offers), ("PLACE", place)];
             alone_with(test, &configuration, says, Path::new(""), &more);
         };
-        // It may be there with nothing that the server asks for.
+        // The provider is accepted if it offers no algorithm that the server uses.
         run("a_server_is_built", "", "nothing");
         for (offers, says) in [
             ("sha256", "SHA-256"),
@@ -345,8 +357,8 @@ fn a_server_is_built() {
     PdpService::builder(Two::default()).build().unwrap();
 }
 
-/// What a program gets that asks OpenSSL by name alone. It shows that the
-/// refusals are needed when OpenSSL takes the provider of `acme.c` first.
+/// Shows why `build` must return an error: if the provider of `acme.c` comes before
+/// the module, OpenSSL uses its algorithms for requests by name only.
 #[test]
 #[ignore = "run by another test, in a process of its own"]
 fn acme_answers() {
@@ -362,7 +374,8 @@ fn acme_answers() {
             context.digest_final(&mut given).unwrap();
         }
         "hmac" => {
-            // A key that the module holds doesn't keep the MAC in the module.
+            // Even with a key of the module, OpenSSL can select another provider
+            // for the MAC.
             let of = Some(c"provider=fips,fips=yes");
             let key = PKey::private_key_from_raw_bytes_ex(None, KeyType::HMAC, of, &[1; 32]);
             let key = key.unwrap();
@@ -375,7 +388,7 @@ fn acme_answers() {
     assert_eq!(given == [7; 32], is_first);
 }
 
-/// The module passes the checks, and then can't make the key.
+/// The checks of the module succeed, and then the key generation fails.
 #[test]
 fn a_key_that_can_t_be_made_is_the_same_error() {
     let library = compile("keygen");
@@ -393,7 +406,8 @@ fn no_key_is_made() {
     service(Two::default());
 }
 
-/// The token of the first page from a server with this key, or a random one.
+/// Returns the next page token of the first page, from a new server with this
+/// `page_token_key`, or with a random key for `None`.
 async fn token(key: Option<[u8; 32]>) -> String {
     let mut builder = PdpService::builder(Two::default());
     if let Some(key) = key {
@@ -431,7 +445,8 @@ fn a_method_isn_t_asked() {
 #[test]
 #[ignore = "run by another test, in a process of its own"]
 fn another_generator_isn_t_asked() {
-    // 1 is no, 2 is yes, and 0 would be the module's own generator.
+    // With `random.c`, `getppid` returns 2 if OpenSSL's private generator was used
+    // since the last call, 1 if not, and 0 if it belongs to the module.
     let asked = std::os::unix::process::parent_id;
     asked();
     assert_eq!(asked(), 1);
@@ -443,8 +458,9 @@ fn another_generator_isn_t_asked() {
     }
 }
 
-/// Leaves this many errors on the thread's OpenSSL stack, as a host does that
-/// doesn't read them. The stack holds 16.
+/// Puts `count` errors into the thread's OpenSSL error queue, like a host that
+/// doesn't read its errors. The queue has 16 slots and keeps the last 15
+/// errors.
 fn leave_errors(count: usize) {
     for _ in 0..count {
         openssl::x509::X509::from_pem(b"x").unwrap_err().put();
@@ -470,8 +486,8 @@ async fn errors_that_the_host_left_change_nothing() {
     }
 }
 
-/// The check asks OpenSSL for things that it refuses. That must hold for many
-/// threads at once.
+/// The checks of the module include requests that OpenSSL must reject. They must
+/// give the same result when many threads run them at the same time.
 #[test]
 fn many_threads_ask_at_once() {
     let service = service(Two::default());

@@ -25,6 +25,8 @@ cargo clippy --quiet --locked -p xacml-rust --features cli,json --bin xacml-rust
 cargo run --quiet --locked -p xacml-rust --features cli -- check crates/xacml-rust/tests/data/team.xml
 # The server as its users build it. The tests above also ran it with the feature `testing`.
 cargo clippy --quiet --locked -p xacml-rust-server --bins -- -D warnings
+# The dependencies in FIPS mode. The tests only run with a module.
+sh scripts/check-fips.sh
 # The fuzz targets are a separate workspace, which the commands above don't check.
 cargo clippy --quiet --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 if [ -n "${XACML_SUITE:-}" ]; then

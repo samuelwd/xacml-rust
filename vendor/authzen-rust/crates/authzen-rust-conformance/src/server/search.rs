@@ -1,5 +1,5 @@
-//! Our own cases on the Search APIs (`AR-S`), paging (`AR-P`) and the
-//! metadata (`AR-M`).
+//! This project's own cases for the Search APIs (`AR-S`), paging (`AR-P`), and the metadata
+//! (`AR-M`).
 
 use std::collections::BTreeSet;
 
@@ -48,12 +48,14 @@ fn searches() -> Vec<Case> {
             ctx.finds_exactly(Subject, &who("open", resource("folder", "folder-01")), &["carol", "用户-ø-🦀"]);
             ctx.finds_exactly(Subject, &who("open", resource("folder", "folder-07")), &["carol", "dave"]);
             ctx.finds_exactly(Subject, &with(plain(Subject), "subject", json!({"type": "robot"})), &[]);
+            ctx.finds_exactly(Subject, &with(plain(Subject), "resource", resource("spaceship", "one")), &[]);
         })
         .on_reference(),
         case("AR-S02", "8.5", "exactly the resources that are permitted", &["R33", "R34"], CORE, |ctx| {
             ctx.finds_exactly(Resource, &plain(Resource), &["record-1", "record-2"]);
             ctx.finds_exactly(Resource, &with(plain(Resource), "action", action("write")), &["record-1"]);
             ctx.finds_exactly(Resource, &with(folders(), "subject", subject("member", "dave")), &["folder-07"]);
+            ctx.finds_exactly(Resource, &with(plain(Resource), "subject", user("nonexistent-user")), &[]);
             let all = folder_names();
             ctx.finds_exactly(Resource, &folders(), &all.iter().map(String::as_str).collect::<Vec<_>>());
         })
@@ -62,6 +64,7 @@ fn searches() -> Vec<Case> {
             ctx.finds_exactly(Action, &plain(Action), &["read", "write"]);
             ctx.finds_exactly(Action, &json!({"subject": user("bob"), "resource": record("record-1")}), &["read"]);
             ctx.finds_exactly(Action, &json!({"subject": user("alice"), "resource": resource("folder", "folder-01")}), &[]);
+            ctx.finds_exactly(Action, &with(plain(Action), "subject", user("nonexistent-user")), &[]);
         })
         .on_reference(),
         case("AR-S04", "8", "the context reaches a search", &["N13", "R33"], CORE, |ctx| {
@@ -74,13 +77,11 @@ fn searches() -> Vec<Case> {
         })
         .on_reference(),
         case("AR-S05", "8.1", "what a search finds is permitted", &["R19"], CORE, |ctx| {
-            for kind in [Subject, Resource, Action] {
+            for kind in ctx.searches() {
                 let request = plain(kind);
-                if !ctx.has(Endpoint::Search(kind)) {
-                    continue;
-                }
                 let Some((results, _)) = ctx.search(kind, &request) else { continue };
-                // The fixture's delete needs a property that a search can't give.
+                // In the fixture, the decision for `delete` depends on a property that a search
+                // result doesn't contain.
                 for found in results.into_iter().filter(|found| found["name"] != "delete") {
                     let body = with(request.clone(), kind.member(), found);
                     let decision = ctx.ask(Endpoint::Evaluation, &body).and_then(|answer| answer["decision"].as_bool());
@@ -91,11 +92,8 @@ fn searches() -> Vec<Case> {
             }
         }),
         case("AR-S06", "8.4.1, 8.5.1, 8.6.1", "a search that lacks a member is refused", &["R14", "R35", "R38", "R39", "R40", "R41", "R42", "R45", "R46", "R72"], CORE, |ctx| {
-            for kind in [Subject, Resource, Action] {
+            for kind in ctx.searches() {
                 let endpoint = Endpoint::Search(kind);
-                if !ctx.has(endpoint) {
-                    continue;
-                }
                 for member in ["subject", "action", "resource"] {
                     if (kind, member) != (Action, "action") {
                         ctx.refuses(endpoint, &without(plain(kind), member));
@@ -105,6 +103,7 @@ fn searches() -> Vec<Case> {
             }
         }),
         case("AR-S07", "8.4.1, 8.5.1, 8.6.1", "a search with an incomplete member is refused", &["R5", "R6", "R7", "R8", "R10", "R35", "R42", "R72"], CORE, |ctx| {
+            let offered = ctx.searches();
             for (kind, member, part) in [
                 (Subject, "subject", json!({})),
                 (Subject, "subject", json!({"id": "alice"})),
@@ -118,12 +117,13 @@ fn searches() -> Vec<Case> {
                 (Action, "resource", json!({"type": "record"})),
                 (Action, "resource", json!({"id": "record-1"})),
             ] {
-                if ctx.has(Endpoint::Search(kind)) {
+                if offered.contains(&kind) {
                     ctx.refuses(Endpoint::Search(kind), &with(plain(kind), member, part));
                 }
             }
         }),
         case("AR-S08", "10.1.1", "a wrong type inside a search is refused", &["R67"], CORE, |ctx| {
+            let offered = ctx.searches();
             for (kind, member, value) in [
                 (Subject, "subject", json!("user")),
                 (Subject, "subject", json!({"type": 1})),
@@ -133,18 +133,24 @@ fn searches() -> Vec<Case> {
                 (Action, "resource", json!([])),
                 (Action, "context", json!([])),
             ] {
-                if ctx.has(Endpoint::Search(kind)) {
+                if offered.contains(&kind) {
                     ctx.refuses(Endpoint::Search(kind), &with(plain(kind), member, value));
                 }
             }
         }),
         case("AR-S09", "8.4.1, 8.5.1", "an id to be ignored, of the wrong type", &["R37", "R44"], CORE, |ctx| {
             for (kind, value) in [(Subject, json!({"type": "user", "id": 7})), (Resource, json!({"type": "record", "id": null}))] {
-                let Some(reply) = ctx.post(Endpoint::Search(kind), &with(plain(kind), kind.member(), value)) else { continue };
-                if reply.status != 400 {
-                    ctx.success(&reply, "an id of the wrong type");
+                let asked = with(plain(kind), kind.member(), value);
+                let Some(reply) = ctx.post(Endpoint::Search(kind), &asked) else { continue };
+                if reply.status == 400 {
+                    ctx.check.note("refused");
+                } else {
+                    // The results must be the same as without the id.
+                    let Some(expected) = ctx.search_all(kind, &plain(kind)) else { continue };
+                    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+                    ctx.finds_exactly(kind, &asked, &expected);
+                    ctx.check.note("accepted");
                 }
-                ctx.check.note(if reply.status == 400 { "refused" } else { "ignored" });
             }
         }),
         case("AR-S10", "8.6.1", "an action in an action search", &["R73"], CORE, |ctx| {
@@ -159,10 +165,8 @@ fn searches() -> Vec<Case> {
             }
         }),
         case("AR-S11", "8.3", "no entity twice", &[], CORE, |ctx| {
-            for kind in [Subject, Resource, Action] {
-                if ctx.has(Endpoint::Search(kind))
-                    && let Some(mut names) = ctx.search_all(kind, &plain(kind))
-                {
+            for kind in ctx.searches() {
+                if let Some(mut names) = ctx.search_all(kind, &plain(kind)) {
                     let count = names.len();
                     names.sort();
                     names.dedup();
@@ -185,7 +189,8 @@ fn searches() -> Vec<Case> {
     ]
 }
 
-/// The search with the most results that the server's data has.
+/// Returns the search that has the most results in the server's data, with the names of its
+/// results.
 fn long_search(ctx: &Ctx<'_>) -> (Kind, Value, Vec<String>) {
     if ctx.settings.fixture == Fixture::Reference {
         (Resource, folders(), folder_names())
@@ -202,7 +207,8 @@ fn page(body: &Value, page: Value) -> Value {
     with(body.clone(), "page", page)
 }
 
-/// The first page of a search that has more, if the server pages at all.
+/// Requests the first page of a search that has more than one. Marks the case as skipped if the
+/// server doesn't support paging.
 fn first(ctx: &mut Ctx<'_>) -> Option<(Kind, Value, Vec<Value>, String)> {
     let (kind, body, _) = long_search(ctx);
     let (results, answer) = ctx.search(kind, &page(&body, json!({"limit": 1})))?;
@@ -214,10 +220,22 @@ fn first(ctx: &mut Ctx<'_>) -> Option<(Kind, Value, Vec<Value>, String)> {
     Some((kind, body, results, token))
 }
 
-/// Follows the tokens to the end.
+/// Checks that the results in a response without a page token include all of `expected` (Section
+/// 8.2.2).
+fn whole(ctx: &mut Ctx<'_>, kind: Kind, results: &[Value], answer: &Value, expected: &[String]) {
+    if ctx.page_of(answer).is_empty() {
+        let found = names(kind, results);
+        ctx.check
+            .must(expected.iter().all(|one| found.contains(one)), || {
+                format!("no token, and {found:?} without all of {expected:?}")
+            });
+    }
+}
+
+/// Follows the page tokens to the last page, and checks each page and the combined results.
 fn walk(ctx: &mut Ctx<'_>, limit: usize) {
     let (kind, body, expected) = long_search(ctx);
-    // Section 8.3 lets a result come twice, also on two pages.
+    // Section 8.3 allows a result to be returned twice, also on different pages.
     let mut found = BTreeSet::new();
     let mut asked = page(&body, json!({ "limit": limit }));
     for turn in 0.. {
@@ -230,7 +248,7 @@ fn walk(ctx: &mut Ctx<'_>, limit: usize) {
                 "no page in the answer to a request with a token".to_owned()
             });
         if turn == 0 && token.is_empty() && results.len() > limit {
-            // Section 8.2: paging is the server's choice.
+            // Section 8.2: a server may choose whether to use paging.
             ctx.check.note("the server doesn't page");
         } else {
             ctx.check.must(results.len() <= limit, || {
@@ -243,13 +261,13 @@ fn walk(ctx: &mut Ctx<'_>, limit: usize) {
                     format!("a count of {count} for {} results", results.len())
                 });
         }
-        found.extend(names(&results));
+        found.extend(names(kind, &results));
         if token.is_empty() {
             break;
         }
-        if turn >= PAGES {
+        if turn + 1 >= PAGES {
             ctx.check
-                .say(Weight::Must, format!("no end after {turn} pages"));
+                .say(Weight::Must, format!("no end after {PAGES} pages"));
             return;
         }
         asked["page"]["token"] = json!(token);
@@ -312,7 +330,8 @@ fn walks() -> Vec<Case> {
                     ),
                     ("limit", page(&body, json!({"limit": 2, "token": token}))),
                 ] {
-                    // An action search has no action: one given is an unknown field.
+                    // An action search has no `action`, so the server would ignore it as an unknown
+                    // member.
                     if kind == Action && what == "action" {
                         continue;
                     }
@@ -407,25 +426,34 @@ fn walks() -> Vec<Case> {
             &["R22", "R25"],
             CORE,
             |ctx| {
-                // The text's rule and its own example disagree (requirements.md, "Ambiguities").
-                let Some((kind, body, _, token)) = first(ctx) else {
+                // The rule and the example in the specification contradict each other
+                // (requirements.md, "Ambiguities").
+                let Some((kind, body, one, token)) = first(ctx) else {
                     return;
                 };
-                let Some(reply) = ctx.post(
-                    Endpoint::Search(kind),
-                    &page(&body, json!({"token": token})),
-                ) else {
+                let asked = page(&body, json!({"token": token}));
+                let Some(reply) = ctx.post(Endpoint::Search(kind), &asked) else {
                     return;
                 };
                 ctx.check
                     .must(reply.status == 200 || reply.status == 400, || {
                         format!("status {}", reply.status)
                     });
-                ctx.check.note(if reply.status == 200 {
-                    "accepted"
+                if reply.status == 200 {
+                    ctx.check.note("accepted");
+                    // If this is the last page, it must have all results that the first page
+                    // didn't have.
+                    let (_, _, mut rest) = long_search(ctx);
+                    let seen = names(kind, &one);
+                    rest.retain(|name| !seen.contains(name));
+                    if let Some(answer) = ctx.success(&reply, "a token without the limit")
+                        && let Some(results) = ctx.results_of(kind, &asked, &answer)
+                    {
+                        whole(ctx, kind, &results, &answer, &rest);
+                    }
                 } else {
-                    "refused"
-                });
+                    ctx.check.note("refused");
+                }
             },
         ),
     ]
@@ -434,24 +462,23 @@ fn walks() -> Vec<Case> {
 fn limits_and_forms() -> Vec<Case> {
     vec![
         case("AR-P07", "8.2.1", "a limit of 0", &["N8"], CORE, |ctx| {
-            let (kind, body, _) = long_search(ctx);
-            let Some(reply) = ctx.post(Endpoint::Search(kind), &page(&body, json!({"limit": 0})))
-            else {
+            let (kind, body, expected) = long_search(ctx);
+            let asked = page(&body, json!({"limit": 0}));
+            let Some(reply) = ctx.post(Endpoint::Search(kind), &asked) else {
                 return;
             };
             if reply.status == 400 {
                 ctx.check.should(false, || {
                     "refused, though 0 is a non-negative integer".to_owned()
                 });
-            } else if let Some(answer) = ctx.success(&reply, "a limit of 0") {
-                let count = answer["results"].as_array().map_or(0, Vec::len);
+            } else if let Some(answer) = ctx.success(&reply, "a limit of 0")
+                && let Some(results) = ctx.results_of(kind, &asked, &answer)
+            {
                 let token = ctx.page_of(&answer);
-                ctx.check.must(count == 0 || token.is_empty(), || {
-                    format!("{count} results for a limit of 0")
+                ctx.check.must(results.is_empty() || token.is_empty(), || {
+                    format!("{} results for a limit of 0", results.len())
                 });
-                ctx.check.must(count > 0 || !token.is_empty(), || {
-                    "no results and no token, though there are results".to_owned()
-                });
+                whole(ctx, kind, &results, &answer, &expected);
             }
         }),
         case(
@@ -494,21 +521,19 @@ fn limits_and_forms() -> Vec<Case> {
             },
         ),
         case("AR-P10", "8.2", "an empty token", &["N8"], CORE, |ctx| {
-            let (kind, body, _) = long_search(ctx);
-            let Some(reply) = ctx.post(
-                Endpoint::Search(kind),
-                &page(&body, json!({"limit": 1, "token": ""})),
-            ) else {
+            let (kind, body, expected) = long_search(ctx);
+            let asked = page(&body, json!({"limit": 1, "token": ""}));
+            let Some(reply) = ctx.post(Endpoint::Search(kind), &asked) else {
                 return;
             };
-            if reply.status != 400 {
-                ctx.success(&reply, "an empty token");
+            if reply.status == 400 {
+                ctx.check.note("refused");
+            } else if let Some(answer) = ctx.success(&reply, "an empty token")
+                && let Some(results) = ctx.results_of(kind, &asked, &answer)
+            {
+                whole(ctx, kind, &results, &answer, &expected);
+                ctx.check.note("accepted");
             }
-            ctx.check.note(if reply.status == 400 {
-                "refused"
-            } else {
-                "the first page"
-            });
         }),
         case(
             "AR-P11",
@@ -517,13 +542,14 @@ fn limits_and_forms() -> Vec<Case> {
             &["N8"],
             CORE,
             |ctx| {
-                let (kind, body, _) = long_search(ctx);
+                let (kind, body, expected) = long_search(ctx);
+                let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
                 for asked in [
                     json!({}),
                     json!({"properties": {}}),
                     json!({"properties": {"sort": "id"}}),
                 ] {
-                    ctx.search(kind, &page(&body, asked));
+                    ctx.finds(kind, &page(&body, asked), &expected);
                 }
             },
         ),
@@ -534,15 +560,13 @@ fn limits_and_forms() -> Vec<Case> {
             &["R73"],
             CORE,
             |ctx| {
-                // The sender breaks a rule; the receiver's is to ignore what it doesn't know.
-                let (kind, body, _) = long_search(ctx);
-                let Some(reply) = ctx.post(
-                    Endpoint::Search(kind),
-                    &page(&body, json!({"limit": 1, "zzz": 1})),
-                ) else {
-                    return;
-                };
-                ctx.success(&reply, "an unknown member of the page");
+                // The client violates the specification by sending this member, but the server must
+                // ignore members that it doesn't recognize.
+                let (kind, body, expected) = long_search(ctx);
+                let asked = page(&body, json!({"limit": 1, "zzz": 1}));
+                if let Some((results, answer)) = ctx.search(kind, &asked) {
+                    whole(ctx, kind, &results, &answer, &expected);
+                }
             },
         ),
         case(
@@ -558,8 +582,8 @@ fn limits_and_forms() -> Vec<Case> {
                 else {
                     return;
                 };
-                if reply
-                    .json()
+                if ctx
+                    .success(&reply, "a search with a page")
                     .is_some_and(|answer| answer.get("page").is_some())
                 {
                     let text = reply.text();
@@ -581,22 +605,16 @@ fn limits_and_forms() -> Vec<Case> {
             CORE,
             |ctx| {
                 let (kind, body, expected) = long_search(ctx);
-                if let Some((results, answer)) = ctx.search(kind, &body)
-                    && ctx.page_of(&answer).is_empty()
-                {
-                    let found = names(&results);
-                    ctx.check
-                        .must(expected.iter().all(|one| found.contains(one)), || {
-                            format!("{} results of {} and no token", found.len(), expected.len())
-                        });
+                if let Some((results, answer)) = ctx.search(kind, &body) {
+                    whole(ctx, kind, &results, &answer, &expected);
                 }
             },
         ),
     ]
 }
 
-/// Refused, or passed over by a server that doesn't page (Section 7.5.4 of the
-/// scenario).
+/// Checks that a server rejects each page object with status 400. A server that doesn't support
+/// paging may ignore the object (Section 7.5.4 of the scenario), so status 200 is only a warning.
 fn wrong_page(ctx: &mut Ctx<'_>, pages: &[Value]) {
     let (kind, body, _) = long_search(ctx);
     for asked in pages {
@@ -663,8 +681,9 @@ fn discovery() -> Vec<Case> {
                     return;
                 };
                 let algorithm = header["alg"].as_str().unwrap_or_default();
-                ctx.check.must(!algorithm.is_empty() && !algorithm.eq_ignore_ascii_case("none") && !parts[2].is_empty(), || {
-                format!("signed_metadata has the algorithm {:?} and a signature of {} characters", algorithm, parts[2].len())
+                let signature = decode(parts[2]).unwrap_or_default();
+                ctx.check.must(!algorithm.is_empty() && !algorithm.eq_ignore_ascii_case("none") && !signature.is_empty(), || {
+                format!("signed_metadata has the algorithm {:?} and a signature of {} bytes in base64url", algorithm, signature.len())
             });
                 ctx.check.must(
                     claims["iss"].as_str().is_some_and(|iss| !iss.is_empty()),
@@ -691,7 +710,7 @@ fn discovery() -> Vec<Case> {
                 }
                 for endpoint in ENDPOINTS {
                     if ctx.session.address(endpoint).is_some() {
-                        ctx.ask(endpoint, &good(endpoint));
+                        ctx.answers(endpoint, &good(endpoint));
                     } else {
                         ctx.check.note(format!("no {}", endpoint.parameter()));
                     }
@@ -705,8 +724,11 @@ fn discovery() -> Vec<Case> {
             &["R3"],
             Area::Discovery,
             |ctx| {
-                for endpoint in ctx.offered() {
-                    let address = ctx.session.address(endpoint).unwrap_or_default();
+                // `Ctx::offered` leaves out the APIs whose own areas aren't tested in this run.
+                for endpoint in ENDPOINTS {
+                    let Some(address) = ctx.session.address(endpoint) else {
+                        continue;
+                    };
                     ctx.check
                         .should(address.contains("v1"), || format!("{address} has no v1"));
                 }

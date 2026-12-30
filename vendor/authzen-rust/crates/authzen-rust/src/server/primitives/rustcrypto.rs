@@ -7,12 +7,12 @@ use zeroize::Zeroizing;
 
 use super::Failed;
 
-/// Nothing has to be there before the first operation.
+/// Always succeeds. The `RustCrypto` crates need no setup, unlike the FIPS module.
 pub(in crate::server) fn ready() -> Result<(), Failed> {
     Ok(())
 }
 
-/// SHA-256 of what `update` gets.
+/// Computes the SHA-256 digest of all bytes passed to `update`.
 pub(in crate::server) struct Digest(Sha256);
 
 impl Digest {
@@ -29,7 +29,7 @@ impl Digest {
     }
 }
 
-/// HMAC-SHA256 of what `update` gets.
+/// Computes the HMAC-SHA256 of all bytes passed to `update`.
 pub(in crate::server) struct Mac(Hmac<Sha256>);
 
 impl Mac {
@@ -46,8 +46,7 @@ impl Mac {
         Ok(self.0.finalize().into_bytes().into())
     }
 
-    /// Whether `expected` is the MAC. The time taken doesn't say where they
-    /// differ.
+    /// Returns whether `expected` is the MAC, compared in constant time.
     pub(in crate::server) fn verify(self, expected: &[u8]) -> Result<bool, Failed> {
         Ok(self.0.verify_slice(expected).is_ok())
     }

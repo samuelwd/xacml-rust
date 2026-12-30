@@ -55,8 +55,8 @@ pub enum StartError {
     Open(String, io::Error),
     /// A thread can't be started.
     Thread(io::Error),
-    /// The OpenSSL FIPS module can't be used. The text has the reason. Only a build with
-    /// the feature `fips` returns this.
+    /// The FIPS module can't be used. The text has the reason. Only a build with the feature
+    /// `fips` or `fips-aws-lc` returns this.
     Fips(String),
 }
 
@@ -175,7 +175,7 @@ impl Builder {
     /// Returns an error if the settings contradict each other, a file can't be opened, or its hash
     /// chain can't be continued. A receiver that can't be reached isn't an error.
     ///
-    /// With the feature `fips`, also returns [`StartError::Fips`] if the OpenSSL FIPS module can't
+    /// With `fips` or `fips-aws-lc`, also returns [`StartError::Fips`] if the FIPS module can't
     /// be used. This is checked before a file is opened, and again while files are read.
     pub fn start(self) -> Result<AuditLog, StartError> {
         primitives::ready()?;

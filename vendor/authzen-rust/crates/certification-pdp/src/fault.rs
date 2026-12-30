@@ -1,5 +1,5 @@
-//! Faults on purpose. `conformance/openid/run.sh faults` runs the OpenID suite
-//! with each, which shows what it finds.
+//! Deliberate faults. `conformance/openid/run.sh faults` runs the OpenID suite
+//! with each of them, which shows which faults the suite finds.
 
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
@@ -12,25 +12,27 @@ use authzen_rust::server::{Pdp, PdpService};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Fault {
-    /// Permits everything. The searches are right.
+    /// Permits everything. The search results are correct.
     PermitAll,
-    /// Denies everything. The searches are right.
+    /// Denies everything. The search results are correct.
     DenyAll,
-    /// Decides for alice, whoever the subject is.
+    /// Decides as if every subject were alice.
     IgnoreSubject,
-    /// Decides without the `properties` of the request.
+    /// Ignores the `properties` of the subject, action, and resource.
     IgnoreProperties,
-    /// Gives an evaluation in a batch none of the default values.
+    /// Ignores the default values of a batch.
     IgnoreDefaults,
     /// Runs every batch with `execute_all`.
     IgnoreSemantic,
     /// Returns the decisions of a batch in the opposite order.
     ReverseBatch,
-    /// Returns every subject, resource, and action from a search.
+    /// Returns every subject, resource, or action of the fixture from a search,
+    /// whatever the policy permits.
     SearchAll,
-    /// Returns all results of a search at once.
+    /// Ignores the `page` of a search. The first page then contains all results
+    /// of the fixture.
     IgnoreLimit,
-    /// Denies an invalid request, in place of a 400.
+    /// Returns a denial for an invalid request, instead of a 400.
     DenyInvalid,
     /// Returns no `X-Request-ID`.
     DropRequestId,
@@ -60,7 +62,8 @@ impl std::str::FromStr for Fault {
     }
 }
 
-/// The request or batch itself, and each evaluation in it.
+/// Applies `change` to the request or batch itself, and to each evaluation in
+/// it.
 fn each(body: &mut Value, change: impl Fn(&mut Value)) {
     change(body);
     if let Some(Value::Array(evaluations)) = body.get_mut("evaluations") {
@@ -69,7 +72,8 @@ fn each(body: &mut Value, change: impl Fn(&mut Value)) {
 }
 
 impl Fault {
-    /// Leaves what is invalid, so that the service rejects it.
+    /// Applies the fault to the request. A body that isn't an object stays
+    /// unchanged, so that the service rejects it.
     fn change_request(self, body: &mut Value) {
         if !body.is_object() {
             return;
@@ -147,7 +151,7 @@ impl Fault {
         status
     }
 
-    /// Calls the service, with the fault in the request or the response.
+    /// Calls the service, and applies the fault to the request or the response.
     pub async fn call<P: Pdp>(
         self,
         service: &TowerToHyperService<PdpService<P>>,
@@ -156,7 +160,8 @@ impl Fault {
         let path = request.uri().path().to_string();
         let (parts, body) = request.into_parts();
         let mut bytes = body.collect().await?.to_bytes();
-        // What isn't JSON stays as it is, for the service to reject.
+        // A body that isn't JSON stays unchanged, so that the service rejects
+        // it.
         if let Ok(mut body) = serde_json::from_slice(&bytes) {
             let sent: Value = body;
             body = sent.clone();
@@ -184,7 +189,8 @@ impl Fault {
 mod tests {
     use super::*;
 
-    /// A fault without an effect would look like one that the suite misses.
+    /// If a fault had no effect, it would look like a fault that the suite
+    /// doesn't find.
     #[test]
     fn each_fault_changes_a_message() {
         let request = json!({

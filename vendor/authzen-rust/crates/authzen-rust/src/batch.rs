@@ -19,17 +19,17 @@ use crate::{
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Semantic {
-    /// Every evaluation is answered.
+    /// The PDP returns a decision for every evaluation.
     #[default]
     ExecuteAll,
-    /// The answer ends at the first denial or failure, like `&&`.
+    /// The response can end at the first denial or failure, like `&&`.
     DenyOnFirstDeny,
-    /// The answer ends at the first permit, like `||`.
+    /// The response can end at the first permit, like `||`.
     PermitOnFirstPermit,
 }
 
 impl Semantic {
-    /// The value in JSON, for example `execute_all`.
+    /// Returns the value in JSON, for example `execute_all`.
     pub fn as_str(self) -> &'static str {
         match self {
             Semantic::ExecuteAll => "execute_all",
@@ -38,7 +38,7 @@ impl Semantic {
         }
     }
 
-    /// Whether `decision` ends a batch before its last evaluation.
+    /// Returns whether `decision` ends the batch, so that later evaluations are skipped.
     pub(crate) fn ends_at(self, decision: &Decision) -> bool {
         match self {
             Semantic::ExecuteAll => false,
@@ -66,16 +66,17 @@ impl Semantic {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct Options {
-    /// The semantic. `None` means [`Semantic::ExecuteAll`].
+    /// The semantic of the batch. `None` means [`Semantic::ExecuteAll`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evaluations_semantic: Option<Semantic>,
-    /// Options of your PDP. This crate's server ignores them. A member with the
-    /// name `evaluations_semantic` isn't written: set the field above.
+    /// Options that are specific to your PDP. This crate's server ignores them. A member with the
+    /// name `evaluations_semantic` isn't written. Use the field above for the semantic.
     #[serde(flatten, serialize_with = "without_semantic")]
     pub other: Map<String, Value>,
 }
 
-/// Two members with the same name would make the request invalid.
+/// Serializes the other options without `evaluations_semantic`. A second member with that name
+/// would make the request invalid.
 fn without_semantic<S: Serializer>(
     other: &Map<String, Value>,
     serializer: S,
@@ -98,23 +99,23 @@ impl Options {
     }
 }
 
-/// One item of `evaluations`. A part that is `None` takes the default of the
-/// request.
+/// One item of `evaluations`. For a part that is `None`, the default of the request is used.
 ///
-/// A part that was `null` in the JSON is `None` too, but doesn't take a
-/// default: see [`EvaluationsRequest::resolve`].
+/// A part that was `null` in the JSON is `None` too, but the default isn't used for it: see
+/// [`EvaluationsRequest::resolve`].
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Evaluation {
-    /// Replaces the default subject whole.
+    /// Replaces the whole default subject.
     pub subject: Option<Arc<Subject>>,
-    /// Replaces the default action whole.
+    /// Replaces the whole default action.
     pub action: Option<Arc<Action>>,
-    /// Replaces the default resource whole.
+    /// Replaces the whole default resource.
     pub resource: Option<Arc<Resource>>,
-    /// Replaces the default context whole.
+    /// Replaces the whole default context.
     pub context: Option<Arc<Context>>,
-    /// The parts that were `null`. One that is set later counts as set.
+    /// The parts that were `null` in the JSON. A part that has since been set doesn't count as
+    /// `null`.
     nulls: Nulls,
 }
 
@@ -127,7 +128,8 @@ struct Nulls {
 }
 
 impl Serialize for Evaluation {
-    /// Writes a `null` again. Without it, the reader would take the default.
+    /// Writes a `null` for each part that was `null` and hasn't been set since. If the part were
+    /// omitted, the receiver would use the default.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         fn part<M: SerializeMap>(
             map: &mut M,
@@ -149,8 +151,7 @@ impl Serialize for Evaluation {
     }
 }
 
-/// Adds the methods that set the four parts, which an item and the defaults
-/// have in common.
+/// Adds the methods that set the four parts, both for an item and for the defaults.
 macro_rules! parts {
     ($name:ident) => {
         impl $name {
@@ -189,7 +190,7 @@ parts!(Evaluation);
 parts!(EvaluationsRequest);
 
 impl Evaluation {
-    /// An item that takes every default.
+    /// Returns an item that uses every default.
     pub fn new() -> Evaluation {
         Evaluation::default()
     }
@@ -267,14 +268,13 @@ pub struct EvaluationsRequest {
     /// The options.
     #[serde(skip_serializing_if = "Options::is_empty")]
     pub options: Options,
-    /// The evaluations. Without any, the request is a single Access
-    /// Evaluation of the defaults.
+    /// The evaluations. If the list is empty, the defaults are a single Access Evaluation.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub evaluations: Vec<Evaluation>,
 }
 
 impl EvaluationsRequest {
-    /// A request with these evaluations and no defaults.
+    /// Returns a request with these evaluations and no defaults.
     pub fn new(evaluations: impl IntoIterator<Item = impl Into<Evaluation>>) -> EvaluationsRequest {
         let evaluations = evaluations.into_iter().map(Into::into).collect();
         EvaluationsRequest {
@@ -290,15 +290,15 @@ impl EvaluationsRequest {
         self
     }
 
-    /// The semantic, [`Semantic::ExecuteAll`] if the request names none.
+    /// Returns the semantic, or [`Semantic::ExecuteAll`] if the request doesn't set one.
     pub fn semantic(&self) -> Semantic {
         self.options.evaluations_semantic.unwrap_or_default()
     }
 
     /// Parses the body of a request with [`json::parse`].
     ///
-    /// It doesn't check that every evaluation is complete:
-    /// [`resolve`](Self::resolve) does.
+    /// This function doesn't check that every evaluation is complete. [`resolve`](Self::resolve)
+    /// does.
     pub fn from_slice(body: &[u8]) -> Result<EvaluationsRequest, ParseError> {
         EvaluationsRequest::from_value(json::parse(body, DEFAULT_MAX_DEPTH, DEFAULT_MAX_VALUES)?)
     }
@@ -326,16 +326,15 @@ impl EvaluationsRequest {
         })
     }
 
-    /// Every evaluation with its defaults filled in ([section 7.1.1]), in
-    /// order. A request without evaluations gives the one that its defaults
-    /// make.
+    /// Returns every evaluation with its defaults filled in ([section 7.1.1]), in order. If the
+    /// request has no evaluations, returns one evaluation that consists of the defaults.
     ///
-    /// An evaluation without a subject, action, or resource of its own or by
-    /// default is an error for the whole request.
+    /// If an evaluation has no subject, action, or resource, and there is no default for it, the
+    /// whole request is an error.
     ///
-    /// An evaluation where a part is `null` and the request has a default for
-    /// it is an error of its own in the list, because it isn't clear which of
-    /// the two the PEP means. Deny it, and go on with the others.
+    /// If a part of an evaluation is `null` and the request has a default for it, only that
+    /// evaluation is an error in the list, because it isn't clear whether the PEP means the default
+    /// or no value. Count that evaluation as a denial, and continue as the semantic requires.
     ///
     /// ```
     /// use authzen_rust::EvaluationsRequest;
@@ -378,7 +377,7 @@ impl EvaluationsRequest {
             let found = own.as_ref().or(default.as_ref()).cloned();
             found.ok_or_else(|| Path::Member(&path, name).error(ParseErrorCode::Missing))
         }
-        // The errors of the whole request first, whatever is `null`.
+        // Finds the errors of the whole request first, whether or not a part is `null`.
         let request = EvaluationRequest {
             subject: pick(&item.subject, &self.subject, path, "subject")?,
             action: pick(&item.action, &self.action, path, "action")?,
@@ -403,20 +402,19 @@ impl EvaluationsRequest {
 
     /// Reads the response to this request ([section 7.2]).
     ///
-    /// The response has no identifiers, only an order, so its length must be
-    /// what the semantic allows. It is an error if:
+    /// The response contains no identifiers, only an order, so its length must be one that the
+    /// semantic allows. The response is an error if:
     ///
     /// - `evaluations` is missing, or longer than the request's
-    /// - it is shorter with [`Semantic::ExecuteAll`]
-    /// - it is shorter with [`Semantic::DenyOnFirstDeny`] and isn't a list of
-    ///   permits that ends in the first denial
-    /// - it is shorter with [`Semantic::PermitOnFirstPermit`] and isn't a list
-    ///   of denials that ends in the first permit
+    /// - `evaluations` is shorter with [`Semantic::ExecuteAll`]
+    /// - `evaluations` is shorter with [`Semantic::DenyOnFirstDeny`] and isn't a list of permits
+    ///   that ends with the first denial
+    /// - `evaluations` is shorter with [`Semantic::PermitOnFirstPermit`] and isn't a list of
+    ///   denials that ends with the first permit
     ///
-    /// A PDP that returns every decision with a short-circuit semantic is
-    /// correct too.
+    /// A PDP may also return every decision with a short-circuit semantic.
     ///
-    /// This function is for a transport of your own. The client uses it.
+    /// Use this function if you send requests with your own transport. The client calls it for you.
     ///
     /// [section 7.2]: https://openid.net/specs/authorization-api-1_0.html#section-7.2
     pub fn read_response(&self, body: &[u8]) -> Result<EvaluationsResponse, ParseError> {
@@ -463,10 +461,9 @@ fn read_evaluations(value: Value, path: Path<'_>) -> Result<Vec<Evaluation>, Par
 
 /// The decisions of an Access Evaluations response, matched to the request.
 ///
-/// With a short-circuit semantic, the PDP can leave out the evaluations after
-/// the one that ended the batch. Those have no decision: [`get`](Self::get)
-/// returns `None` for them, and the methods that return a `bool` don't count
-/// them as permitted.
+/// With a short-circuit semantic, the PDP can omit the evaluations after the one that ended the
+/// batch. These evaluations have no decision: [`get`](Self::get) returns `None` for them, and the
+/// methods that return a `bool` don't count them as permitted.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a decision has no effect until the caller enforces it"]
 pub struct EvaluationsResponse {
@@ -475,43 +472,44 @@ pub struct EvaluationsResponse {
 }
 
 impl EvaluationsResponse {
-    /// The decision for the evaluation at `index` of the request. `None` if
-    /// the PDP didn't return one, or if there is no such evaluation.
+    /// Returns the decision for the evaluation at `index` in the request. Returns `None` if the PDP
+    /// didn't return a decision for it, or if there is no such evaluation.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&Decision> {
         self.decisions.get(index)
     }
 
-    /// The decisions that the PDP returned, in the order of the request. There
-    /// can be fewer than [`requested`](Self::requested).
+    /// Returns the decisions that the PDP returned, in the order of the request. There can be fewer
+    /// than [`requested`](Self::requested).
     #[must_use]
     pub fn decisions(&self) -> &[Decision] {
         &self.decisions
     }
 
-    /// The number of evaluations in the request.
+    /// Returns the number of evaluations in the request.
     #[must_use]
     pub fn requested(&self) -> usize {
         self.requested
     }
 
-    /// Whether the evaluation at `index` has a
-    /// [permit without context](Decision::is_unconditional_permit).
+    /// Returns whether the evaluation at `index` has a [permit without
+    /// context](Decision::is_unconditional_permit).
     #[must_use]
     pub fn is_unconditional_permit(&self, index: usize) -> bool {
         self.get(index)
             .is_some_and(Decision::is_unconditional_permit)
     }
 
-    /// Whether every evaluation of the request has a
-    /// [permit without context](Decision::is_unconditional_permit).
+    /// Returns whether every evaluation in the request has a [permit without
+    /// context](Decision::is_unconditional_permit). Returns `false` if the request has no
+    /// evaluations.
     #[must_use]
     pub fn all_unconditional_permits(&self) -> bool {
         self.requested > 0 && (0..self.requested).all(|index| self.is_unconditional_permit(index))
     }
 
-    /// Whether at least one evaluation has a
-    /// [permit without context](Decision::is_unconditional_permit).
+    /// Returns whether at least one evaluation has a [permit without
+    /// context](Decision::is_unconditional_permit).
     #[must_use]
     pub fn any_unconditional_permit(&self) -> bool {
         self.decisions.iter().any(Decision::is_unconditional_permit)

@@ -6,9 +6,18 @@ mod types;
 mod blocking;
 #[cfg(feature = "client")]
 mod client;
-#[cfg(all(feature = "client", feature = "server"))]
+#[cfg(all(feature = "client", feature = "fips-aws-lc"))]
+mod openssl;
+#[cfg(all(
+    feature = "client",
+    any(feature = "server", feature = "server-fips-aws-lc")
+))]
 mod round_trip;
-#[cfg(any(feature = "server", feature = "server-fips"))]
+#[cfg(any(
+    feature = "server",
+    feature = "server-fips",
+    feature = "server-fips-aws-lc"
+))]
 mod server;
 #[cfg(feature = "signed-metadata")]
 mod signed_metadata;

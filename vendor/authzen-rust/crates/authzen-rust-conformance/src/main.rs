@@ -1,4 +1,5 @@
-//! The server suite as a program; `authzen-conformance --help` says how.
+//! The server suite as a program. `authzen-conformance --help` describes its
+//! options.
 
 use std::{collections::BTreeSet, env, fs, process::ExitCode, time::Duration};
 

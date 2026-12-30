@@ -20,8 +20,10 @@
     allow(dead_code, unused_imports)
 )]
 
-#[cfg(not(any(feature = "digests", feature = "fips")))]
-compile_error!("audit-log needs the feature `digests`, which is a default one, or `fips`");
+#[cfg(not(any(feature = "digests", feature = "fips", feature = "fips-aws-lc")))]
+compile_error!(
+    "audit-log needs the feature `digests`, which is a default one, `fips`, or `fips-aws-lc`"
+);
 // A build with `fips` must not contain another cryptography library, even an unused one.
 #[cfg(all(feature = "fips", feature = "digests"))]
 compile_error!(
@@ -31,12 +33,27 @@ compile_error!(
 #[cfg(all(feature = "fips", feature = "http"))]
 compile_error!(
     "the feature `fips` can't be used with `http`, `splunk`, `elasticsearch`, or `otlp`, \
-     whose TLS isn't the FIPS module's"
+     whose TLS isn't the OpenSSL FIPS module's: choose `fips-aws-lc` instead of `fips`"
 );
 #[cfg(all(feature = "fips", feature = "syslog-tls"))]
 compile_error!(
-    "the feature `fips` can't be used with `syslog-tls`, whose TLS isn't the FIPS module's"
+    "the feature `fips` can't be used with `syslog-tls`, whose TLS isn't the OpenSSL FIPS \
+     module's: choose `fips-aws-lc` instead of `fips`"
 );
+#[cfg(all(feature = "fips-aws-lc", feature = "digests"))]
+compile_error!(
+    "the feature `fips-aws-lc` takes the place of `digests`, which brings other cryptography: \
+     build audit-log with `default-features = false`"
+);
+#[cfg(all(feature = "fips-aws-lc", feature = "fips"))]
+compile_error!(
+    "the feature `fips-aws-lc` can't be used with `fips`: choose `fips-aws-lc` for the FIPS module \
+     of AWS-LC, or `fips` for that of OpenSSL"
+);
+// On Windows, Apple systems, and Android, `rustls-platform-verifier` checks certificates with the
+// system's own cryptography. The certificate of the module covers only Linux.
+#[cfg(all(feature = "fips-aws-lc", not(target_os = "linux")))]
+compile_error!("the feature `fips-aws-lc` needs Linux");
 
 mod builder;
 mod catalog;

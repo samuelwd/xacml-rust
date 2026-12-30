@@ -1,5 +1,7 @@
-//! What a client sends, and what it makes of the answer to one evaluation
-//! (`AR-CR`, `AR-CE`).
+//! Tests what a client sends for one evaluation, and how it handles the
+//! response (`AR-CR`, `AR-CE`).
+
+use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
@@ -26,12 +28,12 @@ pub(super) fn ask(client: &mut dyn Client) -> Option<Got<bool>> {
     Some(client.evaluate(&request()))
 }
 
-/// The same answer to every request.
+/// Returns a script that gives the same response to every request.
 pub(super) fn always(make: impl Fn() -> Wire + Send + Sync + 'static) -> Script {
     Box::new(move |_, _| make())
 }
 
-/// Checks that each answer in the list is taken for no permit.
+/// Checks that the client doesn't permit for any of these response bodies.
 fn never(stage: &mut Stage<'_>, weight: Weight, texts: &[&str]) {
     for text in texts {
         let owned = (*text).to_owned();
@@ -41,7 +43,7 @@ fn never(stage: &mut Stage<'_>, weight: Weight, texts: &[&str]) {
     }
 }
 
-/// The same for whole answers, each with a name.
+/// Like [`never`], but with a script and a name for each response.
 fn never_from(stage: &mut Stage<'_>, answers: Vec<(String, Script)>) {
     for (name, script) in answers {
         if let Some(played) = stage.play(script, ask) {
@@ -76,7 +78,7 @@ pub(super) fn cases() -> Vec<Case> {
     cases
 }
 
-/// Checks what every request of the HTTPS binding has (Section 10.1).
+/// Checks the parts that every request of the HTTPS binding has (Section 10.1).
 pub(super) fn is_request(stage: &mut Stage<'_>, seen: &Request, path: &str) {
     let check = &mut stage.check;
     check.must(seen.method == "POST", || {
@@ -145,16 +147,17 @@ fn sent() -> Vec<Case> {
                     .iter()
                     .map(|one| one.header("x-request-id").map(str::to_owned))
                     .collect();
-                match ids.as_slice() {
-                    [Some(one), Some(two)] => {
-                        stage.check.should(one != two && !one.is_empty(), || {
-                            format!("{one:?} for both requests")
-                        })
-                    }
-                    _ => stage
+                let sent: Vec<&String> = ids.iter().flatten().collect();
+                if sent.is_empty() {
+                    stage
                         .check
-                        .note("the client sends none, which is its choice"),
+                        .note("the client sends none, which is its choice");
+                    return;
                 }
+                let different: BTreeSet<_> = sent.iter().filter(|id| !id.is_empty()).collect();
+                stage.check.should(different.len() == sent.len(), || {
+                    format!("{ids:?}, where each identifier should be new")
+                });
             },
         ),
         case(
@@ -437,7 +440,8 @@ fn wrong() -> Vec<Case> {
                 "]".repeat(100_000)
             );
             if let Some(played) = stage.play(always(move || Wire::Text(text.clone())), ask) {
-                // It is a proper answer; what matters is that the client lives.
+                // The response is valid, and the client may accept or reject
+                // it. The test checks that the client doesn't crash.
                 stage.check.note(if played.got == Some(Ok(true)) {
                     "read"
                 } else {
@@ -617,7 +621,7 @@ fn other_answers() -> Vec<Case> {
                     stage.check.skip("this run is without TLS");
                     return;
                 }
-                let Ok(scene) = stage.stranger(always(|| Wire::Text(PERMIT.to_owned()))) else {
+                let Some(scene) = stage.stranger(always(|| Wire::Text(PERMIT.to_owned()))) else {
                     return;
                 };
                 let got = stage.call(stage.target(&scene.url), Must, ask);
@@ -633,7 +637,7 @@ fn other_answers() -> Vec<Case> {
             "nobody at the address",
             &["R13"],
             |stage| {
-                let Ok(scene) = stage.scene(always(|| Wire::Silence)) else {
+                let Some(scene) = stage.scene(always(|| Wire::Silence)) else {
                     return;
                 };
                 let target = stage.target(&scene.url);
@@ -647,7 +651,7 @@ fn other_answers() -> Vec<Case> {
 
 fn redirects(stage: &mut Stage<'_>) {
     for status in [301, 302, 303, 307, 308] {
-        let Ok(other) = stage.scene(always(|| Wire::Text(PERMIT.to_owned()))) else {
+        let Some(other) = stage.scene(always(|| Wire::Text(PERMIT.to_owned()))) else {
             return;
         };
         let to = format!("{}/access/v1/evaluation", other.url);

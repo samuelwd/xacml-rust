@@ -1,0 +1,8 @@
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!NOTICE
+!crates
+!vendor
+!scripts/build-aws-lc-fips.sh

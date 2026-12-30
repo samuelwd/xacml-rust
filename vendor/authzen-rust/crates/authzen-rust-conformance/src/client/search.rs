@@ -1,4 +1,5 @@
-//! What a client sends and makes of a search, over all its pages (`AR-CS`).
+//! Tests what a client sends for a search, and how it handles the responses across all pages
+//! (`AR-CS`).
 
 use serde_json::{Value, json};
 
@@ -55,7 +56,7 @@ fn ask(kind: Kind) -> impl FnOnce(&mut dyn Client) -> Found + Send + 'static {
     move |client| client.search(kind, &request(kind))
 }
 
-/// Pages of a search for resources, told apart by the token in the request.
+/// Returns a script that serves these pages of a search. The token in the request selects the page.
 fn pages(pages: Vec<Value>) -> Script {
     Box::new(move |request, _| {
         let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
@@ -85,7 +86,7 @@ fn finds(stage: &mut Stage<'_>, got: Found, expected: &[Value], about: &str) {
     }
 }
 
-/// The answer is no proper one: the caller should hear of an error.
+/// Checks that the client reports an error, because the response is invalid.
 fn fails(stage: &mut Stage<'_>, got: Found, about: &str) {
     if let Some(Ok(got)) = got {
         stage.check.should(false, || {
@@ -182,7 +183,8 @@ fn right() -> Vec<Case> {
             "results and a total that change from page to page",
             &["R24", "N8"],
             |stage| {
-                // What is searched may change between two requests: a result MAY then come twice.
+                // The searched data may change between two requests, so a result may be returned
+                // twice (MAY).
                 let one = |id| entity(Resource, id);
                 let script = pages(vec![
                     json!({"page": {"next_token": token(1), "count": 2, "total": 3}, "results": [one("1"), one("2")]}),

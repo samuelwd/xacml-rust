@@ -1,4 +1,4 @@
-//! What a client that supports signed metadata makes of it (Section 9.1.3).
+//! Tests how a client that supports signed metadata handles it (Section 9.1.3).
 
 use std::{
     sync::Arc,
@@ -18,7 +18,7 @@ use crate::report::Weight::Must;
 const PLAIN: &str = "/plain";
 const SIGNED: &str = "/signed";
 
-/// A key of the metadata's issuer.
+/// A signing key of the metadata's issuer.
 #[derive(Clone)]
 struct Key(Arc<KeyPair>);
 
@@ -29,9 +29,9 @@ impl Key {
             .map_err(|error| error.to_string())
     }
 
-    /// The JWK Set (RFC 7517) that a client is given.
+    /// Returns the JWK Set (RFC 7517) that the client receives.
     fn set(&self) -> Value {
-        // The point as it is in a certificate: 4, x and y.
+        // An uncompressed point, as in a certificate: the byte 4, then x and y.
         let point = self.0.public_key_raw();
         json!({"keys": [{
             "kty": "EC", "crv": "P-256", "use": "sig", "alg": "ES256", "kid": "conformance",
@@ -39,7 +39,7 @@ impl Key {
         }]})
     }
 
-    /// A compact JWS (RFC 7515) of these claims, by ES256.
+    /// Signs these claims with ES256, and returns a compact JWS (RFC 7515).
     fn sign(&self, claims: &Value) -> String {
         let head = json!({"alg": "ES256", "kid": "conformance", "typ": "JWT"}).to_string();
         let text = format!(
@@ -52,8 +52,9 @@ impl Key {
     }
 }
 
-/// ES256 wants r and s side by side, 32 bytes each, and not the DER that a
-/// certificate has: a sequence of two integers.
+/// Converts a DER signature to the format that ES256 requires. DER, which
+/// certificates use, has a sequence of two integers. ES256 has r and s one
+/// after the other, 32 bytes each.
 fn halves(der: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut rest = der.get(2..).unwrap_or_default();
@@ -74,8 +75,8 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Proper claims, which send the requests to another endpoint than the plain
-/// values do.
+/// Returns valid claims. Their endpoint differs from the endpoint in the plain
+/// metadata, so that the request path shows which of the two the client used.
 fn claims(base: &str) -> Value {
     json!({
         "iss": base, "iat": now(), "exp": now() + 3600,
@@ -84,14 +85,15 @@ fn claims(base: &str) -> Value {
     })
 }
 
-/// What came of one document: the outcome, and the paths of the requests.
+/// The client's result and the paths of its POST requests after publishing
+/// one metadata document.
 struct Outcome {
     got: Got<bool>,
     paths: Vec<String>,
 }
 
 /// Publishes plain metadata with this `signed_metadata`, and asks for one
-/// decision. Every request has a permit.
+/// decision. Every request except the one for the metadata receives a permit.
 fn meets(
     stage: &mut Stage<'_>,
     key: &Key,
@@ -110,7 +112,7 @@ fn meets(
             }
         },
     );
-    let scene = stage.scene(script).ok()?;
+    let scene = stage.scene(script)?;
     let (target, keys) = (stage.target(&scene.url), key.set());
     let connect = stage.connect.clone();
     let got = stage.within(Must, move || {
@@ -129,8 +131,9 @@ fn meets(
     })
 }
 
-/// Signed metadata that must not be used. The text recommends an error; to go
-/// on with the plain values is a warning.
+/// Checks that the client doesn't use the signed metadata. The specification
+/// recommends an error, so a client that continues with the plain values gets a
+/// warning.
 fn rejects(
     stage: &mut Stage<'_>,
     about: &str,
@@ -149,7 +152,7 @@ fn rejects(
     });
 }
 
-/// A case that needs a key.
+/// Runs a case with two new keys: the issuer's key and a different key.
 fn keyed(stage: &mut Stage<'_>, run: impl FnOnce(&mut Stage<'_>, &Key, Key)) {
     match (Key::new(), Key::new()) {
         (Ok(key), Ok(other)) => run(stage, &key, other),
@@ -157,7 +160,9 @@ fn keyed(stage: &mut Stage<'_>, run: impl FnOnce(&mut Stage<'_>, &Key, Key)) {
     }
 }
 
-/// The claims with one member changed, signed as they should be.
+/// Returns a function that creates valid claims, sets `member` to the value
+/// from `make`, or removes it if `make` returns `None`, and signs the claims
+/// with `key`.
 fn altered(
     key: Key,
     member: &'static str,
@@ -318,7 +323,7 @@ pub(super) fn cases() -> Vec<Case> {
                     return;
                 }
                 let open = stage.plain(super::evaluation::always(|| Wire::Text(PERMIT.to_owned())));
-                let Ok(open) = open else { return };
+                let Some(open) = open else { return };
                 let endpoint = json!(format!("{}{SIGNED}", open.url));
                 keyed(stage, |stage, key, _| {
                     let plain = altered(key.clone(), "access_evaluation_endpoint", move |_| {
@@ -344,8 +349,9 @@ pub(super) fn cases() -> Vec<Case> {
                     let Some(outcome) = meets(stage, key, forever) else {
                         return;
                     };
-                    // Whoever refuses it can't be given an old one for ever.
-                    // The text asks for no `exp`, so to use it is right too.
+                    // A client that rejects this metadata can't be tricked into
+                    // using an old document forever. The specification doesn't
+                    // require `exp`, so using the metadata is correct too.
                     let plain = outcome.paths.iter().any(|path| path == PLAIN);
                     stage.check.must(!plain, || {
                         "the plain values are used, and not the signed ones".to_owned()

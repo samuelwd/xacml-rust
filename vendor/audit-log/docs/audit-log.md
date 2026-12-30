@@ -493,7 +493,7 @@ Destination::transport(Topic(client)).name("topic").spool(Spool::new("/var/lib/a
 | `Refused` | The receiver refused records for their content |
 | `Unconfirmed` | No acknowledgment from Splunk in time |
 | `Answer` | The answer can't be read |
-| `Fips` | The OpenSSL FIPS module can't be used. See [FIPS mode](fips.md#when-the-module-fails-later). |
+| `Fips` | The FIPS module can't be used. See [FIPS mode](fips.md#when-the-module-fails-later). |
 
 For a readiness check, call `Logger::ready`. It returns the error that `record` would return now.
 
@@ -512,7 +512,7 @@ For a readiness check, call `Logger::ready`. It returns the error that `record` 
 | `Settings` | A setting of a destination, such as `http://` to another host without `plain_http`, a credential file that can't be read, or a spool that is smaller than two of the longest records |
 | `Open` | A file or spool can't be opened, or another process has it |
 | `Thread` | The operating system has no more threads |
-| `Fips` | The OpenSSL FIPS module can't be used. See [FIPS mode](fips.md). |
+| `Fips` | The FIPS module can't be used. See [FIPS mode](fips.md). |
 
 ## Failures
 

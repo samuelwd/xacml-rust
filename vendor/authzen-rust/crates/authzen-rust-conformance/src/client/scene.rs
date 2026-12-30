@@ -1,4 +1,4 @@
-//! A scripted server for one case, and a call of the client to it.
+//! A scripted server for one case, and the client's calls to that server.
 
 use std::{
     io,
@@ -20,34 +20,38 @@ use crate::{
     wire::{Line, Listener, Request, head},
 };
 
-/// What the client is given to send as its credentials.
+/// The credentials that the client must send in the `Authorization` header.
 pub(super) const CREDENTIALS: &str = "Bearer conformance-secret";
-/// The most that an endless answer sends.
+/// The number of bytes after which an endless response ends. The count doesn't
+/// include the start of the response.
 pub(super) const FLOOD: usize = 48 << 20;
 
-/// An answer on the wire.
+/// A response to send to the client.
 pub(super) enum Wire {
-    /// A proper answer: 200, `application/json`.
+    /// Sends status 200, `application/json`, and this value as the body.
     Json(Value),
-    /// The same, with this text for a body.
+    /// Like `Json`, with this text as the body.
     Text(String),
-    /// A whole answer.
+    /// A complete response: status, headers, and body.
     Full(u16, Vec<(String, String)>, Vec<u8>),
-    /// These bytes, and then the end of the connection. A head that
-    /// [`head`] wrote gets the request's identifier (Section 10.1.3), unless it
-    /// has one.
+    /// Sends these bytes and closes the connection. If [`head`] wrote the
+    /// response head, the server adds the request's identifier (Section
+    /// 10.1.3), unless the head already has an identifier.
     Bytes(Vec<u8>),
-    /// A proper head, this start, and then more and more, up to [`FLOOD`].
+    /// Sends a valid head and this text, and then more bytes, up to [`FLOOD`].
     Flood(String),
-    /// A proper head, this start, and then a space at a time.
+    /// Sends a valid head and this text, and then one space at a time.
     Drip(String),
-    /// A proper head, and then more and more headers, up to [`FLOOD`].
+    /// Sends a valid start of a head and then more and more headers, up to
+    /// [`FLOOD`].
     Heads,
-    /// Proper answers with these bodies, one after the other, on a connection
-    /// that is said to stay. It does so until the client speaks or leaves, or
-    /// ends at once.
+    /// Sends a response with status 200 for each of these bodies, one after the
+    /// other, without `Connection: close`. If the flag is `true`, the server
+    /// keeps the connection open until the client sends something or
+    /// disconnects, but at most for 60 seconds. If it is `false`, the server
+    /// closes the connection immediately.
     Kept(Vec<String>, bool),
-    /// Nothing, for a while.
+    /// Sends nothing, and closes the connection after 60 seconds.
     Silence,
 }
 
@@ -62,17 +66,17 @@ impl Wire {
     }
 }
 
-/// Which request this is, and to whom.
+/// The position of a request in the scene, and the scene's address.
 pub(super) struct Turn<'a> {
-    /// 0 for the first.
+    /// The number of requests before this one: 0 for the first.
     pub(super) number: usize,
-    /// The scene's own address.
+    /// The address of the scene that received the request.
     pub(super) base: &'a str,
 }
 
 pub(super) type Script = Box<dyn Fn(&Request, &Turn<'_>) -> Wire + Send + Sync>;
 
-/// A server that plays one script.
+/// A server that follows one script.
 pub(super) struct Scene {
     pub(super) url: String,
     seen: Arc<Mutex<Vec<Request>>>,
@@ -81,7 +85,7 @@ pub(super) struct Scene {
 }
 
 impl Scene {
-    /// What has been asked so far.
+    /// Returns the requests received so far.
     pub(super) fn seen(&self) -> Vec<Request> {
         self.seen
             .lock()
@@ -89,15 +93,17 @@ impl Scene {
             .unwrap_or_default()
     }
 
-    /// How much of an endless answer went out.
+    /// Returns the number of bytes that endless responses have sent, counted as
+    /// for [`FLOOD`].
     pub(super) fn sent(&self) -> usize {
         self.sent.load(Ordering::SeqCst)
     }
 }
 
-/// What a case has after a call.
+/// The result of a client's call, and the scene that the client called.
 pub(super) struct Played<T> {
-    /// `None` if there was no outcome to judge; the check says why.
+    /// `None` if there is no result to check. In that case, `check` contains
+    /// the reason.
     pub(super) got: Option<Got<T>>,
     pub(super) scene: Scene,
 }
@@ -207,66 +213,80 @@ fn identified(mut bytes: Vec<u8>, id: Option<&str>) -> Vec<u8> {
     bytes
 }
 
-/// The requests after which a call has no end. A client that stops earlier has
-/// a limit of its own.
+/// The number of requests after which a call counts as endless, so that the
+/// suite stops waiting for it at the next timeout. A client that stops earlier
+/// has its own limit.
 const ENDLESS: usize = 3_000;
 
+fn start(tls: Option<Arc<rustls::ServerConfig>>, script: Script) -> Result<Scene, String> {
+    let seen: Arc<Mutex<Vec<Request>>> = Arc::default();
+    let sent: Arc<AtomicUsize> = Arc::default();
+    let base: Arc<Mutex<String>> = Arc::default();
+    let (all, own, count) = (seen.clone(), base.clone(), sent.clone());
+    let listener = Listener::start(
+        tls,
+        Arc::new(move |request: &Request, line: &mut dyn Line| {
+            let number = {
+                let mut all = all.lock().map_err(|_| io::Error::other("poisoned"))?;
+                all.push(request.clone());
+                all.len() - 1
+            };
+            let base = own.lock().map(|base| base.clone()).unwrap_or_default();
+            let wire = script(
+                request,
+                &Turn {
+                    number,
+                    base: &base,
+                },
+            );
+            write(wire, request, line, &count)
+        }),
+    )
+    .map_err(|error| error.to_string())?;
+    let url = listener.url();
+    if let Ok(mut base) = base.lock() {
+        base.clone_from(&url);
+    }
+    Ok(Scene {
+        url,
+        seen,
+        sent,
+        _listener: listener,
+    })
+}
+
 impl Stage<'_> {
-    /// Starts a server that plays this script.
-    pub(super) fn scene(&self, script: Script) -> Result<Scene, String> {
+    /// Starts a server that follows this script. If it can't start, marks the case
+    /// as skipped, and returns `None`. The other functions that start a server
+    /// do the same.
+    pub(super) fn scene(&mut self, script: Script) -> Option<Scene> {
         let tls = self.settings.tls.then(|| self.authority.server());
         self.scene_with(tls, script)
     }
 
-    /// One whose certificate the client has no reason to trust.
-    pub(super) fn stranger(&self, script: Script) -> Result<Scene, String> {
+    /// Starts a server whose certificate the client has no reason to trust.
+    pub(super) fn stranger(&mut self, script: Script) -> Option<Scene> {
         self.scene_with(Some(self.stranger.server()), script)
     }
 
-    /// One without TLS.
-    pub(super) fn plain(&self, script: Script) -> Result<Scene, String> {
+    /// Starts a server without TLS.
+    pub(super) fn plain(&mut self, script: Script) -> Option<Scene> {
         self.scene_with(None, script)
     }
 
     pub(super) fn scene_with(
-        &self,
+        &mut self,
         tls: Option<Arc<rustls::ServerConfig>>,
         script: Script,
-    ) -> Result<Scene, String> {
-        let seen: Arc<Mutex<Vec<Request>>> = Arc::default();
-        let sent: Arc<AtomicUsize> = Arc::default();
-        let base: Arc<Mutex<String>> = Arc::default();
-        let (all, own, count) = (seen.clone(), base.clone(), sent.clone());
-        let listener = Listener::start(
-            tls,
-            Arc::new(move |request: &Request, line: &mut dyn Line| {
-                let number = {
-                    let mut all = all.lock().map_err(|_| io::Error::other("poisoned"))?;
-                    all.push(request.clone());
-                    all.len() - 1
-                };
-                let base = own.lock().map(|base| base.clone()).unwrap_or_default();
-                let wire = script(
-                    request,
-                    &Turn {
-                        number,
-                        base: &base,
-                    },
-                );
-                write(wire, request, line, &count)
-            }),
-        )
-        .map_err(|error| error.to_string())?;
-        let url = listener.url();
-        if let Ok(mut base) = base.lock() {
-            base.clone_from(&url);
+    ) -> Option<Scene> {
+        match start(tls, script) {
+            Ok(scene) => Some(scene),
+            Err(why) => {
+                self.check
+                    .skip(format!("the scripted server didn't start: {why}"));
+                None
+            }
         }
-        Ok(Scene {
-            url,
-            seen,
-            sent,
-            _listener: listener,
-        })
     }
 
     pub(super) fn target(&self, base_url: &str) -> Target {
@@ -278,7 +298,7 @@ impl Stage<'_> {
         }
     }
 
-    /// Calls a client that is given its address.
+    /// Creates a client with the PDP's address, and calls it.
     pub(super) fn call<T: Send + 'static>(
         &mut self,
         target: Target,
@@ -292,7 +312,7 @@ impl Stage<'_> {
         })
     }
 
-    /// Calls a client that asks for the metadata first.
+    /// Creates a client that first requests the PDP's metadata, and calls it.
     pub(super) fn call_discovered<T: Send + 'static>(
         &mut self,
         target: Target,
@@ -306,8 +326,9 @@ impl Stage<'_> {
         })
     }
 
-    /// Runs a call in a thread of its own, for no longer than four times the
-    /// client's own limit and a little: `slow` says how much more matters.
+    /// Runs a call in its own thread, and waits for at most four times the
+    /// client's own time limit plus 3 seconds. `slow` is the weight of the
+    /// finding if the call takes longer.
     pub(super) fn within<T: Send + 'static>(
         &mut self,
         slow: Weight,
@@ -316,9 +337,10 @@ impl Stage<'_> {
         self.within_requests(slow, || 0, act)
     }
 
-    /// The same for a call that sends many requests, each with a limit of its
-    /// own: it goes on as long as `sent` grows, up to `ENDLESS`. On a busy
-    /// machine the time alone doesn't tell a slow client from an endless one.
+    /// Like [`within`](Stage::within), but for a call that sends many requests,
+    /// each with its own time limit. Keeps waiting as long as `sent` grows, up
+    /// to [`ENDLESS`]. On a busy machine, the elapsed time alone doesn't
+    /// distinguish a slow client from one that never stops.
     fn within_requests<T: Send + 'static>(
         &mut self,
         slow: Weight,
@@ -363,7 +385,8 @@ impl Stage<'_> {
         }
     }
 
-    /// Starts a scene without an end, and calls a client that has to find one.
+    /// Starts a scene whose responses never end the search, and calls a client
+    /// that must stop by itself.
     pub(super) fn play_endless<T: Send + 'static>(
         &mut self,
         script: Script,
@@ -382,7 +405,7 @@ impl Stage<'_> {
         })
     }
 
-    /// Starts a scene and calls a client that is given its address.
+    /// Starts a scene, and calls a client with the scene's address.
     pub(super) fn play<T: Send + 'static>(
         &mut self,
         script: Script,
@@ -405,19 +428,13 @@ impl Stage<'_> {
 
     fn played<T>(
         &mut self,
-        scene: Result<Scene, String>,
+        scene: Option<Scene>,
         call: impl FnOnce(&mut Self, &Scene) -> Option<Got<T>>,
     ) -> Option<Played<T>> {
-        match scene {
-            Ok(scene) => Some(Played {
-                got: call(self, &scene),
-                scene,
-            }),
-            Err(why) => {
-                self.check
-                    .skip(format!("the scripted server didn't start: {why}"));
-                None
-            }
-        }
+        let scene = scene?;
+        Some(Played {
+            got: call(self, &scene),
+            scene,
+        })
     }
 }

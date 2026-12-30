@@ -1,4 +1,4 @@
-//! What a PDP that is busy or stuck does to the next request.
+//! Tests of how a busy or stuck PDP affects other requests.
 
 use super::*;
 
@@ -33,7 +33,7 @@ async fn the_pdp_can_say_when_to_ask_again() {
     }
 }
 
-/// A PDP whose `authenticate` waits for the test.
+/// A PDP whose `authenticate` blocks until the test sets the flag.
 struct StuckDoor(Arc<AtomicBool>);
 
 impl BlockingPdp for StuckDoor {
@@ -63,7 +63,8 @@ async fn a_thread_that_still_authenticates_keeps_its_place() {
         .unwrap();
     let first = post(&service, ONE, &ask("read")).await.0;
     let second = post(&service, ONE, &ask("read")).await.0;
-    // Before an assertion fails: the runtime waits for the thread.
+    // Set the flag before the assertions: if one fails, the runtime still waits
+    // for the thread.
     go_on.store(true, Ordering::SeqCst);
     assert_eq!((first, second), (500, 503));
     while post(&service, ONE, &ask("read")).await.0 != 200 {
@@ -71,7 +72,8 @@ async fn a_thread_that_still_authenticates_keeps_its_place() {
     }
 }
 
-/// Takes the only blocking thread before the evaluation gets it.
+/// A PDP whose `authenticate` occupies the only blocking thread before the
+/// evaluation can use it.
 struct Queued {
     go_on: Arc<AtomicBool>,
     asked: Arc<AtomicUsize>,
@@ -121,7 +123,8 @@ fn blocking_work_doesn_t_begin_after_its_deadline() {
         let status = post(&service, ONE, &ask("read")).await.0;
         go_on.store(true, Ordering::SeqCst);
         assert_eq!(status, 500);
-        // The one thread does its work in order, so the evaluation is over.
+        // The only thread runs its work in order, so any evaluation would have
+        // run before this task.
         tokio::task::spawn_blocking(|| ()).await.unwrap();
         assert_eq!(asked.load(Ordering::SeqCst), 0);
     });
@@ -139,14 +142,14 @@ async fn concurrent_requests_are_limited() {
         post(&service, ONE, &ask("read")).await
     });
     assert_eq!(hung.0, 500);
-    // Until then its response isn't sent.
+    // The request keeps its place until its response is sent or dropped.
     drop(hung);
     assert_eq!(
         (refused.0, &refused.1["code"]),
         (503, &json!("unavailable"))
     );
     assert_eq!(refused.2.headers()["retry-after"], "1");
-    // The place is free when the runtime has dropped the task.
+    // The place becomes free when the runtime has dropped the task.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(post(&service, ONE, &ask("read")).await.0, 200);
 
@@ -158,7 +161,8 @@ async fn concurrent_requests_are_limited() {
     let mut statuses = [a.0, b.0];
     statuses.sort_unstable();
     assert_eq!(statuses, [500, 503]);
-    // A token that isn't valid costs no search, not even a place.
+    // The server rejects an invalid page token before the request takes a
+    // search place.
     let mut forged = ask("hang");
     forged["page"] = json!({ "token": "AAAA" });
     let (_, status) = tokio::join!(post(&service, SUBJECTS, &hang), async {
@@ -168,7 +172,8 @@ async fn concurrent_requests_are_limited() {
     assert_eq!(status, 400);
 }
 
-/// A blocking PDP, whose `slow` waits for the test in spite of the deadline.
+/// A blocking PDP whose `slow` action waits for the test, even after the
+/// deadline.
 struct Slow(Arc<AtomicBool>);
 
 impl Slow {
@@ -257,10 +262,13 @@ async fn blocking_pdps_are_held_to_the_same_rules() {
             results
         );
     }
-    assert_eq!(post(&service, ONE, &ask("slow")).await.0, 500);
-    // The thread still runs, and so it still has the only place.
-    assert_eq!(post(&service, ONE, &ask("read")).await.0, 503);
+    let slow = post(&service, ONE, &ask("slow")).await.0;
+    // The thread is still running, so it still holds the only place.
+    let next = post(&service, ONE, &ask("read")).await.0;
+    // Set the flag before the assertion: if it fails, the runtime still waits for
+    // the thread.
     go_on.store(true, Ordering::SeqCst);
+    assert_eq!((slow, next), (500, 503));
     while post(&service, ONE, &ask("read")).await.0 == 503 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -280,7 +288,8 @@ async fn a_thread_that_still_searches_keeps_its_place() {
     let first = post(&service, SUBJECTS, &ask("slow")).await.0;
     let second = post(&service, SUBJECTS, &ask("read")).await.0;
     let evaluation = post(&service, ONE, &ask("read")).await.0;
-    // Before an assertion fails: the runtime waits for the thread.
+    // Set the flag before the assertions: if one fails, the runtime still waits
+    // for the thread.
     go_on.store(true, Ordering::SeqCst);
     assert_eq!((first, second, evaluation), (500, 503, 200));
     while post(&service, SUBJECTS, &ask("read")).await.0 != 200 {
@@ -288,7 +297,8 @@ async fn a_thread_that_still_searches_keeps_its_place() {
     }
 }
 
-/// A blocking PDP that counts its threads. `slow` waits for the test.
+/// A blocking PDP that counts its running threads. Its `slow` action waits for
+/// the test.
 #[derive(Default)]
 struct Counting {
     go_on: AtomicBool,
@@ -320,8 +330,9 @@ impl BlockingPdp for Counted {
 
 #[tokio::test]
 async fn a_batch_has_no_more_threads_than_places() {
-    // The limits on requests and on evaluations at the same time, the most
-    // threads, and whether there is a place for another request then.
+    // In order: `max_concurrent_requests`, `concurrent_evaluations`, the
+    // expected number of threads of the batch, and whether another request
+    // still finds a place.
     for (requests, together, threads, left) in [
         (1, 1, 1, false),
         (4, 1, 1, true),
@@ -332,7 +343,8 @@ async fn a_batch_has_no_more_threads_than_places() {
     ] {
         let status = if left { 200 } else { 503 };
         let expected = (threads, threads + usize::from(left), status, true, true);
-        // A busy machine may start no thread before a short deadline.
+        // On a busy machine, a short deadline can pass before all threads have
+        // started, so this tries longer timeouts too.
         let mut seen = None;
         for timeout in [50, 500, 5_000].map(Duration::from_millis) {
             seen = Some(a_batch_that_is_stuck(requests, together, timeout).await);
@@ -344,10 +356,11 @@ async fn a_batch_has_no_more_threads_than_places() {
     }
 }
 
-/// Sends a batch whose methods don't return in time, and then one evaluation.
-/// Returns the threads that the batch keeps, the most threads there were, the
-/// status of the evaluation, whether the whole batch was denied, and whether a
-/// batch is decided when the threads have ended.
+/// Sends a batch whose evaluations don't return in time, and then one
+/// evaluation. Returns the number of threads that the batch still holds, the
+/// highest number of threads at one time, the status of the single evaluation,
+/// whether the whole batch was denied, and whether a later batch succeeds once
+/// the threads have ended.
 async fn a_batch_that_is_stuck(
     requests: usize,
     together: usize,
@@ -364,7 +377,8 @@ async fn a_batch_that_is_stuck(
         .unwrap();
     let slow = ask_all(&["slow"; 10], "execute_all");
     let (_, body, _) = post(&service, MANY, &slow).await;
-    // The methods haven't returned, and keep their threads and places.
+    // The evaluations haven't returned, so they still hold their threads and
+    // places.
     let now = counting.now.load(Ordering::SeqCst);
     let (status, _, _) = post(&service, ONE, &ask("read")).await;
     let most = counting.most.load(Ordering::SeqCst);
@@ -374,7 +388,7 @@ async fn a_batch_that_is_stuck(
     }
     let denied = |d: &Value| d["decision"] == false && d["context"]["error"]["status"] == 500;
     let denied = body["evaluations"].as_array().unwrap().iter().all(denied);
-    // All places are free again: some batch is decided in time.
+    // All places become free again, so one of these batches succeeds.
     let fast = ask_all(&["read"; 10], "execute_all");
     let mut decided = false;
     for _ in 0..50 {
@@ -388,8 +402,8 @@ async fn a_batch_that_is_stuck(
     (now, most, status, denied, decided)
 }
 
-/// The evaluations of a batch wait in line for a place, and a request that
-/// finds none is a 503.
+/// The evaluations of a batch wait for a place. A single request that finds no
+/// place gets a 503.
 #[tokio::test]
 async fn a_batch_leaves_places_for_other_requests() {
     let mut limits = Limits::default();
@@ -413,8 +427,9 @@ async fn a_batch_leaves_places_for_other_requests() {
     assert!(asked > 5, "{asked}");
 }
 
-/// One place for each PEP, which the caller has and its `Hash` leaves out. The
-/// guide shows it.
+/// A PDP that allows its only PEP one request at a time. The caller holds the
+/// place, and its `Hash` implementation leaves the place out. The guide shows
+/// this pattern with a semaphore for each PEP.
 struct Fair(Arc<tokio::sync::Semaphore>);
 
 struct Guest {
@@ -451,14 +466,16 @@ async fn a_caller_is_held_until_the_response_is_sent() {
     for (body, status) in [(ask("read"), 200), (json!({}), 400)] {
         let first = post(&service, ONE, &body).await;
         assert_eq!(first.0, status);
-        // The response isn't sent yet.
+        // The first response isn't sent yet, so the caller still holds its
+        // place.
         assert_eq!(post(&service, ONE, &body).await.0, 429);
         drop(first);
         assert_eq!(post(&service, ONE, &body).await.0, status);
     }
 }
 
-/// Whoever has no credentials can't keep a place by not reading the 401.
+/// A client without valid credentials can't hold a place by not reading its
+/// 401.
 #[tokio::test]
 async fn a_refused_caller_holds_no_place() {
     let service = limited(|limits| limits.max_concurrent_requests = 1);

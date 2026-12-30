@@ -1,4 +1,4 @@
-//! What one request may cost.
+//! The limits on the resources that requests can use.
 
 use std::time::Duration;
 
@@ -13,62 +13,68 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// The largest body, in bytes. A larger one is 413. Default: 262,144
-    /// (256 KiB).
+    /// The maximum size of a body, in bytes. A larger body results in 413.
+    /// Default: 262,144 (256 KiB).
     pub max_body_bytes: usize,
-    /// The deepest nesting of arrays and objects in a body, at most
-    /// [`json::DEEPEST`](crate::json::DEEPEST). Deeper is 400. Default: 64.
+    /// The maximum nesting depth of arrays and objects in a body, at most
+    /// [`json::DEEPEST`](crate::json::DEEPEST). Deeper nesting results in 400.
+    /// Default: 64.
     pub max_depth: usize,
-    /// The most JSON values in a body: objects, arrays, strings, numbers,
-    /// booleans, and `null`, at every level. More is 400. Default: 10,000.
+    /// The maximum number of JSON values in a body: objects, arrays, strings,
+    /// numbers, booleans, and `null`, at every level. More values result in
+    /// 400. Default: 10,000.
     ///
-    /// It limits the memory of a parsed body, which can be more than 600
+    /// This limits the memory of a parsed body, which can be more than 600
     /// bytes for each value.
     pub max_values: usize,
-    /// The most evaluations in one Access Evaluations request. More is 400.
-    /// Default: 100.
+    /// The maximum number of evaluations in one Access Evaluations request.
+    /// More evaluations result in 400. Default: 100.
     pub max_evaluations: usize,
-    /// How many evaluations of a request with `execute_all` run at the same
-    /// time. Default: 1.
+    /// The number of evaluations that run at the same time in a request with
+    /// `execute_all`. Default: 1.
     ///
-    /// With [`Blocking`](super::Blocking), each of them after the first takes a
-    /// place of `max_concurrent_requests`. All batches together can take half
-    /// of those places in this way.
+    /// With [`Blocking`](super::Blocking), each concurrent evaluation after the
+    /// first takes a place of `max_concurrent_requests`. All batches together
+    /// can take up to half of those places in this way.
     pub concurrent_evaluations: usize,
-    /// The number of results on a page when the request has no `page.limit`.
-    /// Default: 100.
+    /// The maximum number of results on a page if the request has no
+    /// `page.limit`. `max_page_size` applies too. Default: 100.
     pub page_size: usize,
-    /// The largest page, whatever `page.limit` is. Default: 1,000.
+    /// The maximum size of a page, whatever `page.limit` is. Default: 1,000.
     pub max_page_size: usize,
-    /// How long [`Pdp::authenticate`](super::Pdp::authenticate) may take. Past
-    /// it is 500. Default: 5 seconds.
+    /// The time limit for [`Pdp::authenticate`](super::Pdp::authenticate).
+    /// Exceeding it results in 500. Default: 5 seconds.
     pub authentication_timeout: Duration,
-    /// How long the body may take to arrive. Past it is 408. Default: 5
-    /// seconds.
+    /// The time limit for receiving the body. Exceeding it results in 408.
+    /// Default: 5 seconds.
     pub body_timeout: Duration,
-    /// How long one evaluation may take. Past it is 500 for a single
-    /// evaluation, and a denial for an evaluation of a batch. Default: 5
-    /// seconds.
+    /// The time limit for one evaluation. Exceeding it results in 500 for a
+    /// single evaluation, and in a denial for an evaluation of a batch.
+    /// Default: 5 seconds.
     pub evaluation_timeout: Duration,
-    /// How long all evaluations of a request may take together. The ones that
-    /// aren't decided by then are denials. If
-    /// [`Pdp::validate`](super::Pdp::validate) isn't done with every evaluation
-    /// by then, nothing is decided, and the whole request is 500. Default: 10
-    /// seconds.
+    /// The time limit for all evaluations of a request together. The
+    /// evaluations that aren't decided by then are denied. If
+    /// [`Pdp::validate`](super::Pdp::validate) hasn't checked every evaluation
+    /// by then, nothing is decided, and the whole request results in 500.
+    /// Default: 10 seconds.
     pub evaluations_timeout: Duration,
-    /// How long one search may take. Past it is 500. Default: 5 seconds.
+    /// The time limit for one search. Exceeding it results in 500. Default: 5
+    /// seconds.
     pub search_timeout: Duration,
-    /// How long the PEP may take to receive the response, from the time that it
-    /// is ready. Past it the connection or the HTTP/2 stream fails. Default: 30
+    /// The time limit for the PEP to receive the response, counted from when
+    /// the response is ready. If the HTTP server hasn't taken the whole
+    /// response by then, the connection or the HTTP/2 stream fails. Default: 30
     /// seconds, which is enough for 1 MB at 35 kB a second.
     ///
-    /// Until then a response that isn't sent keeps its request's places.
+    /// Until the response is sent or this limit is exceeded, the request keeps
+    /// its places in the limits below.
     pub response_timeout: Duration,
-    /// The most requests at the same time, until their responses are sent,
-    /// without those for metadata. More is 503. Default: 256.
+    /// The maximum number of concurrent requests. A request counts until its
+    /// response is sent. Requests for metadata don't count. More requests
+    /// result in 503. Default: 256.
     pub max_concurrent_requests: usize,
-    /// The most searches at the same time, until their responses are sent. More
-    /// is 503. Default: 8.
+    /// The maximum number of concurrent searches. A search counts until its
+    /// response is sent. More searches result in 503. Default: 8.
     pub max_concurrent_searches: usize,
 }
 

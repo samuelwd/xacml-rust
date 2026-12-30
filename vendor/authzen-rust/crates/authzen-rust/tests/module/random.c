@@ -1,13 +1,14 @@
-/* Loaded into a process of ../module.rs. getppid() lets the test see and change
- * where OpenSSL takes the random numbers of the process from, for which the
- * openssl crate has no call:
+/* Preloaded into a test process of ../module.rs. It replaces getppid(), so that the
+ * test can inspect and change the source of OpenSSL's random numbers, which the
+ * openssl crate has no call for:
  *
- * - With RANDOM_WAY=method, it does what a host could: it puts a function in their
- *   place, which always gives sevens.
- * - Otherwise it says whether the process's private generator has been asked
- *   since the last time: 2 if so, 1 if not, and 0 if that generator is the FIPS
- *   module's. It puts the generator back to where it begins, which the next one
- *   who asks it undoes. */
+ * - With RANDOM_WAY=method, getppid() calls RAND_set_rand_method with a function
+ *   that fills the buffer with bytes of value 7, and returns 1 if that succeeds.
+ * - Otherwise, getppid() returns whether the calling thread's private generator
+ *   was used since the last call: 2 if it was, and 1 if it wasn't. Each call resets
+ *   the generator to its uninstantiated state, and OpenSSL instantiates it again at
+ *   its next use. If there is no such generator, or if it belongs to the FIPS
+ *   module, getppid() returns 0 and changes nothing. */
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include <openssl/evp.h>
 #include <openssl/provider.h>

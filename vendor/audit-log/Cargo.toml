@@ -1,6 +1,6 @@
 [package]
 name = "audit-log"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -11,7 +11,7 @@ keywords = ["audit", "siem", "syslog", "ocsf", "opa"]
 categories = ["authentication", "development-tools::debugging"]
 
 [package.metadata.docs.rs]
-# All features except `fips`, which can't be combined with `digests`.
+# All features except `fips` and `fips-aws-lc`, which can't be combined with `digests`.
 features = ["decision", "ecs", "cef", "leef", "elasticsearch", "ocsf", "otlp", "splunk", "syslog-tls"]
 
 # # Written out here instead of inherited from the workspace, because this crate moves to a
@@ -28,12 +28,16 @@ todo = "deny"
 
 [features]
 default = ["digests"]
-# SHA-256 and HMAC-SHA-256 from the RustCrypto crates. A build needs this or `fips`.
+# SHA-256 and HMAC-SHA-256 from the RustCrypto crates. A build needs this,
+# `fips`, or `fips-aws-lc`.
 digests = ["dep:hmac", "dep:sha2"]
 # SHA-256, HMAC-SHA-256, and random numbers from an OpenSSL FIPS module, which the host
 # program must have made the default provider of its process. Can't be combined with
 # `digests` or a feature that uses TLS (docs/fips.md).
 fips = ["dep:openssl"]
+# SHA-256, HMAC-SHA-256, random numbers, and TLS from the FIPS module of AWS-LC, which becomes
+# part of the program. Linux only. Can't be combined with `digests` or `fips` (docs/fips.md).
+fips-aws-lc = ["dep:aws-lc-rs", "rustls?/fips"]
 # The record of an authorization decision, and OPA's decision log event.
 decision = []
 # Formats.
@@ -51,6 +55,7 @@ syslog = ["forward", "dep:socket2"]
 syslog-tls = ["syslog", "dep:rustls", "dep:rustls-platform-verifier"]
 
 [dependencies]
+aws-lc-rs = { version = "1.19", default-features = false, features = ["alloc", "fips"], optional = true }
 flate2 = { version = "1.1", optional = true }
 hmac = { version = "0.13", features = ["zeroize"], optional = true }
 httpdate = { version = "1.0.3", optional = true }

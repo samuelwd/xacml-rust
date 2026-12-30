@@ -1,6 +1,6 @@
 [package]
 name = "xacml-rust-server"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 publish.workspace = true
 license = "Apache-2.0"
@@ -11,11 +11,23 @@ description = "HTTP server for XACML 3.0 decisions (OASIS REST Profile 1.1)"
 [lints]
 workspace = true
 
+[features]
+default = ["crypto"]
+# All cryptography with AWS-LC and RustCrypto. A build needs this or
+# `fips-aws-lc`.
+crypto = ["audit-log/digests", "authzen-rust/server", "aws-lc-rs/aws-lc-sys"]
+# All cryptography with AWS-LC's FIPS module, on Linux (docs/fips.md).
+fips-aws-lc = [
+  "audit-log/fips-aws-lc",
+  "authzen-rust/server-fips-aws-lc",
+  "aws-lc-rs/fips",
+  "rustls/fips",
+]
+
 [dependencies]
 audit-log = { workspace = true, features = [
     "cef",
     "decision",
-    "digests",
     "ecs",
     "elasticsearch",
     "http",
@@ -25,7 +37,7 @@ audit-log = { workspace = true, features = [
     "splunk",
     "syslog-tls",
 ] }
-authzen-rust = { workspace = true, features = ["server"] }
+authzen-rust = { workspace = true }
 aws-lc-rs = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }

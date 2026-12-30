@@ -28,8 +28,9 @@ pub struct Interop {
     records: Vec<Record>,
 }
 
-/// The ends of the user IDs of the todo scenario, without what they share, and
-/// the email addresses. Draft 00 has the address as the ID.
+/// The start of each user ID in the todo scenario, and the email address of the
+/// user. `SHARED` is the rest of every ID. Draft 00 uses the email address as
+/// the ID.
 const PEOPLE: [(&str, &str); 5] = [
     ("CiRmZDA2", "rick@the-citadel.com"),
     ("CiRmZDE2", "morty@the-citadel.com"),
@@ -39,8 +40,9 @@ const PEOPLE: [(&str, &str); 5] = [
 ];
 const SHARED: &str = "MTRkMy1jMzlhLTQ3ODEtYjdiZC04Yjk2ZjVhNTEwMGQSBWxvY2Fs";
 
-/// Who created each todo, for the requests of draft 00: they have the owner
-/// in a member that isn't in the specification any more.
+/// The ID of each todo, and the email address of the user who created it.
+/// Requests of draft 00 need this table, because they have the owner in a
+/// member that is no longer in the specification.
 const TODOS: [(&str, &str); 5] = [
     (
         "7240d0db-8ff0-41ec-98b2-34a096273b91",
@@ -88,8 +90,8 @@ fn todo(subject: &Subject, action: &Action, resource: &Resource) -> bool {
                     .find(|(id, _)| *id == resource.id)
                     .map(|(_, who)| *who)
             };
-            // Rick is an admin, who deletes any todo, and an evil genius, who
-            // updates any.
+            // Rick has two roles: an admin can delete any todo, and an evil
+            // genius can update any todo.
             rick || (editor && sent.or_else(stored) == Some(who))
         }
         _ => false,

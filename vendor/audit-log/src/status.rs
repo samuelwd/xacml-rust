@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::catalog::own;
 use crate::chain::Checkpoint;
-use crate::primitives::{Unready, unready};
+use crate::primitives::{self, UNUSABLE, Unready, unready};
 use crate::{Destination, Item, OnFull, Refused};
 
 /// Why a destination didn't take records, as a fixed code. It never contains a text of the
@@ -52,10 +52,10 @@ pub enum Trouble {
     Unconfirmed,
     /// The receiver's answer can't be read.
     Answer,
-    /// The OpenSSL FIPS module can't be used, so nothing can be hashed. Until it works
+    /// The FIPS module can't be used, so nothing can be hashed or sent over TLS. Until it works
     /// again, no record is written to a file with a hash chain or to a spool, and a value
     /// that the privacy settings hash is written as `[unhashed]`. Only a build with the
-    /// feature `fips` returns this.
+    /// feature `fips` or `fips-aws-lc` returns this.
     Fips,
 }
 
@@ -79,7 +79,7 @@ impl fmt::Display for Trouble {
             Trouble::Refused => "the receiver refused records",
             Trouble::Unconfirmed => "the receiver didn't confirm the records",
             Trouble::Answer => "the receiver's answer can't be read",
-            Trouble::Fips => "the OpenSSL FIPS module can't be used",
+            Trouble::Fips => UNUSABLE,
         })
     }
 }
@@ -120,7 +120,7 @@ pub struct DestinationStatus {
     pub failing: bool,
     /// The last problem.
     pub trouble: Option<LastTrouble>,
-    /// The text of the last [`Trouble::Fips`], with the check of the OpenSSL FIPS module that
+    /// The text of the last [`Trouble::Fips`], with the check of the FIPS module that
     /// failed. The text stays after the module works again.
     pub fips_error: Option<String>,
     /// The last line of a file with a hash chain.
@@ -282,6 +282,12 @@ impl State {
     /// Records that the receiver doesn't take records, which a spool may still keep safe. If
     /// the spool can't be written either, that trouble is kept instead.
     pub fn unreachable(&self, trouble: Trouble) {
+        // A transport only returns the kind of trouble, so the failed check is looked up here.
+        if trouble == Trouble::Fips
+            && let Err(why) = primitives::ready()
+        {
+            self.unready(&why);
+        }
         if !self.blocked.load(Ordering::SeqCst) {
             self.noted(trouble);
         }

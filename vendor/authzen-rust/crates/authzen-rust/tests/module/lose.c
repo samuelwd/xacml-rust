@@ -1,6 +1,7 @@
-/* Loaded into a process of ../module.rs. The first call of getppid() does what a
- * host must not do: it lets OpenSSL answer by name with algorithms that aren't
- * approved. The openssl crate has no call for that. */
+/* Preloaded into a test process of ../module.rs. It replaces getppid(), so that the
+ * test can remove `fips=yes` from the default properties, which the openssl crate
+ * has no call for. Requests by name can then select algorithms that aren't
+ * approved. */
 #include <stddef.h>
 #include <sys/syscall.h>
 #include <sys/types.h>

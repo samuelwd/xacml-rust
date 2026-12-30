@@ -57,8 +57,8 @@ impl HashKey {
     ///
     /// # Errors
     ///
-    /// Returns an error if the key has less than 32 bytes. With the feature `fips`, also
-    /// returns an error if the OpenSSL FIPS module can't be used.
+    /// Returns an error if the key has less than 32 bytes. With the feature `fips` or
+    /// `fips-aws-lc`, also returns an error if the FIPS module can't be used.
     pub fn from_bytes(key: &[u8]) -> io::Result<Self> {
         let short = || {
             io::Error::new(

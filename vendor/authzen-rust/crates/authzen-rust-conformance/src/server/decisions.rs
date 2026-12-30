@@ -1,4 +1,4 @@
-//! Our own cases on the Access Evaluation API (`AR-E`).
+//! This project's own cases for the Access Evaluation API (`AR-E`).
 
 use serde_json::{Value, json};
 
@@ -165,16 +165,15 @@ pub(super) fn cases() -> Vec<Case> {
             &["R87", "N13"],
             CORE,
             |ctx| {
-                // To be left out by the sender, and a value like others to the receiver.
+                // A sender should omit such a property. A receiver should treat the null
+                // like any other value.
                 let mut body = alice_reads();
                 body["subject"]["properties"] = json!({"nickname": null});
                 if let Some(reply) = ctx.post(ONE, &body) {
                     if reply.status == 400 {
                         ctx.check.should(false, || "refused".to_owned());
-                    } else if let Some(answer) = ctx.success(&reply, "a null property") {
-                        let decision = ctx.decision_of(&answer, "the answer");
-                        ctx.check
-                            .must(decision != Some(false), || "a deny".to_owned());
+                    } else {
+                        ctx.permits(&reply, "a null property");
                     }
                 }
             },
@@ -195,8 +194,10 @@ pub(super) fn cases() -> Vec<Case> {
                         let decision = ctx.decision_of(&answer, "the answer");
                         ctx.check
                             .must(decision != Some(true), || "a permit".to_owned());
+                        if decision == Some(false) {
+                            ctx.check.note("answered with a deny");
+                        }
                     }
-                    ctx.check.note("answered with a deny");
                 } else {
                     ctx.check.must(reply.status >= 500, || {
                         format!("status {}, though the request is right", reply.status)

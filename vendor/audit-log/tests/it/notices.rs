@@ -89,8 +89,14 @@ fn the_others_are_told_what_one_lost() {
     }
     // The destination that lost the records is blocked, so the other one gets the
     // report.
-    let found = || told(&records(&folder.path("a")));
-    wait("the notice", || !found().is_empty());
+    let path = folder.path("a");
+    // The log can be in the middle of a line, so this doesn't parse the file yet.
+    wait("the notice", || {
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("audit_log.records.drop")
+    });
+    let found = || told(&records(&path));
     wait("the drops", || {
         let status = log.status();
         status.waiting == 0 && status.destinations[1].waiting == 0

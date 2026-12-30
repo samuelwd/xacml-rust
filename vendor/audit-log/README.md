@@ -53,7 +53,7 @@ Its own JSON, OPA's decision log event (`decision`), [OCSF](https://schema.ocsf.
 - Verifies TLS certificates and follows no redirect
 - Refuses link-local addresses and the addresses of the metadata services of Alibaba Cloud, AWS, Azure, Google Cloud, and Oracle Cloud as receivers, whatever name leads to them
 - Creates files with mode 600
-- Uses a FIPS 140-3 validated module, the OpenSSL FIPS Provider, for all cryptography in a build with the [`fips` feature](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md). Such a build has no destination with TLS.
+- Can use a FIPS 140-3 validated module for its cryptography. See [FIPS mode](#fips-mode).
 - Contains no `unsafe` code. Some dependencies do.
 
 ### Tests and tools
@@ -71,6 +71,22 @@ Its own JSON, OPA's decision log event (`decision`), [OCSF](https://schema.ocsf.
 | Records a second, JSON with the decision's input, to a file with a hash chain | 29,400 |
 
 Measured on three cores of an Intel Xeon Platinum 8375C on December 25, 2026, with small decisions and one destination. [Performance](https://github.com/samuelwd/audit-log-rust/blob/main/docs/audit-log.md#performance) has the method and the other formats.
+
+## FIPS mode
+
+**audit-log has no FIPS certificate, and using it doesn't make your program compliant.** FIPS 140-3 certificates are for cryptographic modules. audit-log can use one of these for its cryptography:
+
+| Module | Feature | FIPS 140-3 validation | Tested systems |
+|---|---|---|---|
+| AWS-LC 4 Cryptographic Module (static), version 4.0.0 | `fips-aws-lc` | Level 1, certificate [5596](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596), active until November 18, 2031 | Amazon Linux 2023, on Intel Xeon, AMD EPYC, and Graviton4 processors |
+| OpenSSL FIPS Provider, version 3.5.9 | `fips` | Level 1, certificate [5586](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5586), active until November 12, 2031 | Ubuntu, Debian 11.5 and 12, FreeBSD, Windows, and macOS, on the processors in the security policy |
+
+- **`fips-aws-lc`:** The module becomes part of your program, on Linux. It does the cryptography of hash chains, spools, hashed values, and TLS, and works with every destination. By default, the build compiles a later version than the certified one, so [build and link the certified version](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md#the-certified-version-of-aws-lc) yourself.
+- **`fips`:** You install and configure OpenSSL and its module. Destinations that use TLS aren't available: HTTP, Splunk, Elasticsearch, OTLP, and syslog over TLS.
+
+The files are the same in every build, so you can switch at any time.
+
+See [Compliance](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md#compliance) for the Rust libraries that call the module and what you must check, and [FIPS mode](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md) for the setup and all limits.
 
 ## Limitations
 
@@ -91,16 +107,17 @@ Measured on three cores of an Intel Xeon Platinum 8375C on December 25, 2026, wi
 - Rust 1.100 or later
 - A C compiler for the features `http`, `splunk`, `elasticsearch`, `otlp`, and `syslog-tls`
 - OpenSSL 3.5 or later for the feature `fips`
+- Linux and a C compiler for the feature `fips-aws-lc`, and also Go and CMake unless you link a module that you built
 - Tested on Linux x86-64
 
 ## Usage
 
 ```toml
 [dependencies]
-audit-log = { version = "0.3", features = ["decision", "ocsf", "syslog-tls"] }
+audit-log = { version = "0.4", features = ["decision", "ocsf", "syslog-tls"] }
 ```
 
-The default feature `digests` provides SHA-256 and HMAC-SHA-256 with the RustCrypto crates. With `default-features = false`, add `digests` or [`fips`](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md).
+The default feature `digests` provides SHA-256 and HMAC-SHA-256 with the RustCrypto crates. With `default-features = false`, add `digests`, or [`fips-aws-lc` or `fips`](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md).
 
 A server that makes decisions, with a chained file that it can't do without, and a SIEM:
 

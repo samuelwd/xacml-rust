@@ -2,6 +2,10 @@
 
 This project follows [Semantic Versioning](https://semver.org). Before 1.0, a minor version can contain breaking API changes.
 
+## 0.4.0
+
+- The new feature `fips-aws-lc` uses the FIPS module of AWS-LC, a FIPS 140-3 validated module, for all cryptography, TLS included. The destinations `http`, `splunk`, `elasticsearch`, `otlp`, and `syslog-tls` work with it. It needs Linux and can't be combined with `digests` or `fips`. See [FIPS mode](docs/fips.md).
+
 ## 0.3.0
 
 - `Destination::splunk` no longer counts records as sent if Splunk's answer has an acknowledgment ID that isn't a number. It sends them again.

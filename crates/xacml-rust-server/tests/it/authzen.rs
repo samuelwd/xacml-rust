@@ -174,13 +174,13 @@ fn the_conformance_suite_passes() {
     assert!(report.passed(true), "{report}");
     // The server has no search API, and doesn't sign its metadata.
     let expected = |why: &str| {
-        why == "the metadata is not signed"
+        ["the metadata is not signed", "the metadata has no search endpoint"].contains(&why)
             || why.starts_with("the metadata has no search_") && why.ends_with("_endpoint")
     };
     let skipped = report.having(Verdict::Skip).filter_map(|row| row.skipped.as_deref());
     assert_eq!(skipped.filter(|why| !expected(why)).collect::<Vec<_>>(), Vec::<&str>::new());
     let ran = report.rows.iter().filter(|row| row.verdict() == Verdict::Pass).count();
-    assert!(ran >= 139, "{ran} cases: {report}");
+    assert!(ran >= 134, "{ran} cases: {report}");
 }
 
 #[test]

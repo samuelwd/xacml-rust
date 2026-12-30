@@ -1,0 +1,46 @@
+# xacml-rust-server in FIPS mode, with the version of AWS-LC's FIPS module and on the system that
+# CMVP certificate 5596 names (docs/fips.md). Build from the root of the repository, on x86_64 or
+# arm64:
+#   docker build -f crates/xacml-rust-server/Dockerfile.fips -t xacml-rust-server:fips .
+ARG RUST=rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67
+ARG BUILD=public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:9e9af0f7601231ecd771b27e649d6a6e857f3b527d269950c648cc5eaf4cfa1f
+ARG BASE=public.ecr.aws/amazonlinux/amazonlinux:2023-minimal@sha256:115cd96018a95d1e173735e9f947986b0fe2bd6015e4e3f6e9dea9130f303c65
+
+FROM $RUST AS rust
+
+FROM $BUILD AS build
+RUN dnf install -y cmake gcc gcc-c++ golang make perl tar unzip
+# The Rust toolchain of the official image. Its programs run on Debian and on Amazon Linux 2023.
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:/usr/bin:/bin
+# Writes the names and versions of the crates into the program, for SBOMs and vulnerability scanners.
+RUN cargo install --locked cargo-auditable@0.7.8
+WORKDIR /src
+COPY . .
+RUN sh scripts/build-aws-lc-fips.sh /module
+ENV AWS_LC_FIPS_SYS_SYSTEM_DIR=/module/module AWS_LC_FIPS_SYS_SYSTEM_BINDINGS=/module/bindings.rs
+RUN <<RUN
+set -eu
+cargo auditable build --release --locked -p xacml-rust-server --no-default-features --features fips-aws-lc
+program=target/release/xacml-rust-server
+# Stops the build if the program has no FIPS module, or if it contains AWS-LC without FIPS.
+nm "$program" > /names
+grep -q ' T BORINGSSL_integrity_test$' /names
+if grep -q ' aws_lc_0_' /names; then echo 'the program has AWS-LC without FIPS' >&2; exit 1; fi
+mkdir -p /image/usr/share/xacml-rust-server
+cp "$program" /image/
+strip /image/xacml-rust-server
+cp LICENSE NOTICE /image/usr/share/xacml-rust-server/
+RUN
+
+FROM $BASE
+COPY --from=build /image /
+COPY --from=build /src/crates/xacml-rust-server/image.conf /etc/xacml-rust-server.conf
+ENV XACML_SERVER_CONFIG=/etc/xacml-rust-server.conf
+USER 65532:65532
+EXPOSE 8080
+# Checks that the server is live, not that it's ready. Some orchestrators replace an unhealthy
+# container, and a new container wouldn't bring back an audit log receiver that is down.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s CMD ["/xacml-rust-server", "--health-check", "live"]
+ENTRYPOINT ["/xacml-rust-server"]

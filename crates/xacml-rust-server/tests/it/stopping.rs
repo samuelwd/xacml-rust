@@ -114,7 +114,9 @@ fn the_log_has_nothing_of_a_request_or_policy() {
     server.decide("<Request secret-value=\"1\"");
     server.post(&[("Content-Type", "secret/value")], b"secret-value");
     let log = server.log();
-    // One line for the loaded policies, and one for each of the two addresses.
-    assert_eq!(log.lines().count(), 3, "{log}");
+    // One line for the loaded policies, and one for each of the two addresses. A FIPS build
+    // has one more, which names its module.
+    let lines = 3 + usize::from(cfg!(feature = "fips-aws-lc"));
+    assert_eq!(log.lines().count(), lines, "{log}");
     assert!(!log.contains("secret") && !log.contains("urn:"), "{log}");
 }

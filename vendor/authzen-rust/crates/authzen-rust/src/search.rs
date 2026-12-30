@@ -11,8 +11,8 @@ use crate::{Action, Context, ParseError, ParseErrorCode, Properties, Resource, S
 
 /// The entity that a search looks for: a type, without an ID.
 ///
-/// If a request has an `id` there, it is ignored ([section 8.4.1] and
-/// [section 8.5.1]).
+/// If the request contains an `id` for this entity, the server ignores it
+/// ([section 8.4.1] and [section 8.5.1]).
 ///
 /// [section 8.4.1]: https://openid.net/specs/authorization-api-1_0.html#section-8.4.1
 /// [section 8.5.1]: https://openid.net/specs/authorization-api-1_0.html#section-8.5.1
@@ -21,13 +21,13 @@ use crate::{Action, Context, ParseError, ParseErrorCode, Properties, Resource, S
 pub struct EntityType {
     /// The type to look for.
     pub r#type: String,
-    /// More attributes. Left out of the JSON if there are none.
+    /// More attributes. The JSON omits the member if there are none.
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub properties: Properties,
 }
 
 impl EntityType {
-    /// A type without properties.
+    /// Returns a type without properties.
     pub fn new(r#type: impl Into<String>) -> EntityType {
         EntityType {
             r#type: r#type.into(),
@@ -59,13 +59,13 @@ impl EntityType {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct PageRequest {
-    /// The `next_token` of the page before. `None` for the first page.
+    /// The `next_token` of the previous page. `None` for the first page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    /// The most results that the PDP may return in one response.
+    /// The maximum number of results that the PDP may return in one response.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
-    /// Attributes of your PDP, for example for sorting.
+    /// Attributes that are specific to your PDP, for example for sorting.
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub properties: Properties,
 }
@@ -75,8 +75,8 @@ impl PageRequest {
         self == &PageRequest::default()
     }
 
-    /// An empty token asks for the first page: a PEP that repeats a request
-    /// with the `next_token` of the last page starts again.
+    /// Treats an empty token as a request for the first page. So a PEP that
+    /// repeats a request with the `next_token` of the last page starts again.
     fn read(value: Value, path: Path<'_>) -> Result<PageRequest, ParseError> {
         let mut object = Object::new(value, path)?;
         Ok(PageRequest {
@@ -105,7 +105,7 @@ pub struct PageResponse {
     /// The number of results on all pages, at the time of the request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
-    /// Attributes of the PDP.
+    /// Attributes that are specific to the PDP.
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub properties: Properties,
 }
@@ -131,11 +131,12 @@ impl PageResponse {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct SearchResponse<T> {
-    /// Which page this is. `None` if the response has all results. It is the
-    /// first member in the JSON, as the specification recommends.
+    /// Information about this page. `None` if the response has no `page`, which
+    /// means that it contains all results. This is the first member in the
+    /// JSON, as the specification recommends.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<PageResponse>,
-    /// More about the search.
+    /// More information about the search.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<Context>,
     /// The entities found.
@@ -143,7 +144,7 @@ pub struct SearchResponse<T> {
 }
 
 impl<T> SearchResponse<T> {
-    /// The token of the next page. `None` if this is the last page.
+    /// Returns the token of the next page, or `None` if this is the last page.
     pub fn next_token(&self) -> Option<&str> {
         self.page
             .as_ref()
@@ -151,7 +152,8 @@ impl<T> SearchResponse<T> {
             .filter(|token| !token.is_empty())
     }
 
-    /// `check` refuses an entity that isn't of the type asked for.
+    /// Parses a response. `check` returns `false` for an entity that isn't of
+    /// the requested type, which is an error.
     fn read(
         body: &[u8],
         read_item: fn(Value, Path<'_>) -> Result<T, ParseError>,
@@ -203,22 +205,24 @@ mod sealed {
 /// The three search requests: [`SubjectSearchRequest`],
 /// [`ResourceSearchRequest`], and [`ActionSearchRequest`].
 pub trait SearchRequest: sealed::Sealed + Serialize + Clone + Send + Sync + 'static {
-    /// What the search finds.
+    /// The type of entity that the search finds.
     type Item: Clone + std::fmt::Debug + PartialEq + Serialize + Send + 'static;
 
-    /// Which API it is.
+    /// The API that the request is for.
     const API: Api;
 
-    /// Reads the response to this request. It is an error if a result isn't of
-    /// the type asked for, or if `page.count` isn't the number of results.
+    /// Reads the response to this request. A result that isn't of the requested
+    /// type is an error, and so is a `page.count` that differs from the number
+    /// of results.
     ///
-    /// This function is for a transport of your own. The client uses it.
+    /// Use this function if you send requests with your own transport. The
+    /// client calls it for you.
     fn read_response(&self, body: &[u8]) -> Result<SearchResponse<Self::Item>, ParseError>;
 
-    /// The `page` of the request.
+    /// Returns the `page` of the request.
     fn page(&self) -> &PageRequest;
 
-    /// The `page` of the request, to change it.
+    /// Returns the `page` of the request for modification.
     fn page_mut(&mut self) -> &mut PageRequest;
 }
 
@@ -248,7 +252,7 @@ impl Api {
         Api::ActionSearch,
     ];
 
-    /// The default path ([section 10.1]).
+    /// Returns the default path ([section 10.1]).
     ///
     /// [section 10.1]: https://openid.net/specs/authorization-api-1_0.html#section-10.1
     pub fn default_path(self) -> &'static str {
@@ -323,7 +327,7 @@ pub struct ActionSearchRequest {
     pub page: PageRequest,
 }
 
-/// What the three requests have in common.
+/// Implements the methods and the trait that the three requests have in common.
 macro_rules! search {
     ($name:ident, $api:ident, $item:ident, $check:expr, { $($part:ident: $read:expr),* }) => {
         impl $name {
@@ -334,7 +338,8 @@ macro_rules! search {
                 self
             }
 
-            /// Sets `page.limit`, the most results in one response.
+            /// Sets `page.limit`, the maximum number of results in one
+            /// response.
             #[must_use]
             pub fn with_limit(mut self, limit: u64) -> $name {
                 self.page.limit = Some(limit);
@@ -390,7 +395,7 @@ search!(ActionSearchRequest, ActionSearch, Action, |_, _| true, {
 });
 
 impl SubjectSearchRequest {
-    /// A search for the subjects of a type.
+    /// Returns a request for the subjects of a type.
     pub fn new(
         subject: EntityType,
         action: impl Into<Arc<Action>>,
@@ -408,7 +413,7 @@ impl SubjectSearchRequest {
 }
 
 impl ResourceSearchRequest {
-    /// A search for the resources of a type.
+    /// Returns a request for the resources of a type.
     pub fn new(
         subject: impl Into<Arc<Subject>>,
         action: impl Into<Arc<Action>>,
@@ -426,7 +431,8 @@ impl ResourceSearchRequest {
 }
 
 impl ActionSearchRequest {
-    /// A search for the actions of a subject on a resource.
+    /// Returns a request for the actions that a subject can perform on a
+    /// resource.
     pub fn new(
         subject: impl Into<Arc<Subject>>,
         resource: impl Into<Arc<Resource>>,
