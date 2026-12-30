@@ -229,7 +229,9 @@ fn what_xml_cannot_hold_is_not_written() {
     let error = pdp.respond(&request).unwrap().to_xml().unwrap_err();
     assert!(error.to_string().contains(r"\u{1}"), "{error}");
     request.groups[0].attributes[0] = Attribute::new("team", vec![Value::string("a\t\u{FFFD}\u{10000}b")]).unwrap();
-    assert!(pdp.respond(&request).unwrap().to_xml().is_ok());
+    request.groups[0].attributes[0].include_in_result = true;
+    let xml = pdp.respond(&request).unwrap().to_xml().unwrap();
+    assert!(xml.contains("\u{FFFD}\u{10000}b"), "{xml}");
     // A status message is only for people, so the character is replaced there.
     let broken = Request::new().with(category::RESOURCE, SCOPE, [Value::string("\u{1}")]);
     let mut response = pdp.respond(&broken).unwrap();

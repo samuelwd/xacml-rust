@@ -391,16 +391,24 @@ impl<'c> Engine<'c> {
         Ok(atoms)
     }
 
+    /// Adds atomic values. Returns `None` if there are none. The sum starts with
+    /// the first value, because adding negative zero to zero would lose the sign.
+    fn total(self, atoms: Vec<Atom<'c>>) -> Result<Option<Atom<'c>>, Failure> {
+        let mut sum = None;
+        for atom in atoms {
+            let number = atom.number()?;
+            sum = Some(match sum {
+                None => number,
+                Some(sum) => self.calculate(Operator::Add, &sum, &number)?,
+            });
+        }
+        Ok(sum)
+    }
+
     fn sum(self, value: Value<'c>) -> Result<Value<'c>, Failure> {
         if self.is_later() {
-            let mut sum = Atom::Integer(0);
-            for (index, number) in self.numbers(value)?.into_iter().enumerate() {
-                let number = number.number()?;
-                // The sum starts with the first number, because adding negative
-                // zero to zero would lose the sign.
-                sum = if index == 0 { number } else { self.calculate(Operator::Add, &sum, &number)? };
-            }
-            return Ok(Value::One(sum));
+            let numbers = self.numbers(value)?;
+            return Ok(Value::One(self.total(numbers)?.unwrap_or(Atom::Integer(0))));
         }
         let Value::Nodes(nodes) = value else { return Err(wrong_type()) };
         let mut sum = 0.0;
@@ -413,14 +421,8 @@ impl<'c> Engine<'c> {
     /// Implements `avg()` (functions, 15.4.2).
     fn average(self, value: Value<'c>) -> Result<Value<'c>, Failure> {
         let numbers = self.numbers(value)?;
-        if numbers.is_empty() {
-            return Ok(Value::NOTHING);
-        }
         let count = Atom::Integer(i64::try_from(numbers.len()).unwrap_or(i64::MAX));
-        let mut sum = Atom::Integer(0);
-        for number in numbers {
-            sum = self.calculate(Operator::Add, &sum, &number.number()?)?;
-        }
+        let Some(sum) = self.total(numbers)? else { return Ok(Value::NOTHING) };
         self.calculate(Operator::Divide, &sum, &count).map(Value::One)
     }
 

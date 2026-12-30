@@ -131,3 +131,39 @@ fn obligations_are_compared_by_type_and_value() {
     assert_eq!(obligation("integer", "5").differences(&obligation("integer", "6")), ["obligations"]);
     assert_eq!(obligation("integer", "5").differences(&answer("Permit", "")), ["obligations"]);
 }
+
+/// An ID or a value can contain the punctuation that separates the items of a list
+/// when a difference is printed.
+#[test]
+fn one_text_does_not_equal_several() {
+    let assignment = |id: &str, more: &str, value: &str| {
+        format!(
+            "<AttributeAssignment AttributeId=\"{id}\" {more} \
+             DataType=\"http://www.w3.org/2001/XMLSchema#string\">{value}</AttributeAssignment>"
+        )
+    };
+    let obligation = |id: &str, inside: &str| format!("<Obligation ObligationId=\"{id}\">{inside}</Obligation>");
+    let obligations = |inside: &str| answer("Permit", &format!("<Obligations>{inside}</Obligations>"));
+    let differ = |one: &str, other: &str| {
+        assert_eq!(obligations(one).differences(&obligations(other)), ["obligations"], "{one}\n{other}");
+    };
+    differ(&(obligation("a", "") + &obligation("b", "")), &obligation("a {}; b", ""));
+    differ(
+        &obligation("o", &(assignment("a", "", "1") + &assignment("b", "", "2"))),
+        &obligation("o", &assignment("a", "", "1, b - - = String:2")),
+    );
+    differ(&obligation("o", &assignment("a", "Issuer=\"-\"", "1")), &obligation("o", &assignment("a", "", "1")));
+    let policies = |ids: &[&str]| {
+        let ids: String =
+            ids.iter().map(|id| format!("<PolicyIdReference Version=\"1\">{id}</PolicyIdReference>")).collect();
+        answer("Permit", &format!("<PolicyIdentifierList>{ids}</PolicyIdentifierList>"))
+    };
+    assert_eq!(policies(&["a", "b"]).differences(&policies(&["a 1; PolicyIdReference b"])), ["policy list"]);
+}
+
+/// A comment inside an element isn't part of its value.
+#[test]
+fn a_comment_does_not_change_a_response() {
+    assert!(answer("Per<!--not -->mit", "").differences(&answer("Permit", "")).is_empty());
+    assert_eq!(answer("<!--Permit-->Deny", "").differences(&answer("Permit", "")), ["decision"]);
+}

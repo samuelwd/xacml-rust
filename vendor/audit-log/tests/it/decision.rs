@@ -664,3 +664,84 @@ fn an_ocsf_decision() {
         json!({"ip": "10.0.0.1", "port": 4242})
     );
 }
+
+#[test]
+fn a_decision_that_is_masked_or_hashed_as_a_whole() {
+    let event = || {
+        let decision = Decision::new(Effect::Deny)
+            .path("doors/allow")
+            .reason("closed")
+            .policy("main", Some("7".into()));
+        Event::decision(decision.subject(Party::new("user", "alice")))
+    };
+    let masked = Privacy::new().mask("/decision").unwrap();
+    let key = audit_log::HashKey::new(&[7; 32]).unwrap();
+    let hashed = Privacy::new().hash("/decision").unwrap().hash_key(key);
+    for (rules, begin) in [(masked, "[masked]"), (hashed, "hmac-sha256:")] {
+        let record = written(rules, Format::Json, [event()]).remove(0);
+        let decision = record["decision"].as_object().unwrap();
+        assert_eq!(decision["effect"], "deny");
+        for name in ["path", "policies", "reasons", "subject"] {
+            let value = decision[name].as_str().unwrap_or_default();
+            assert!(value.starts_with(begin), "{name}: {record}");
+            let place = json!(format!("/decision/{name}"));
+            assert!(
+                record["masked"].as_array().unwrap().contains(&place),
+                "{record}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "ocsf")]
+#[test]
+fn targets_for_which_a_class_of_ocsf_has_no_attribute() {
+    let door = |id: &'static str| Party::new("door", id);
+    let own = |id: &str| json!({"kind": "door", "id": id});
+    // `STARTED` and `STOPPED` are Application Lifecycle events, `LOADED` is an Entity
+    // Management event, and a decision is an API Activity event.
+    let line = |rules, event| written(rules, Format::Ocsf, [event]).remove(0);
+    let one = |kind: &'static str| Event::new(kind).target(door("a"));
+    for kind in [STARTED, STOPPED] {
+        let started = line(Privacy::new(), one(kind));
+        assert_eq!(started["unmapped"]["targets"], json!([own("a")]), "{kind}");
+    }
+    let loaded = line(Privacy::new(), one(LOADED));
+    assert_eq!(loaded["entity"]["uid"], "a");
+    assert_eq!(loaded["unmapped"].get("targets"), None);
+    let loaded = line(Privacy::new(), one(LOADED).target(door("b")));
+    assert_eq!(loaded["unmapped"]["targets"], json!([own("a"), own("b")]));
+    let decided = || Event::decision(Decision::new(Effect::Deny)).target(door("a"));
+    let decision = line(Privacy::new(), decided());
+    assert_eq!(decision["resources"][0]["uid"], "a");
+    assert_eq!(decision["unmapped"].get("targets"), None);
+    // A mask or hash replaces the whole list with a text.
+    for event in [one(STARTED), one(LOADED), decided()] {
+        let masked = line(Privacy::new().mask("/targets").unwrap(), event);
+        assert_eq!(masked["unmapped"]["targets"], "[masked]", "{masked}");
+    }
+}
+
+#[test]
+fn a_subject_is_not_the_input_if_an_input_was_left_out() {
+    let subject = json!({"kind": "user", "id": "alice"});
+    let event = |input: Value| {
+        let decision = Decision::new(Effect::Deny).subject(Party::new("user", "alice"));
+        Event::decision(decision.input(Arc::new(input)))
+    };
+    let rules = || Privacy::new().allow("/decision/subject").unwrap();
+    // The settings withhold the input, or the record would be too long with it.
+    let long = json!(vec!["x".repeat(1000); 200]);
+    let whole = rules().allow("/decision/input").unwrap();
+    for (rules, input) in [(rules(), json!({"a": 1})), (whole, long)] {
+        let line = written(rules, Format::Opa, [event(input)]).remove(0);
+        assert_eq!(line.get("input"), None, "{line}");
+        assert_eq!(line["erased"], json!(["/input"]), "{line}");
+        assert_eq!(line["audit_log"]["subject"], subject, "{line}");
+    }
+    // Without an input, the subject is the input, and is there once.
+    let decision = Decision::new(Effect::Deny).subject(Party::new("user", "alice"));
+    let line = written(rules(), Format::Opa, [Event::decision(decision)]).remove(0);
+    assert_eq!(line["input"], json!({"subject": subject}));
+    assert_eq!(line.get("audit_log"), None, "{line}");
+}

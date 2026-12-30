@@ -276,7 +276,8 @@ impl Source<'_> {
     /// `None` at the end.
     fn next(&self, settings: &Remote, state: &State, look: Duration) -> Option<Vec<Item>> {
         // A JSON array has one byte more than its elements with a separator each.
-        let most_bytes = settings.batch_bytes.saturating_sub(1);
+        // The spool returns no record at all for a limit of 0.
+        let most_bytes = settings.batch_bytes.saturating_sub(1).max(1);
         match self {
             Source::Spool(spool) => {
                 spool.next((settings.batch, most_bytes), settings.linger, look, state)

@@ -572,3 +572,23 @@ fn a_disk_that_takes_nothing_holds_up_the_spool_only_as_long_as_it_does() {
     });
     assert_eq!(log.shutdown(LONG).records, 0);
 }
+
+#[test]
+fn two_records_with_one_id_are_retried_apart() {
+    // Each record fails alone once. After that, the receiver takes record 1, and asks for an
+    // hour's wait before record 0.
+    let mut failed = std::collections::HashSet::new();
+    let receiver = Receiver::new(move |numbers| match numbers {
+        [number] if failed.insert(*number) => FAILED,
+        [0] => Delivery::Again(Trouble::Busy, Some(Duration::from_secs(3600))),
+        _ => Delivery::Taken,
+    });
+    let log = start(receiver.destination().batch(1, 1));
+    // The application takes the ID from its caller.
+    let id = audit_log::RecordId::from_bytes([7; 16]);
+    for number in [0, 1] {
+        log.logger().record(event(number).id(id)).unwrap();
+    }
+    wait("the second record", || receiver.taken() == [1]);
+    log.shutdown(Duration::ZERO);
+}

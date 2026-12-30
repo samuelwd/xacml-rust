@@ -202,6 +202,13 @@ impl Connections {
         *self.running.borrow()
     }
 
+    /// Returns the number of open connections that can't be displaced.
+    #[cfg(test)]
+    pub fn protected(&self) -> usize {
+        let open = self.open();
+        open.all.len() - open.addresses.values().map(|of_address| of_address.strangers.len()).sum::<usize>()
+    }
+
     /// Waits until no connection runs.
     pub async fn end(&self) {
         // The sender is in `self`, so this can't fail.

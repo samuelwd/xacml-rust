@@ -267,3 +267,21 @@ fn damage_in_what_the_receiver_has_is_no_loss() {
     log.shutdown(LONG);
     assert_eq!(receiver.taken(), all(0..10));
 }
+
+#[test]
+fn a_batch_of_one_byte_has_one_record() {
+    let folder = Folder::new();
+    for spooled in [true, false] {
+        let receiver = Receiver::new(|_| Delivery::Taken);
+        let mut destination = receiver.destination().batch(10, 1);
+        if spooled {
+            destination = destination.spool(Spool::new(folder.path("spool")));
+        }
+        let log = start(destination);
+        give(&log, 0..5);
+        wait("delivery", || receiver.taken().len() == 5);
+        log.shutdown(LONG);
+        assert_eq!(receiver.taken(), all(0..5));
+        assert_eq!(receiver.0.lock().unwrap().batches, [1; 5]);
+    }
+}

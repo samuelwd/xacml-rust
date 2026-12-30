@@ -167,6 +167,11 @@ impl Shared {
         let _ = self.thread.set(thread);
     }
 
+    /// Returns whether the type of an event is in the catalog.
+    pub fn is_declared(&self, event: &Event) -> bool {
+        self.kinds.contains(event.kind.as_str())
+    }
+
     fn stops(&self) -> impl Iterator<Item = &State> {
         self.destinations
             .iter()
@@ -343,7 +348,7 @@ impl Logger {
             }
         }
         let shared = &*self.shared;
-        let declared = shared.kinds.contains(event.kind.as_str());
+        let declared = shared.is_declared(&event);
         let weight = event.weight();
         let before = shared.waiting.fetch_add(1, Ordering::SeqCst);
         let bytes = shared.waiting_bytes.fetch_add(weight, Ordering::SeqCst);

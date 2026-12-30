@@ -20,7 +20,7 @@ use crate::datatype::DataType;
 use crate::error::{FunctionError, InvalidValue, LoadError, LoadErrorKind, quoted};
 use crate::function::{Function, NAMES_OF_A_TYPE, Parameters, Type, of_type};
 use crate::integer::Integer;
-use crate::value::Value;
+use crate::value::{Value, is_scheme};
 
 /// A data type that you define (section A.3.17).
 ///
@@ -562,12 +562,12 @@ fn refused(message: String) -> LoadError {
     LoadError::new(LoadErrorKind::Extension, message)
 }
 
-/// Returns whether the text has a colon, and no white space or control
-/// characters. A text without a colon could be a short type name of the JSON
-/// Profile (3.3.1), which means another type there. The scheme of the URI isn't
-/// checked.
+/// Returns whether the text has a scheme (RFC 3986, 3.1) and a colon, and no white
+/// space or control characters. A text without a colon could be a short type name
+/// of the JSON Profile (3.3.1), which means another type there.
 fn is_identifier(text: &str) -> bool {
-    text.contains(':') && !text.contains(|c: char| c.is_whitespace() || c.is_control())
+    text.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme))
+        && !text.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
 /// The prefix of the identifiers that XACML and its profiles define. An

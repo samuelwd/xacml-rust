@@ -9,7 +9,7 @@ use crate::text::Text;
 /// For each thing, a part of its hash and its position in the list, counted
 /// from 1. The position 0 marks a free entry. A table from [`Places::new`]
 /// always has free entries, and its size is a power of two.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Places {
     places: Vec<(u32, u32)>,
     used: usize,

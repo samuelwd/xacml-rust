@@ -8,7 +8,7 @@ metadata:
   labels:
     app.kubernetes.io/name: xacml-rust-server
     app.kubernetes.io/instance: xacml-rust-server
-    app.kubernetes.io/version: "0.1.2"
+    app.kubernetes.io/version: "0.2.0"
 spec:
   podSelector:
     matchLabels:
@@ -32,7 +32,7 @@ metadata:
   labels:
     app.kubernetes.io/name: xacml-rust-server
     app.kubernetes.io/instance: xacml-rust-server
-    app.kubernetes.io/version: "0.1.2"
+    app.kubernetes.io/version: "0.2.0"
 spec:
   maxUnavailable: 1
   selector:
@@ -49,7 +49,7 @@ metadata:
   labels:
     app.kubernetes.io/name: xacml-rust-server
     app.kubernetes.io/instance: xacml-rust-server
-    app.kubernetes.io/version: "0.1.2"
+    app.kubernetes.io/version: "0.2.0"
 spec:
   type: ClusterIP
   selector:
@@ -70,7 +70,7 @@ metadata:
   labels:
     app.kubernetes.io/name: xacml-rust-server
     app.kubernetes.io/instance: xacml-rust-server
-    app.kubernetes.io/version: "0.1.2"
+    app.kubernetes.io/version: "0.2.0"
 spec:
   replicas: 2
   selector:
@@ -87,7 +87,7 @@ spec:
       labels:
         app.kubernetes.io/name: xacml-rust-server
         app.kubernetes.io/instance: xacml-rust-server
-        app.kubernetes.io/version: "0.1.2"
+        app.kubernetes.io/version: "0.2.0"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -115,7 +115,7 @@ spec:
           matchLabelKeys: [pod-template-hash]
       containers:
         - name: server
-          image: "registry.example.com/xacml-rust-server:0.1.2"
+          image: "registry.example.com/xacml-rust-server:0.2.0"
           imagePullPolicy: IfNotPresent
           env:
             - name: XACML_SERVER_TLS_CERT

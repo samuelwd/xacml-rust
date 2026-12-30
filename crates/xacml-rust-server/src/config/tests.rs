@@ -57,6 +57,14 @@ fn the_command_line_comes_before_the_environment() {
     assert_eq!(both.request_limits.document_bytes, 1 << 20);
 }
 
+/// The audit log lists these names when the server starts. Only a switch is off if its
+/// value is `false`; a file can have that name.
+#[test]
+fn the_given_settings_leave_out_only_switches_that_are_off() {
+    let variables = [("XACML_SERVER_LOG_POLICY_ERRORS", "false"), ("XACML_SERVER_AUTHZEN", "true")];
+    assert_eq!(config("--policy false --tokens false", &variables).given, ["authzen", "policy", "tokens"]);
+}
+
 #[test]
 fn what_other_machines_reach_is_protected_or_said_not_to_be() {
     for good in [

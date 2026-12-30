@@ -18,8 +18,8 @@ use crate::regexp::{Pattern, Patterns};
 use crate::text::Text;
 use crate::value::{Value, XPathValue};
 use crate::xml::{
-    Limits, Namespaces, attribute, data_type, elements, fail, label, name, only_attributes, required, required_boolean,
-    syntax, text_only,
+    Limits, Namespaces, attribute, data_type, elements, fail, label, name, no_children, only_attributes, required,
+    required_boolean, syntax, text_only,
 };
 use crate::xpath::{Version, XPath};
 
@@ -299,6 +299,7 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
             }
             "VariableReference" => {
                 only_attributes(node, &["VariableId"])?;
+                no_children(node)?;
                 let id = required(node, "VariableId")?;
                 let index =
                     *self.names.get(id).ok_or_else(|| syntax(node, format!("the variable {id:?} is not defined")))?;
@@ -336,6 +337,7 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
                     return Err(type_error(node, "the first argument must be a <Function>"));
                 }
                 only_attributes(first, &["FunctionId"])?;
+                no_children(first)?;
                 children.remove(0);
                 let inner = inner_function(first, required(first, "FunctionId")?, self.shared.extensions)?;
                 if let Inner::XPath(_) = inner {
@@ -403,9 +405,7 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
         let category = required(node, "Category")?;
         let data = data_type(node, &self.shared.extensions.types)?;
         let must_be_present = required_boolean(node, "MustBePresent")?;
-        if !elements(node)?.is_empty() {
-            return Err(syntax(node, format!("<{}> holds an element", label(node))));
-        }
+        no_children(node)?;
         if name(node)? == "AttributeDesignator" {
             only_attributes(node, &["Category", "AttributeId", "DataType", "Issuer", "MustBePresent"])?;
             let id = required(node, "AttributeId")?;

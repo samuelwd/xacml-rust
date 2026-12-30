@@ -33,9 +33,10 @@ use crate::names::Parts;
 use crate::quick::plain;
 use crate::request::{Attribute, Attributes, Named, Request, refused};
 use crate::text::Text;
-use crate::value::{Value, XPathValue};
+use crate::value::{self, Value, XPathValue};
 use crate::xml::{LONGEST_NAMESPACE, Limits, XML, count_nodes, parse, xpath_version};
 use crate::xpath::Version;
+use crate::xpath::parse::is_name;
 use read::{AttributeObject, CategoryObject, DocumentObject, Read, Str, XPathObject};
 
 /// A short name, and the identifier that it stands for.
@@ -507,19 +508,19 @@ fn inferred(elements: &[Element<'_>]) -> DataType {
 }
 
 /// Checks a namespace declaration: the length of the namespace name, and the
-/// rules of Namespaces in XML 1.0 (2.2 and 3) for empty and reserved names,
-/// which the XML parser applies to the declarations of a document. The syntax
-/// of the prefix isn't checked.
+/// rules of Namespaces in XML 1.0 for the prefix, which is a name without a colon
+/// (3 and 4), and for empty and reserved names (2.2 and 3). The XML parser
+/// applies them to the declarations of a document.
 fn check_namespace(prefix: Option<&str>, uri: &str) -> Result<(), LoadError> {
     if uri.len() > LONGEST_NAMESPACE {
         let message = format!("a namespace name longer than {LONGEST_NAMESPACE} bytes");
         return Err(LoadError::new(LoadErrorKind::Limit, message));
     }
     let is_right = match prefix {
-        // The default namespace has no "Prefix" (3.3.3).
-        Some("" | "xmlns") => false,
+        Some("xmlns") => false,
         Some("xml") => uri == XML,
-        Some(_) => !matches!(uri, "" | XML | XMLNS),
+        // The default namespace has no "Prefix" (3.3.3), so an empty one is an error.
+        Some(prefix) => is_name(prefix) && !matches!(uri, "" | XML | XMLNS),
         None => !matches!(uri, XML | XMLNS),
     };
     if is_right { Ok(()) } else { Err(syntax(format!("the prefix {prefix:?} for the namespace {}", quoted(uri)))) }
@@ -537,7 +538,10 @@ fn decode(text: &str) -> Result<String, LoadError> {
     if xml.starts_with('\u{feff}') {
         xml.drain(..'\u{feff}'.len_utf8());
     }
-    let declaration = xml.strip_prefix("<?xml").and_then(|rest| rest.split_once("?>")).map_or("", |(inside, _)| inside);
+    // Without white space after `<?xml`, this is a processing instruction with a
+    // longer name, such as `<?xml-stylesheet` (XML 1.0, 2.6 and 2.8).
+    let declaration = xml.strip_prefix("<?xml").filter(|rest| rest.starts_with(value::SPACE));
+    let declaration = declaration.and_then(|rest| rest.split_once("?>")).map_or("", |(inside, _)| inside);
     if let Some((_, encoding)) = declaration.split_once("encoding") {
         let quoted = encoding.trim_start().strip_prefix('=').map(str::trim_start).unwrap_or_default();
         let name = quoted.get(1..).and_then(|rest| rest.split(['"', '\'']).next()).unwrap_or_default();

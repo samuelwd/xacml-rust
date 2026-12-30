@@ -520,20 +520,15 @@ impl<'s> Sender<'s> {
         // Only one record is sent, because the next request must show whether the receiver
         // works.
         let now = Instant::now();
-        let due = |suspect: &&Suspect| suspect.next <= now;
-        let best = |suspect: &&Suspect| (suspect.tries, std::cmp::Reverse(suspect.next));
-        let mut one = self.aside.iter().filter(due).max_by_key(best);
+        let due = |(_, suspect): &(usize, &Suspect)| suspect.next <= now;
+        let best =
+            |(_, suspect): &(usize, &Suspect)| (suspect.tries, std::cmp::Reverse(suspect.next));
+        // The record is found by its position, because two records can have the same ID.
+        let mut one = self.aside.iter().enumerate().filter(due).max_by_key(best);
         if one.is_none() && among && self.is_full(0) {
-            one = self.aside.iter().max_by_key(best);
+            one = self.aside.iter().enumerate().max_by_key(best);
         }
-        let Some(id) = one.map(|suspect| suspect.item.id()) else {
-            return true;
-        };
-        let Some(at) = self
-            .aside
-            .iter()
-            .position(|suspect| suspect.item.id() == id)
-        else {
+        let Some((at, _)) = one else {
             return true;
         };
         let Some(time) = self.time() else {

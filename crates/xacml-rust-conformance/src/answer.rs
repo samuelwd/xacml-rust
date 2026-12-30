@@ -1,5 +1,6 @@
 //! A `<Response>` in a form that can be compared: every part is canonical text,
-//! and lists that have no order in XACML are sorted.
+//! and lists that have no order in XACML are sorted. IDs and values are in
+//! quotation marks with escapes, so that one text can't look like several.
 
 use std::fmt::Write;
 
@@ -79,7 +80,8 @@ impl Answer {
         if self.results.len() != other.results.len() {
             return vec!["decision"];
         }
-        PARTS.iter().filter(|part| self.join(part.1) != other.join(part.1)).map(|part| part.0).collect()
+        let of = |answer: &Self, part: &Part| answer.results.iter().map(part.1).collect::<Vec<_>>();
+        PARTS.iter().filter(|part| of(self, part) != of(other, part)).map(|part| part.0).collect()
     }
 
     /// Returns the named parts as text to print.
@@ -115,8 +117,15 @@ pub(crate) fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes().find(|one| one.namespace().is_none() && one.name() == name).map(|one| one.value())
 }
 
+/// Returns the text of an element. `Node::text` also returns the text of a
+/// comment, which isn't part of the value.
 fn text(node: Node<'_, '_>) -> String {
-    node.children().filter_map(|child| child.text()).collect()
+    node.children().filter(Node::is_text).filter_map(|child| child.text()).collect()
+}
+
+/// Returns a text in quotation marks, or `-` if there is none.
+pub(crate) fn quoted(text: Option<&str>) -> String {
+    text.map_or_else(|| "-".to_owned(), |text| format!("{text:?}"))
 }
 
 /// Returns the type and canonical text, so the integers `5` and `+5` compare
@@ -127,13 +136,12 @@ fn value(node: Node<'_, '_>) -> Result<String, String> {
     let data_type = DataType::from_uri(uri).ok_or_else(|| format!("the data type {uri}"))?;
     let text = text(node);
     if data_type == DataType::XPathExpression {
-        let category = attribute(node, "XPathCategory").unwrap_or_default();
-        return Ok(format!("xpath({category}):{}", text.trim()));
+        return Ok(format!("xpath({}):{:?}", quoted(attribute(node, "XPathCategory")), text.trim()));
     }
     // Some expected values are invalid for their type, such as the time zones
     // in IIA023. If parsing fails, compare the text after trimming whitespace.
     let canonical = Value::parse(data_type, &text).map_or_else(|_| text.trim().to_owned(), |value| value.to_string());
-    Ok(format!("{data_type:?}:{canonical}"))
+    Ok(format!("{data_type:?}:{canonical:?}"))
 }
 
 fn duties(result: Node<'_, '_>, list: &'static str, item: &'static str, id: &str) -> Result<Vec<String>, String> {
@@ -141,12 +149,11 @@ fn duties(result: Node<'_, '_>, list: &'static str, item: &'static str, id: &str
     for duty in named(result, list).flat_map(|list| named(list, item)) {
         let mut assignments = Vec::new();
         for assignment in named(duty, "AttributeAssignment") {
-            let names =
-                ["AttributeId", "Category", "Issuer"].map(|name| attribute(assignment, name).unwrap_or("-")).join(" ");
+            let names = ["AttributeId", "Category", "Issuer"].map(|name| quoted(attribute(assignment, name))).join(" ");
             assignments.push(format!("{names} = {}", value(assignment)?));
         }
         assignments.sort();
-        found.push(format!("{} {{{}}}", attribute(duty, id).unwrap_or("-"), assignments.join(", ")));
+        found.push(format!("{} {{{}}}", quoted(attribute(duty, id)), assignments.join(", ")));
     }
     found.sort();
     Ok(found)
@@ -157,10 +164,10 @@ fn single(result: Node<'_, '_>) -> Result<Single, String> {
     let status = named(result, "Status").flat_map(|status| named(status, "StatusCode")).next();
     let mut attributes = Vec::new();
     for group in named(result, "Attributes") {
-        let category = attribute(group, "Category").unwrap_or("-");
+        let category = quoted(attribute(group, "Category"));
         for given in named(group, "Attribute") {
-            let id = attribute(given, "AttributeId").unwrap_or("-");
-            let issuer = attribute(given, "Issuer").unwrap_or("-");
+            let id = quoted(attribute(given, "AttributeId"));
+            let issuer = quoted(attribute(given, "Issuer"));
             for one in named(given, "AttributeValue") {
                 attributes.push(format!("{category} {id} {issuer} = {}", value(one)?));
             }
@@ -171,14 +178,14 @@ fn single(result: Node<'_, '_>) -> Result<Single, String> {
         .flat_map(|list| ["PolicyIdReference", "PolicySetIdReference"].map(|name| (list, name)))
         .flat_map(|(list, name)| named(list, name).map(move |policy| (name, policy)))
         .map(|(name, policy)| {
-            let version = attribute(policy, "Version").unwrap_or("-");
-            format!("{name} {} {version}", text(policy).trim())
+            let version = quoted(attribute(policy, "Version"));
+            format!("{name} {:?} {version}", text(policy).trim())
         })
         .collect();
     policies.sort();
     Ok(Single {
         decision: decision.trim().to_owned(),
-        status: status.and_then(|code| attribute(code, "Value")).unwrap_or("-").to_owned(),
+        status: quoted(status.and_then(|code| attribute(code, "Value"))),
         attributes,
         obligations: duties(result, "Obligations", "Obligation", "ObligationId")?,
         advice: duties(result, "AssociatedAdvice", "Advice", "AdviceId")?,

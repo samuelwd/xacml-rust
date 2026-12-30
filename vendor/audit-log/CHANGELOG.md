@@ -2,6 +2,22 @@
 
 This project follows [Semantic Versioning](https://semver.org). Before 1.0, a minor version can contain breaking API changes.
 
+## 0.3.0
+
+- `Destination::splunk` no longer counts records as sent if Splunk's answer has an acknowledgment ID that isn't a number. It sends them again.
+- `Destination::splunk` no longer counts a record as sent because of an acknowledgment for another record with the same ID.
+- `Destination::splunk` waits for an acknowledgment only until the timeout. Before, the last request could take 100 ms longer.
+- `Destination::syslog` with a `timeout` of one second or less delivers records again after the receiver closed several connections in a row. Before, it could stop until the next start.
+- A destination with a spool sends its records if `Destination::batch` has a limit of 1 byte.
+- If two records with the same ID are set aside, each is retried after its own wait.
+- Chained files with a small number of lines in `LogFile::checkpoints` no longer answer each other's checkpoints with new checkpoints without end.
+- `verify` finds a missing line break after a line of the greatest length.
+- A mask or hash for `/decision` replaces `path`, `policies`, `revisions`, `reasons`, and `obligations`. Before, these members were missing in the record.
+- `Format::Ocsf` has a single target under `unmapped` if the event's class has no attribute for it, and `targets` that are masked or hashed as a whole.
+- **Breaking:** `Format::Opa` and `Format::OpaConsole` write no `input` if the decision's input was left out of the record, as OPA does. `erased` names it, and the subject, action, and resource are under `audit_log`. Before, `input` had the subject, action, and resource.
+- Failures with `Event::repeats` and types outside the catalog no longer take memory once the table of repeated events is full.
+- The age of a file isn't computed from a first record with an impossible date, such as February 31.
+
 ## 0.2.1
 
 - Fixes a loss of records with `Syslog::unix`. If the socket accepted or refused the first record of a batch and then failed, for example because the collector restarted, the rest of the batch was not sent, and `DestinationStatus` counted it as sent or refused.

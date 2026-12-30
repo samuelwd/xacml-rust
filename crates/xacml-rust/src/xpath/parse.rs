@@ -53,7 +53,7 @@ fn leading_name(text: &str) -> Option<&str> {
 }
 
 /// Returns whether the whole text is a name without a colon.
-pub(super) fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     leading_name(text).is_some_and(|name| name.len() == text.len())
 }
 

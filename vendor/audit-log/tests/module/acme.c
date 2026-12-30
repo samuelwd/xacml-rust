@@ -24,7 +24,24 @@ static const unsigned char SEVENS[32] = {7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 
 static void *made(void) { return malloc(1); }
 static void *made_from(void *from) { return made(); }
 static void *signer(void *provider, const char *properties) { return made(); }
-static int yes(void) { return 1; }
+
+/* These functions succeed without doing anything. The declarations are OpenSSL's, so the compiler
+ * checks that each function has the type through which OpenSSL calls it. */
+static OSSL_FUNC_digest_init_fn digest_init;
+static OSSL_FUNC_digest_update_fn digest_update;
+static OSSL_FUNC_keymgmt_has_fn has;
+static OSSL_FUNC_keymgmt_import_fn import;
+static OSSL_FUNC_signature_digest_sign_init_fn sign_init;
+static OSSL_FUNC_signature_digest_sign_update_fn sign_update;
+
+static int digest_init(void *context, const OSSL_PARAM params[]) { return 1; }
+static int digest_update(void *context, const unsigned char *in, size_t length) { return 1; }
+static int has(const void *key, int selection) { return 1; }
+static int import(void *key, int selection, const OSSL_PARAM params[]) { return 1; }
+static int sign_init(void *context, const char *digest, void *key, const OSSL_PARAM params[]) {
+    return 1;
+}
+static int sign_update(void *context, const unsigned char *data, size_t length) { return 1; }
 
 static int sevens(void *context, unsigned char *out, size_t *length, size_t size) {
     *length = sizeof(SEVENS);
@@ -45,7 +62,7 @@ static int digest_params(OSSL_PARAM params[]) {
 
 static const OSSL_DISPATCH DIGEST[] = {
     F(OSSL_FUNC_DIGEST_NEWCTX, made_from), F(OSSL_FUNC_DIGEST_FREECTX, free),
-    F(OSSL_FUNC_DIGEST_INIT, yes),         F(OSSL_FUNC_DIGEST_UPDATE, yes),
+    F(OSSL_FUNC_DIGEST_INIT, digest_init), F(OSSL_FUNC_DIGEST_UPDATE, digest_update),
     F(OSSL_FUNC_DIGEST_FINAL, sevens),     F(OSSL_FUNC_DIGEST_GET_PARAMS, digest_params),
     {0, NULL}};
 
@@ -68,17 +85,17 @@ static int export(void *key, int selection, OSSL_CALLBACK *callback, void *argum
 
 #define KEYS                                                                                 \
     F(OSSL_FUNC_KEYMGMT_NEW, made_from), F(OSSL_FUNC_KEYMGMT_FREE, free),                    \
-        F(OSSL_FUNC_KEYMGMT_HAS, yes), F(OSSL_FUNC_KEYMGMT_EXPORT, export),                  \
+        F(OSSL_FUNC_KEYMGMT_HAS, has), F(OSSL_FUNC_KEYMGMT_EXPORT, export),                  \
         F(OSSL_FUNC_KEYMGMT_EXPORT_TYPES, types), F(OSSL_FUNC_KEYMGMT_GEN_INIT, generator),  \
         F(OSSL_FUNC_KEYMGMT_GEN, generate), F(OSSL_FUNC_KEYMGMT_GEN_CLEANUP, free)
 static const OSSL_DISPATCH ONLY_MAKES[] = {KEYS, {0, NULL}};
-static const OSSL_DISPATCH TAKES_IN[] = {KEYS, F(OSSL_FUNC_KEYMGMT_IMPORT, yes),
+static const OSSL_DISPATCH TAKES_IN[] = {KEYS, F(OSSL_FUNC_KEYMGMT_IMPORT, import),
                                          F(OSSL_FUNC_KEYMGMT_IMPORT_TYPES, types), {0, NULL}};
 
 static const OSSL_DISPATCH MAC[] = {F(OSSL_FUNC_SIGNATURE_NEWCTX, signer),
                                     F(OSSL_FUNC_SIGNATURE_FREECTX, free),
-                                    F(OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT, yes),
-                                    F(OSSL_FUNC_SIGNATURE_DIGEST_SIGN_UPDATE, yes),
+                                    F(OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT, sign_init),
+                                    F(OSSL_FUNC_SIGNATURE_DIGEST_SIGN_UPDATE, sign_update),
                                     F(OSSL_FUNC_SIGNATURE_DIGEST_SIGN_FINAL, sevens),
                                     {0, NULL}};
 

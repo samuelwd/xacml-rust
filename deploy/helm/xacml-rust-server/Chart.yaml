@@ -2,7 +2,7 @@ apiVersion: v2
 name: xacml-rust-server
 description: PDP for XACML 3.0 over HTTP
 type: application
-version: 0.1.2
+version: 0.2.0
 # The default tag of the image.
-appVersion: 0.1.2
+appVersion: 0.2.0
 kubeVersion: ">=1.29.0-0"

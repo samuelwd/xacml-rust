@@ -289,12 +289,18 @@ fn rest(record: &Record) -> Object {
     }
     if record.category != Category::Access {
         rest = rest.set_some("request_id", record.get(&["request_id"]).cloned());
-        let others = record
-            .get(&["targets"])
-            .and_then(Value::as_array)
-            .filter(|targets| targets.len() > 1);
-        rest = rest.set_some("targets", others.cloned());
     }
+    // The most targets that the class has an attribute for: `resources`, `entity`, or none.
+    let most = match record.category {
+        Category::Access => usize::MAX,
+        Category::Create | Category::Read | Category::Update | Category::Delete => 1,
+        Category::Start | Category::Stop | Category::Other => 0,
+    };
+    // If the list is masked or hashed as a whole, it's a text, which no attribute takes.
+    let others = record
+        .get(&["targets"])
+        .filter(|targets| targets.as_array().is_none_or(|list| list.len() > most));
+    rest = rest.set_some("targets", others.cloned());
     // These classes have no attribute for the actor and the address.
     if matches!(
         record.category,

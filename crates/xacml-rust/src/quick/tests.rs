@@ -139,8 +139,10 @@ fn change(random: &mut Random, text: &str) -> String {
         // At a quote or a bracket, where a change most likely has an effect.
         4 => {
             let marks: Vec<usize> = text.match_indices(['<', '>', '"', '=', ' ']).map(|(at, _)| at).collect();
-            let at = marks.get(random.below(marks.len().max(1))).copied().unwrap_or(0) + random.below(2);
-            format!("{}{}{}", &text[..at.min(text.len())], random.pick(&PIECES), &text[at.min(text.len())..])
+            let at = marks.get(random.below(marks.len().max(1))).copied();
+            // Each mark is one byte long. Without a mark, the only place is the start.
+            let at = at.map_or(0, |at| at + random.below(2));
+            format!("{}{}{}", &text[..at], random.pick(&PIECES), &text[at..])
         }
         // From one tag to another one soon after it, so that a whole element
         // can be removed.
@@ -156,6 +158,17 @@ fn change(random: &mut Random, text: &str) -> String {
             let to = text[one..].find(['>', ' ']).map_or(text.len(), |at| one + at);
             format!("{}{}{}", &text[..to], &text[from..to], &text[to..])
         }
+    }
+}
+
+/// Repeated changes can remove every mark that [`change`] looks for, and leave text
+/// that starts with a character of several bytes.
+#[test]
+fn a_text_with_no_marks_can_be_changed() {
+    let mut random = Random(SEED);
+    for _ in 0..1000 {
+        change(&mut random, "\u{e9}");
+        change(&mut random, "");
     }
 }
 

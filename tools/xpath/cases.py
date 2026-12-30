@@ -430,6 +430,9 @@ def sample(documents, each):
             if parts[3] != "x" or len(seen) % 8 == 0:
                 lines.append(line.rstrip("\n"))
             seen.add(parts[2])
+    # No other document follows the last one.
+    if len(lines) > 1:
+        print(*lines, sep="\n")
 
 
 if __name__ == "__main__":

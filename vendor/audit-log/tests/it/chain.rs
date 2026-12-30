@@ -578,3 +578,42 @@ fn a_file_moved_just_before_the_shutdown_is_told_or_counted() {
         assert!(run.join().unwrap());
     }
 }
+
+#[test]
+fn chained_files_do_not_answer_checkpoints_with_checkpoints() {
+    // Two files with a checkpoint after each line, and three files with one after each
+    // millisecond if there are two new lines.
+    for (names, lines, every) in [
+        (&["a", "b"][..], 1, LONG),
+        (&["a", "b", "c"], 2, LONG),
+        (&["a", "b", "c"], 1000, Duration::from_millis(1)),
+    ] {
+        let folder = Folder::new();
+        let mut all = builder();
+        for name in names {
+            let file = LogFile::new(folder.path(name)).chain();
+            all = all.to(Destination::file(file.checkpoints(lines, every)).name(*name));
+        }
+        let log = all.start().unwrap();
+        for number in 0..3 {
+            log.logger().record(event(number)).unwrap();
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        let sent: Vec<u64> = log
+            .status()
+            .destinations
+            .iter()
+            .map(|line| line.sent)
+            .collect();
+        // Each event causes at most one checkpoint of each file, which the other files get.
+        let most = 3 * names.len() as u64;
+        assert!(
+            sent.iter().all(|sent| (3..=most).contains(sent)),
+            "{sent:?}"
+        );
+        log.shutdown(LONG);
+        for name in names {
+            verify(&[folder.path(name)], &[]).unwrap();
+        }
+    }
+}

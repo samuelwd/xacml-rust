@@ -115,9 +115,10 @@ impl LogFile {
     /// Sets how often a checkpoint of the chained file is sent as an event to every other
     /// destination, so that a copy of the checkpoint is kept elsewhere. A checkpoint is due
     /// after this many lines (10,000 by default), or this long after the last checkpoint if
-    /// there's more than one new line (ten minutes by default). Whatever is set here, a checkpoint
-    /// is also sent at the start if the chain has lines, and at the shutdown if there are lines
-    /// after the last checkpoint.
+    /// there's more than one new line (ten minutes by default). New lines that only have the
+    /// checkpoints of other chained files don't cause a checkpoint. Whatever is set here, a
+    /// checkpoint is also sent at the start if the chain has lines, and at the shutdown if there
+    /// are lines after the last checkpoint.
     pub fn checkpoints(mut self, lines: u64, every: Duration) -> Self {
         self.checkpoint_lines = lines.max(1);
         self.checkpoint_every = every;
@@ -188,6 +189,9 @@ pub(crate) struct FileSink {
     /// before the first checkpoint, and after the file was moved away, so that a new checkpoint
     /// is sent soon.
     checkpointed: Option<(u64, Instant)>,
+    /// Whether a line after the last checkpoint has a record that isn't the checkpoint of
+    /// another chained file.
+    news: bool,
     buffer: Vec<u8>,
     /// The end of each line in the buffer.
     ends: Vec<usize>,
@@ -221,6 +225,7 @@ impl FileSink {
             unsynced: None,
             rotation_failed: None,
             checkpointed: None,
+            news: false,
             buffer: Vec::new(),
             ends: Vec::new(),
         };
@@ -637,7 +642,12 @@ fn rotated(path: &Path) -> Vec<Rotated> {
 impl Sink for FileSink {
     fn write(&mut self, items: &[Item], done: &mut Done) -> io::Result<()> {
         while done.all() < items.len() {
-            self.write_some(&items[done.all()..], done)?;
+            let before = done.all();
+            let written = self.write_some(&items[before..], done);
+            self.news |= items[before..done.all()]
+                .iter()
+                .any(|item| item.kind() != own::CHECKPOINT);
+            written?;
         }
         Ok(())
     }
@@ -677,11 +687,11 @@ impl Sink for FileSink {
         self.show_chain(state);
         let new = |since: u64| self.chain.sequence.saturating_sub(since);
         let due = match self.checkpointed {
+            // Without this case, chained files would answer each other's checkpoints with
+            // checkpoints forever.
+            Some(_) if !self.news => false,
             Some((since, at)) => {
                 new(since) >= self.settings.checkpoint_lines
-                    // The time alone doesn't cause a checkpoint for a single new line. That line
-                    // can be the checkpoint of another chained file, and two such files would
-                    // otherwise send each other checkpoints forever.
                     || (new(since) > 1 && at.elapsed() >= self.settings.checkpoint_every)
             }
             None if self.chain.sequence > 0 => true,
@@ -692,6 +702,7 @@ impl Sink for FileSink {
         };
         due.then(|| {
             self.checkpointed = Some((self.chain.sequence, Instant::now()));
+            self.news = false;
             state
                 .told_chain
                 .store(self.chain.sequence, Ordering::SeqCst);

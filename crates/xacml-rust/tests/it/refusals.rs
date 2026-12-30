@@ -348,6 +348,141 @@ fn a_request_has_nothing_that_is_passed_over() {
     }
 }
 
+/// Returns the document once for each of its elements, with `inside` as the first
+/// thing in that element, except for the elements in `open`. It also returns the
+/// name of the element.
+fn with_inside<'x>(xml: &'x str, inside: &str, open: &[&str]) -> Vec<(&'x str, String)> {
+    let starts = xml.match_indices('<').filter(|&(at, _)| !xml[at..].starts_with("</"));
+    let changed = starts.filter_map(|(at, _)| {
+        let end = at + xml[at..].find('>').unwrap();
+        let name = xml[at + 1..end].split([' ', '/', '\n']).next().unwrap();
+        let changed = match xml[..end].strip_suffix('/') {
+            Some(empty) => format!("{empty}>{inside}</{name}>{}", &xml[end + 1..]),
+            None => format!("{}{inside}{}", &xml[..=end], &xml[end + 1..]),
+        };
+        (!open.contains(&name)).then_some((name, changed))
+    });
+    changed.collect()
+}
+
+/// The schema (core spec, section 5) gives each element its children, and allows
+/// text only in the elements that `TEXT` names. Any other child or text is an
+/// error. The engine would otherwise ignore something that the author wrote.
+#[test]
+fn no_element_has_a_child_or_text_that_is_passed_over() {
+    const TEXT: [&str; 5] =
+        ["Description", "XPathVersion", "PolicyIdReference", "PolicySetIdReference", "AttributeValue"];
+    const ELEMENTS: [&str; 3] = [
+        r#"<Junk/>"#,
+        r#"<x:Target xmlns:x="urn:x"/>"#,
+        r#"<AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">a</AttributeValue>"#,
+    ];
+    const ALLOWED: [&str; 4] = [" ", "\n\t", "<!-- a -->", "<?a b?>"];
+
+    let selector = format!(r#"<AttributeSelector MustBePresent="false" Category="c" Path="a" DataType="{STRING}"/>"#);
+    let one = |source: &str| apply("string-one-and-only", &[source]).replacen('>', "><Description>d</Description>", 1);
+    let given = |kind: &str, id: &str, when: &str| {
+        let value = format!(
+            r#"<AttributeAssignmentExpression AttributeId="a">{}</AttributeAssignmentExpression>"#,
+            string("a")
+        );
+        format!(
+            r#"<{kind}Expressions><{kind}Expression {id}="i" {when}="Permit">{value}</{kind}Expression></{kind}Expressions>"#
+        )
+    };
+    let given = given("Obligation", "ObligationId", "FulfillOn") + &given("Advice", "AdviceId", "AppliesTo");
+    let matches = |source: &str| {
+        format!(
+            r#"<Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">{}{source}</Match>"#,
+            string("a")
+        )
+    };
+    let target = format!(
+        "<Target><AnyOf><AllOf>{}{}</AllOf></AnyOf></Target>",
+        matches(&subject("a", false)),
+        matches(&selector)
+    );
+    let condition = apply(
+        "and",
+        &[
+            &apply("any-of", &[EQUAL, r#"<VariableReference VariableId="v"/>"#, &subject("a", false)]),
+            &apply("string-equal", &[&one(&selector), &string("a")]),
+        ],
+    );
+    let version = "<XPathVersion>http://www.w3.org/TR/1999/REC-xpath-19991116</XPathVersion>";
+    let of_policy = format!(
+        r#"<VariableDefinition VariableId="v">{}</VariableDefinition>{}{given}"#,
+        string("a"),
+        rule("Permit", &condition)
+            .replacen('>', &format!("><Description>d</Description>{target}"), 1)
+            .replace("</Rule>", &format!("{given}</Rule>")),
+    );
+    let inner = policy("p", "deny-overrides", &of_policy).replacen(
+        "<Target/>",
+        &format!("<Description>d</Description><PolicyDefaults>{version}</PolicyDefaults>{target}"),
+        1,
+    );
+    let whole = set(
+        "s",
+        "deny-overrides",
+        &format!(
+            "{inner}<PolicyIdReference>q</PolicyIdReference><PolicySetIdReference>t</PolicySetIdReference>{given}"
+        ),
+    )
+    .replacen(
+        "<Target/>",
+        &format!("<Description>d</Description><PolicySetDefaults>{version}</PolicySetDefaults>{target}"),
+        1,
+    );
+    let read = |xml: &str| {
+        let other = policy("q", "deny-overrides", &rule("Permit", ""));
+        let built = Pdp::builder().root(xml).reference(other).reference(set("t", "deny-overrides", "")).build();
+        built.map(drop).map_err(|error| error.kind)
+    };
+    assert_eq!(read(&whole), Ok(()), "{whole}");
+
+    let request = r#"<Request xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" ReturnPolicyIdList="false" CombinedDecision="false"><RequestDefaults><XPathVersion>http://www.w3.org/TR/1999/REC-xpath-19991116</XPathVersion></RequestDefaults><Attributes Category="c" xml:id="c"><Content><a/></Content><Attribute AttributeId="a" IncludeInResult="false"><AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">a</AttributeValue></Attribute></Attributes><MultiRequests><RequestReference><AttributesReference ReferenceId="c"/></RequestReference></MultiRequests></Request>"#;
+    // `<Content>` holds any element.
+    let free = ["Content", "a"];
+    let ask = |xml: &str| Request::from_xml(xml, &Limits::requests()).map(drop).map_err(|status| status.code);
+    assert_eq!(ask(request), Ok(()));
+
+    for junk in ELEMENTS {
+        // An `<AttributeValue>` is allowed to have elements, and an expression is
+        // allowed where another one is.
+        for (name, xml) in with_inside(&whole, junk, &["AttributeValue"]) {
+            let Err(wrong) = read(&xml) else { panic!("{junk} in <{name}>") };
+            assert!(
+                matches!(wrong, LoadErrorKind::Syntax | LoadErrorKind::Type | LoadErrorKind::Unsupported),
+                "{junk} in <{name}>: {wrong:?}"
+            );
+        }
+        for (name, xml) in with_inside(request, junk, &[&free[..], &["AttributeValue"]].concat()) {
+            // Here, the third one is a second value of the attribute.
+            if (name, junk) == ("Attribute", ELEMENTS[2]) {
+                continue;
+            }
+            assert_eq!(ask(&xml), Err(StatusCode::SyntaxError), "{junk} in <{name}>");
+        }
+    }
+    for text in ["a", "&#xA0;", "<![CDATA[a]]>"] {
+        for (name, xml) in with_inside(&whole, text, &TEXT) {
+            assert_eq!(read(&xml), Err(LoadErrorKind::Syntax), "{text} in <{name}>");
+        }
+        for (name, xml) in with_inside(request, text, &[&free[..], &TEXT].concat()) {
+            assert_eq!(ask(&xml), Err(StatusCode::SyntaxError), "{text} in <{name}>");
+        }
+    }
+    for allowed in ALLOWED {
+        for (name, xml) in with_inside(&whole, allowed, &TEXT) {
+            assert_eq!(read(&xml), Ok(()), "{allowed} in <{name}>");
+        }
+        for (name, xml) in with_inside(request, allowed, &[&free[..], &TEXT].concat()) {
+            assert_eq!(ask(&xml), Ok(()), "{allowed} in <{name}>");
+        }
+    }
+}
+
 /// An error message that quotes a long text would be stored for each reference to
 /// the policy.
 #[test]

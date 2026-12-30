@@ -19,7 +19,9 @@ fn success() -> Reply {
     ok(json!({"text": "Success", "code": 0}))
 }
 
-fn start(server: &Http, change: impl FnOnce(Destination) -> Destination) -> AuditLog {
+/// Starts a log. The folder has the token file, which is read again before each request, so it must
+/// stay as long as the log.
+fn start(server: &Http, change: impl FnOnce(Destination) -> Destination) -> (Folder, AuditLog) {
     let folder = Folder::new();
     std::fs::write(folder.path("token"), "TOKEN").unwrap();
     let splunk = Splunk::new(Endpoint::new(server.url("http")), folder.path("token"));
@@ -32,9 +34,7 @@ fn start(server: &Http, change: impl FnOnce(Destination) -> Destination) -> Audi
         .to(change(to))
         .start()
         .unwrap();
-    // The token file must stay, because it's read again before each request.
-    std::mem::forget(folder);
-    log
+    (folder, log)
 }
 
 fn events(request: &Request) -> Vec<Value> {
@@ -52,7 +52,7 @@ fn note(text: &'static str) -> audit_log::Event {
 #[test]
 fn simple() {
     let server = Http::new(None, |_, _| success());
-    let log = start(&server, |to| to.batch(1, 1));
+    let (_folder, log) = start(&server, |to| to.batch(1, 1));
     log.logger().record(note("hello")).unwrap();
     wait("the event", || log.status().destinations[0].sent == 1);
     let event = events(&server.seen()[0]).remove(0);
@@ -69,7 +69,7 @@ fn error_handler() {
     // but never the text of the answer.
     let error = json!({"text": "error", "code": 4}).to_string();
     let server = Http::new(None, move |_, _| Reply::Status(403, "", error.clone()));
-    let log = start(&server, |to| to);
+    let (_folder, log) = start(&server, |to| to);
     log.logger().record(note("hello")).unwrap();
     wait("the error", || log.status().destinations[0].failing);
     assert_eq!(
@@ -85,7 +85,7 @@ fn java_util_logger_resend() {
         None,
         |number, _| if number == 0 { Reply::Break } else { success() },
     );
-    let log = start(&server, |to| to.batch(1, 1));
+    let (_folder, log) = start(&server, |to| to.batch(1, 1));
     log.logger().record(note("hello")).unwrap();
     wait("the event", || log.status().destinations[0].sent == 1);
     let seen = server.seen();
@@ -102,7 +102,7 @@ fn java_util_logger_resend_max_retries() {
             success()
         }
     });
-    let log = start(&server, |to| to);
+    let (_folder, log) = start(&server, |to| to);
     log.logger().record(note("hello")).unwrap();
     wait("the event", || log.status().destinations[0].sent == 1);
     assert_eq!(server.seen().len(), 11);
@@ -111,7 +111,7 @@ fn java_util_logger_resend_max_retries() {
 #[test]
 fn java_util_logger_batching() {
     let server = Http::new(None, |_, _| success());
-    let log = start(&server, |to| to.batch(3, 1 << 20).linger(LONG));
+    let (_folder, log) = start(&server, |to| to.batch(3, 1 << 20).linger(LONG));
     for text in ["one", "two", "three"] {
         log.logger().record(note(text)).unwrap();
     }
@@ -128,7 +128,7 @@ fn java_util_logger_batching() {
 fn java_util_logger_batching_default_size() {
     // Differs: the default is 1 MiB instead of 10 KiB.
     let server = Http::new(None, |_, _| success());
-    let log = start(&server, |to| to.queue(100_000, 1 << 26));
+    let (_folder, log) = start(&server, |to| to.queue(100_000, 1 << 26));
     let text: &'static str = String::leak("x".repeat(4000));
     for _ in 0..1000 {
         log.logger().record(note(text)).unwrap();

@@ -476,7 +476,7 @@ fn decision_value(
         .iter()
         .map(|(name, revision)| (up_to(name.as_str(), 256).to_owned(), text(revision)))
         .collect();
-    let shown = members([
+    let shown = [
         ("path", decision.path.as_ref().map(text)),
         (
             "policies",
@@ -488,7 +488,7 @@ fn decision_value(
         ),
         ("reasons", list(&decision.reasons)),
         ("obligations", list(&decision.obligations)),
-    ]);
+    ];
     let private = [
         ("subject", decision.subject.as_ref().map(party)),
         ("action", decision.action.as_ref().map(text)),
@@ -502,10 +502,13 @@ fn decision_value(
     intake.note_removed(&masked.0, masked.1, true);
     let mut taken = Map::new();
     taken.insert("effect".to_owned(), decision.effect.as_str().into());
-    if let Some(Value::Object(shown)) =
-        intake.take(&mut vec!["decision"], &shown, false, LONGEST_ID)
-    {
-        taken.extend(shown);
+    // Each member is taken by itself, because a mask or hash for `/decision` replaces the value
+    // that it's applied to with a text, and the effect stays in any case.
+    for (name, value) in shown {
+        let Some(value) = value else { continue };
+        if let Some(value) = intake.take(&mut vec!["decision", name], &value, false, LONGEST_ID) {
+            taken.insert(name.to_owned(), value);
+        }
     }
     let mut add = |name: &'static str, value: &Value, longest: usize| {
         if let Some(value) = intake.take(&mut vec!["decision", name], value, true, longest) {

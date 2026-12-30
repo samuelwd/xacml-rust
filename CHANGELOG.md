@@ -2,6 +2,24 @@
 
 This project uses [Semantic Versioning](https://semver.org). Before version 1.0, a minor version can break the API.
 
+## 0.2.0
+
+- **Breaking:** A `<Function>` or `<VariableReference>` in a policy, or an `<AttributesReference>` in a request, that contains an element or text is refused with a syntax error, as the XACML schema requires. Before, the content was ignored.
+- **Breaking:** `anyURI-substring` is `Indeterminate` if the host of the result is in brackets but isn't an IPv6 address, such as `http://[x:y]/`, `http://[fe80::1%25eth0]/`, or `http://[v1.x]/`. RFC 2732, to which XACML 3.0 refers, allows only an IPv6 address there.
+- **Breaking:** An XPath expression without an `<XPathVersion>` can't have white space around the target of a processing instruction, as in `processing-instruction(' go ')`. XPath 1.0 and 2.0 give different results for it.
+- **Breaking:** The identifier of a `CustomFunction` or `CustomDataType`, and `FUNCTION_PREFIX`, must start with a valid URI scheme. Before, `:name` and `1a:name` were accepted.
+- **Breaking:** JSON requests: a `Prefix` in the `Namespaces` of an `xpathExpression` must be a valid XML namespace prefix. Before, names such as `a b`, `1`, and `p:q` were accepted.
+- The XPath 1.0 `namespace` axis includes a default namespace that the top element of `<Content>` declares with white space before the `=`, such as `xmlns = "urn:example"`. Before, it was missing if no name used it.
+- The XPath 2.0 function `avg` keeps the sign of negative zero, as `sum` does.
+- JSON requests: `Content` in Base64 can start with a processing instruction such as `<?xml-stylesheet encoding="UTF-16"?>`. Before, this was read as the encoding of the document, and the request was refused.
+- The step budget counts the whole length of a `base64Binary` value in a result. Before, up to 4 characters of each value weren't counted.
+- `xacml-rust-server`: the audit log's record of the start lists every setting that was given. Before, a setting whose value is `false` was missing even if it isn't a switch, such as a policy file with that name.
+- The documentation of `PolicyFolder` says how to call it from another `PolicyProvider`.
+- `xacml-rust-server` uses audit-log 0.3.0:
+  - **Breaking:** The audit log format `opa` has no `input` if the input was left out of the record, as in OPA. `erased` names it, and the subject, action, and resource are under `audit_log`. Before, `input` had the subject, action, and resource.
+  - Records for Splunk no longer count as sent because of an unreadable acknowledgment, or one for another record with the same ID.
+  - Syslog with a timeout of one second or less delivers records again after the receiver closed several connections in a row.
+
 ## 0.1.2
 
 - `xacml-rust-server` uses audit-log 0.2.1. A local syslog socket that fails partway through a batch no longer loses records of the audit log.

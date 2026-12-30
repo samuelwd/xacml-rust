@@ -13,7 +13,7 @@ mod evaluate;
 mod functions;
 mod number;
 mod operate;
-mod parse;
+pub(crate) mod parse;
 mod syntax;
 mod value;
 
@@ -26,6 +26,7 @@ use crate::content::Content;
 use crate::error::{Failure, Status};
 use crate::names::Parts;
 use crate::text::Text;
+use crate::value::trim;
 
 pub(crate) use self::syntax::Version;
 
@@ -144,13 +145,16 @@ impl XPath {
 }
 
 /// Returns whether a path is accepted without an XPath version, because it means the
-/// same in XPath 1.0 and 2.0. Such a path has no namespace axis, and each of its
-/// predicates is a position, another such path, or a comparison by `=` of such a
-/// path with a string literal. Other paths can also mean the same, but aren't
-/// recognized.
+/// same in XPath 1.0 and 2.0. Such a path has no namespace axis, and no white space
+/// around the target of a `processing-instruction()`, because only XPath 2.0
+/// removes it (erratum XP.E19). Each of its predicates is a position, another such
+/// path, or a comparison by `=` of such a path with a string literal. Other paths
+/// can also mean the same, but aren't recognized.
 fn is_alike(path: &Path) -> bool {
     path.steps.iter().all(|step| {
+        let is_trimmed = |target: &Text| trim(target).len() == target.len();
         step.axis != Axis::Namespace
+            && !matches!(&step.test, Test::Instruction(Some(target)) if !is_trimmed(target))
             && step.predicates.iter().all(|predicate| match predicate {
                 Predicate::Position(_) => true,
                 Predicate::Exists(path) | Predicate::Equals(path, _) => is_alike(path),

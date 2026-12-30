@@ -112,7 +112,7 @@ fn a_decision_is_recorded_with_who_asked_and_why() {
     let id = answer.header("decision-id").expect("an ID");
     // The ID is a random UUID: version 4, with the variant of RFC 9562.
     assert_eq!((id.len(), &id[14..15]), (36, "4"), "{id}");
-    assert!(matches!(id.as_bytes()[19], b'8'..=b'b'), "{id}");
+    assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'), "{id}");
     let record = &decided(&log, 1)[0];
     assert_eq!(record["id"], id);
     assert_eq!(record["actor"], json!({"kind": "token", "id": "shop"}), "{record}");

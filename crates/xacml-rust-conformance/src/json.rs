@@ -6,7 +6,7 @@ use serde_json::Value as Json;
 use xacml_rust::testing::{compare_with_json, request_as_json};
 use xacml_rust::{DataType, Decision, Limits, Outcome, Pdp, Request, Response, StatusCode, Value};
 
-use crate::answer::{Answer, Single};
+use crate::answer::{Answer, Single, quoted};
 use crate::suite::Case;
 
 /// Styles for writing the request: with no alternative notation, with all of
@@ -92,21 +92,26 @@ impl Answer {
     }
 }
 
-/// Returns a member that is a string, or `-` if there is none, as the XML
-/// reader does for a missing attribute.
-fn text<'a>(object: &'a Json, name: &str) -> &'a str {
-    object.get(name).and_then(Json::as_str).unwrap_or("-")
+/// Returns a member that is a string.
+fn text<'a>(object: &'a Json, name: &str) -> Option<&'a str> {
+    object.get(name).and_then(Json::as_str)
+}
+
+/// Returns a member in the form that the XML reader gives an attribute.
+fn shown(object: &Json, name: &str) -> String {
+    quoted(text(object, name))
 }
 
 fn list<'a>(object: &'a Json, name: &str) -> impl Iterator<Item = &'a Json> {
     object.get(name).and_then(Json::as_array).into_iter().flatten()
 }
 
-fn value(value: &Json, uri: &str) -> Result<String, String> {
+fn value(value: &Json, uri: Option<&str>) -> Result<String, String> {
+    let uri = uri.ok_or("a value with no DataType")?;
     let data_type = DataType::from_uri(uri).ok_or_else(|| format!("the data type {uri}"))?;
     let text = match (value, data_type) {
         (Json::Object(_), DataType::XPathExpression) => {
-            return Ok(format!("xpath({}):{}", text(value, "XPathCategory"), text(value, "XPath")));
+            return Ok(format!("xpath({}):{}", shown(value, "XPathCategory"), shown(value, "XPath")));
         }
         (Json::Number(number), DataType::Integer | DataType::Double) => number.to_string(),
         (Json::Bool(truth), DataType::Boolean) => truth.to_string(),
@@ -117,7 +122,7 @@ fn value(value: &Json, uri: &str) -> Result<String, String> {
         _ => return Err(format!("{value} for the type {uri}")),
     };
     let canonical = Value::parse(data_type, &text).map_err(|error| error.to_string())?;
-    Ok(format!("{data_type:?}:{canonical}"))
+    Ok(format!("{data_type:?}:{:?}", canonical.to_string()))
 }
 
 fn duties(result: &Json, name: &str) -> Result<Vec<String>, String> {
@@ -125,12 +130,12 @@ fn duties(result: &Json, name: &str) -> Result<Vec<String>, String> {
     for duty in list(result, name) {
         let mut assignments = Vec::new();
         for one in list(duty, "AttributeAssignment") {
-            let names = ["AttributeId", "Category", "Issuer"].map(|name| text(one, name)).join(" ");
+            let names = ["AttributeId", "Category", "Issuer"].map(|name| shown(one, name)).join(" ");
             let value = value(one.get("Value").ok_or("an assignment with no value")?, text(one, "DataType"))?;
             assignments.push(format!("{names} = {value}"));
         }
         assignments.sort();
-        found.push(format!("{} {{{}}}", text(duty, "Id"), assignments.join(", ")));
+        found.push(format!("{} {{{}}}", shown(duty, "Id"), assignments.join(", ")));
     }
     found.sort();
     Ok(found)
@@ -140,7 +145,8 @@ fn single(result: &Json) -> Result<Single, String> {
     let mut attributes = Vec::new();
     for group in list(result, "Category") {
         for given in list(group, "Attribute") {
-            let (category, id, issuer) = (text(group, "CategoryId"), text(given, "AttributeId"), text(given, "Issuer"));
+            let (category, id, issuer) =
+                (shown(group, "CategoryId"), shown(given, "AttributeId"), shown(given, "Issuer"));
             for one in list(given, "Value") {
                 attributes.push(format!("{category} {id} {issuer} = {}", value(one, text(given, "DataType"))?));
             }
@@ -150,14 +156,14 @@ fn single(result: &Json) -> Result<Single, String> {
     let mut policies = Vec::new();
     for name in ["PolicyIdReference", "PolicySetIdReference"] {
         for policy in result.get("PolicyIdentifierList").into_iter().flat_map(|policies| list(policies, name)) {
-            policies.push(format!("{name} {} {}", text(policy, "Id"), text(policy, "Version")));
+            policies.push(format!("{name} {} {}", shown(policy, "Id"), shown(policy, "Version")));
         }
     }
     policies.sort();
     let status = result.pointer("/Status/StatusCode").ok_or("a result with no status code")?;
     Ok(Single {
-        decision: text(result, "Decision").to_owned(),
-        status: text(status, "Value").to_owned(),
+        decision: text(result, "Decision").ok_or("a result with no decision")?.to_owned(),
+        status: shown(status, "Value"),
         attributes,
         obligations: duties(result, "Obligations")?,
         advice: duties(result, "AssociatedAdvice")?,

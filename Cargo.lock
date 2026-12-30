@@ -73,7 +73,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audit-log"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "hmac",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "xacml-rust"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "base64",
  "libc",
@@ -1533,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "xacml-rust-conformance"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "roxmltree",
  "serde_json",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "xacml-rust-server"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "audit-log",
  "authzen-rust",

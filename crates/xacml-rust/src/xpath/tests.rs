@@ -862,9 +862,17 @@ fn namespaces_from_around_the_content() {
         // uses it.
         (r#"<Content xmlns:p="urn:p"><a xmlns:p="urn:p"><b/></a></Content>"#, "n 2.0"),
         (r#"<Content xmlns:p="urn:p"><a><b xmlns:p="urn:other" p:c=""/></a></Content>"#, "n 2.0"),
+        // White space around the "=" makes no difference, also if no name uses the
+        // default namespace (XML 1.0, 2.3).
+        (r#"<Content><p:a xmlns:p="urn:p" xmlns="urn:d"><b xmlns:b="urn:b"/></p:a></Content>"#, "n 4.0"),
+        (r#"<Content><p:a xmlns:p="urn:p" xmlns = "urn:d"><p:b/></p:a></Content>"#, "n 3.0"),
+        ("<Content><p:a xmlns\n=\t'urn:d' xmlns:p='urn:p'><p:b/></p:a></Content>", "n 3.0"),
+        // Text that has no "=" after `xmlns` isn't a declaration.
+        (r#"<Content xmlns="urn:d"><p:a xmlns:p="urn:p" c="xmlns"><p:b/></p:a></Content>"#, "n 2.0"),
     ] {
         let document = Content::read(roxmltree::Document::parse(xml).unwrap().root_element()).unwrap();
-        let found = evaluate(Version::One, "count(//b/namespace::*)", &document, 0, &Budget::new(1000));
+        let found =
+            evaluate(Version::One, "count(//*[local-name()='b']/namespace::*)", &document, 0, &Budget::new(1000));
         assert_eq!(found, count, "{xml}");
     }
 }
@@ -936,6 +944,12 @@ fn what_only_xpath_2_has() {
             ("max((1, number('NaN')))", "n NaN"),
             ("avg((1, 2))", "d 1.5"),
             ("avg(//@n[. < 3])", "n 1.5"),
+            // The average is the sum divided by the count, and the sum of a single
+            // value is that value (functions, 15.4.2 and 15.4.5).
+            ("1 div sum(-0e0)", "n -inf"),
+            ("1 div avg(-0e0)", "n -inf"),
+            ("1 div avg((-0e0, -0e0))", "n -inf"),
+            ("1 div avg((-0e0, 0e0))", "n inf"),
             ("upper-case('stra\u{df}e')", "s STRASSE"),
             ("lower-case('ABC')", "s abc"),
             ("ends-with('abc', 'bc')", "b true"),
@@ -1001,6 +1015,19 @@ fn only_nodes_are_selected() {
 fn an_expression_with_no_version() {
     for text in ["//a", "a/b[1]/@c", "//a[b='c']/..", "/a[b[2]]", "ancestor::a[1]", "//comment()"] {
         assert!(parse(text, None).is_ok(), "{text}");
+    }
+    // XPath 2.0 removes white space around a target, and XPath 1.0 doesn't.
+    for text in ["//processing-instruction()", "//processing-instruction( 'go' )", "a[processing-instruction(\"go\")]"]
+    {
+        assert!(parse(text, None).is_ok(), "{text}");
+    }
+    for text in
+        ["//processing-instruction(' go ')", "processing-instruction('go\n')", "a[processing-instruction(' go')]"]
+    {
+        assert!(parse(text, None).is_err(), "{text}");
+        for version in [Version::One, Version::Two] {
+            assert!(parse(text, Some(version)).is_ok(), "{text}");
+        }
     }
     for text in ["//a[b=1]", "//a[last()]", "//a | //b", "(//a)[1]", "id('a')", "namespace::a", "a[namespace::b]"] {
         assert!(parse(text, None).is_err(), "{text}");

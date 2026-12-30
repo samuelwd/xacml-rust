@@ -28,14 +28,17 @@ pub(super) fn event(record: &Record, service: &Service, console: bool) -> Option
     );
 
     // An XACML or AuthZEN request has no input document, so its subject,
-    // action, and resource become the input.
-    let input = member("input").or_else(|| {
+    // action, and resource become the input. If the decision had an input that was
+    // left out, they're in `audit_log` instead, and `erased` names the input.
+    let input = if has_input(record) {
+        member("input")
+    } else {
         let asked = Object::default()
             .set_some("subject", member("subject"))
             .set_some("action", member("action"))
             .set_some("resource", member("resource"));
         (!asked.0.is_empty()).then_some(Value::Object(asked.0))
-    });
+    };
     let result = member("result").or_else(|| match record.text(&["decision", "effect"])? {
         "permit" => Some(true.into()),
         "deny" => Some(false.into()),
@@ -135,11 +138,13 @@ fn rest(record: &Record) -> Object {
     rest
 }
 
-/// Returns whether the record has the decision's input document, or lists the whole
-/// document in `withheld`.
+/// Returns whether the decision had an input document: the record has it, or lists the
+/// whole document in `withheld` or `cut`.
 fn has_input(record: &Record) -> bool {
     record.get(&["decision", "input"]).is_some()
-        || places(record, "withheld").any(|place| place == "/decision/input")
+        || ["withheld", "cut"]
+            .iter()
+            .any(|notes| places(record, notes).any(|place| place == "/decision/input"))
 }
 
 /// Returns OPA's name for a place in the record, or `None` if OPA's event has

@@ -56,7 +56,7 @@ const KNOWN: [&str; 9] = [
 ///
 /// fn describe(value: &Value) -> String {
 ///     match value {
-///         Value::String(team) if team.starts_with("pay") => format!("{} letters", team.len()),
+///         Value::String(team) if team.starts_with("pay") => format!("{} characters", team.chars().count()),
 ///         Value::String(team) => match team.as_str() {
 ///             "sales" => "the sales team".to_owned(),
 ///             other => format!("some team, {other}"),
@@ -65,7 +65,7 @@ const KNOWN: [&str; 9] = [
 ///     }
 /// }
 ///
-/// assert_eq!(describe(&Value::string("payments")), "8 letters");
+/// assert_eq!(describe(&Value::string("payments")), "8 characters");
 /// assert_eq!(describe(&Value::String("sales".into())), "the sales team");
 /// assert_eq!(describe(&Value::from(7)), "no team");
 ///

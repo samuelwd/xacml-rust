@@ -361,6 +361,15 @@ pub(crate) fn elements<'a, 'i>(node: Node<'a, 'i>) -> Result<Vec<Node<'a, 'i>>, 
     Ok(found)
 }
 
+/// Returns an error for an element that the schema defines as empty, if it has a
+/// child element, or text other than white space.
+pub(crate) fn no_children(node: Node<'_, '_>) -> Result<(), LoadError> {
+    match elements(node)?.is_empty() {
+        true => Ok(()),
+        false => Err(syntax(node, format!("<{}> holds an element", label(node)))),
+    }
+}
+
 /// Returns the value of an attribute without a namespace. The schema defines
 /// all attributes of XACML that way (`attributeFormDefault="unqualified"`). An
 /// attribute with a prefix is a different attribute even if it has the same

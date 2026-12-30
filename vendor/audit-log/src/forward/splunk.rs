@@ -2,6 +2,7 @@
 //! <https://help.splunk.com/en/splunk-enterprise/get-data-in/collect-http-event-data/format-events-for-http-event-collector>
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -71,11 +72,22 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// A batch that Splunk received but hasn't acknowledged yet.
 struct Pending {
     ack: u64,
-    first: RecordId,
-    records: usize,
+    /// The ID and the bytes of each record. An ID alone doesn't identify a record, because the
+    /// application can give two records the same one.
+    records: Vec<(RecordId, Arc<[u8]>)>,
     since: Instant,
     wait: Duration,
 }
+
+impl Pending {
+    fn is_for(&self, items: &[Item]) -> bool {
+        let own = self.records.iter().map(|(id, bytes)| (*id, &**bytes));
+        own.eq(items.iter().map(|item| (item.id(), item.bytes())))
+    }
+}
+
+/// The time that is kept for the last request before a timeout.
+const LAST_REQUEST: Duration = Duration::from_millis(100);
 
 pub(crate) struct Sender {
     client: Client,
@@ -128,10 +140,16 @@ impl Sender {
         let left = || end.saturating_duration_since(Instant::now());
         let path = format!("/services/collector/ack?channel={}", self.channel);
         while !left().is_zero() {
-            thread::sleep(pending.wait.min(left()));
+            // The wait ends early enough for one more request, even if the timeout is short.
+            let longest = left().saturating_sub(LAST_REQUEST.min(left() / 2));
+            let is_last = pending.wait >= longest;
+            thread::sleep(pending.wait.min(longest));
             pending.wait = (pending.wait * 2).min(Duration::from_secs(10));
+            let timeout = left();
+            if timeout.is_zero() {
+                break;
+            }
             let body = json!({"acks": [pending.ack]}).to_string().into_bytes();
-            let timeout = left().max(Duration::from_millis(100));
             match self
                 .client
                 .post(&path, "application/json", body, 1, timeout)
@@ -147,6 +165,9 @@ impl Sender {
             }
             if pending.since.elapsed() >= PATIENCE {
                 return Delivery::Again(Trouble::Unconfirmed, None);
+            }
+            if is_last {
+                break;
             }
         }
         self.pending = Some(pending);
@@ -175,11 +196,9 @@ impl Transport for Sender {
     }
 
     fn send(&mut self, items: &[Item], timeout: Duration) -> Delivery {
-        // The same number of records and the same first ID mean that this is the same batch again.
-        // Splunk has it, and only the acknowledgment is missing.
+        // If this is the same batch again, Splunk has it, and only the acknowledgment is missing.
         if let Some(pending) = self.pending.take()
-            && items.len() == pending.records
-            && items.first().map(Item::id) == Some(pending.first)
+            && pending.is_for(items)
         {
             return self.confirm(pending, timeout);
         }
@@ -229,14 +248,21 @@ impl Transport for Sender {
         let ack = [&body["ackId"], &body["ackID"]]
             .into_iter()
             .find(|ack| !ack.is_null());
-        let ack = ack.and_then(|ack| ack.as_u64().or_else(|| ack.as_str()?.parse().ok()));
-        let (Some(ack), Some(first)) = (ack, items.first()) else {
+        // Splunk only returns an ID if indexer acknowledgment is on for the token.
+        // <https://help.splunk.com/en/splunk-cloud-platform/get-started/get-data-in/10.5.2605/get-data-with-http-event-collector/about-http-event-collector-indexer-acknowledgment>
+        let Some(ack) = ack else {
             return Delivery::Taken;
         };
+        let Some(ack) = ack.as_u64().or_else(|| ack.as_str()?.parse().ok()) else {
+            // Without a usable ID, Splunk can't be asked whether it stored the records.
+            return Delivery::Again(Trouble::Answer, None);
+        };
+        let records = items
+            .iter()
+            .map(|item| (item.id(), Arc::clone(&item.bytes)));
         let pending = Pending {
             ack,
-            first: first.id(),
-            records: items.len(),
+            records: records.collect(),
             since: started,
             wait: Duration::from_millis(250),
         };
@@ -281,8 +307,7 @@ mod tests {
         sender.client.prepare().unwrap();
         sender.pending = Some(Pending {
             ack: 1,
-            first: item(1).id(),
-            records: 1,
+            records: vec![(item(1).id(), item(1).bytes)],
             since,
             wait: Duration::from_millis(1),
         });
@@ -316,5 +341,43 @@ mod tests {
         assert_eq!(sender.send(&[item(1)], time), unconfirmed);
         // The next attempt sends the record.
         assert_ne!(sender.send(&[item(1)], time), unconfirmed);
+    }
+
+    #[test]
+    fn a_record_with_the_id_of_an_unconfirmed_one_is_sent() {
+        let time = Duration::from_millis(100);
+        let unconfirmed = Delivery::Again(Trouble::Unconfirmed, None);
+        let mut sender = waiting(Instant::now());
+        // The application can give two records the same ID.
+        let other = Item {
+            bytes: b"{\"a\":1}".to_vec().into(),
+            ..item(1)
+        };
+        assert_ne!(sender.send(&[other], time), unconfirmed);
+    }
+
+    #[test]
+    fn waiting_for_an_acknowledgment_ends_in_time() {
+        // Connections succeed, but no request is answered.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        silent.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let time = Duration::from_millis(20);
+        // On a busy machine, an attempt can take longer, so only the quickest counts.
+        let attempt = || {
+            let mut sender = waiting(Instant::now());
+            sender.client = Client::new(Endpoint::new(&url), true);
+            sender.client.prepare().unwrap();
+            // The timeout is shorter than the wait before the first request.
+            sender.pending.as_mut().unwrap().wait = Duration::from_secs(1);
+            let begun = Instant::now();
+            let unconfirmed = Delivery::Again(Trouble::Unconfirmed, None);
+            assert_eq!(sender.send(&[item(1)], time), unconfirmed);
+            begun.elapsed()
+        };
+        let quickest = (0..20).map(|_| attempt()).min().unwrap();
+        assert!(quickest < Duration::from_millis(80), "{quickest:?}");
+        // The sender still asked for the acknowledgment.
+        assert!(silent.accept().is_ok());
     }
 }

@@ -246,33 +246,40 @@ def ask(version, wanted):
     return dict(zip(order, zip(*answers)))
 
 
+# This engine's answer if its step budget ended.
+STOPPED = "stopped"
+
+
 def alike(answer):
-    """Returns an answer in a normalized form for comparison. Leaves out the messages of
+    """Returns an answer as a list of normalized items for comparison. Leaves out the messages of
     errors, the digits of a decimal after the 15th decimal place, and the difference between
     the types integer and decimal."""
     if answer[0] in "!?":
-        return answer[0]
+        return [answer[0]]
 
     def part(text):
-        kind, _, rest = text.strip("()").partition(" ")
+        kind, _, rest = text.partition(" ")
         if kind == "n":
             return f"n {float(rest.replace('INF', 'inf'))!r}"
         if kind in ("i", "d") and rest:
             whole, _, fraction = rest.partition(".")
             return f"d {whole}.{fraction[:15]}" if fraction else f"d {whole}"
-        return text.strip("()")
+        return text
 
-    return "".join(part(text) for text in re.split(r"(?<=\))", answer))
+    # Only an answer of several items has parentheses around each item. An answer of one
+    # item starts with the letter of its kind.
+    items = answer[1:-1].split(")(") if answer[0] == "(" else [answer]
+    return [part(text) for text in items]
 
 
 def difference(answers):
     """Returns how this engine differs from Saxon, or `None` if they agree. The result has
-    this engine's error or "value", Saxon's error or "value", and a list that says whether
-    libxml2 agrees with this engine. The list is empty if libxml2 wasn't asked."""
+    this engine's error, "stopped" or "value", Saxon's error or "value", and a list that says
+    whether libxml2 agrees with this engine. The list is empty if libxml2 wasn't asked."""
     own, saxon = answers[:2]
     if alike(own) == alike(saxon):
         return None
-    ours = re.sub(r"\d+", "_", own) if own[0] == "!" else "value"
+    ours = re.sub(r"\d+", "_", own) if own[0] == "!" else own if own == STOPPED else "value"
     return ours, saxon.split(" ")[0] if saxon[0] in "!?" else "value", [alike(own) == alike(one) for one in answers[2:]]
 
 
@@ -373,6 +380,8 @@ def cause_1(text, value):
     own, saxon = value.both(text)
     if saxon[0] == "?":
         return NO_ANSWER
+    if own == STOPPED:
+        return None
     if "needs parentheses" in saxon:
         return CHAINED
     if saxon.startswith("!FORG") and "sum(" in text:
@@ -404,7 +413,8 @@ def cause_1(text, value):
 def reached(text, node, value):
     """Returns the cause if this engine has a value and Saxon has an error, or `None` if it's unknown."""
     begun = [(text[node.start:part.start], part.parts) for part in node.parts if part.kind == "predicate"]
-    if node.kind == "path":
+    # The path `/` has no steps.
+    if node.kind == "path" and node.parts:
         for index, step in enumerate(node.parts):
             begun += [(text[node.start:part.start], part.parts) for part in step.parts if part.kind == "predicate"]
             after = [part for part in node.parts[index + 1:index + 2] if part.kind != "step"]
@@ -464,6 +474,8 @@ def cause_2(text, value):
     root = parse(text)
     if saxon[0] == "?":
         return NO_ANSWER
+    if own == STOPPED:
+        return None
     if own[0] == "!":
         return raised(text, root, value)
     if saxon[0] == "!":

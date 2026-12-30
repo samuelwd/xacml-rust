@@ -8,6 +8,7 @@ use roxmltree::Node;
 
 use crate::error::LoadError;
 use crate::text::Text;
+use crate::value::SPACE;
 use crate::xml::{XML, elements, only_attributes, syntax};
 
 /// The name of a node, with the numbers of its namespace and its prefix.
@@ -133,7 +134,7 @@ impl Content {
             .namespaces()
             .filter(|one| match one.name() {
                 Some(prefix) => reader.prefix_number(prefix).is_some() || reader.declared.contains(prefix),
-                None => !one.uri().is_empty() && (reader.uses_default || tag.contains("xmlns=")),
+                None => !one.uri().is_empty() && (reader.uses_default || declares_default(tag)),
             })
             .map(declaration)
             .collect();
@@ -306,6 +307,13 @@ fn start_tag<'a>(element: Node<'a, '_>) -> &'a str {
 fn declared_in(tag: &str) -> impl Iterator<Item = &str> {
     let after = tag.match_indices(':').filter(|(at, _)| tag[..*at].ends_with("xmlns"));
     after.filter_map(|(at, _)| tag[at + 1..].split([' ', '\t', '\r', '\n', '=', ':']).next())
+}
+
+/// Returns whether a start tag seems to declare a default namespace. XML allows white space
+/// before the "=" (XML 1.0, 2.3). As in [`declared_in`], an attribute value can contain text
+/// that looks like a declaration.
+fn declares_default(tag: &str) -> bool {
+    tag.match_indices("xmlns").any(|(at, name)| tag[at + name.len()..].trim_start_matches(SPACE).starts_with('='))
 }
 
 struct Reader<'a> {

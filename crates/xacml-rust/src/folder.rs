@@ -62,6 +62,15 @@ const TRIES: usize = 5;
 /// reads the folder again. The text of the files in `references` stays in memory
 /// until then.
 ///
+/// # Calling it from your own provider
+///
+/// [`roots`](PolicyProvider::roots) reads the folder, and
+/// [`policy`](PolicyProvider::policy) returns policies from that read. If your own
+/// provider wraps a `PolicyFolder`, call its `roots` at the start of each build,
+/// even if you don't use the result. Otherwise, a reference is an error in the
+/// first build, and leads to a policy of an earlier build in later ones. Don't use
+/// one `PolicyFolder` in two builds at the same time.
+///
 /// # Updating files
 ///
 /// A mounted Kubernetes ConfigMap works: its files are links into a folder that is

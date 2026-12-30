@@ -187,7 +187,7 @@ With a `DataType`:
 | Order of `Category`, `AccessSubject`, and the other members | The order in the document is the order of `Request::groups`. |
 | `Content` | A string with a `<` is XML. Any other string is Base64 of an XML document in UTF-8, with padding and without line breaks. |
 | `XPathVersion` | Required if there's an `xpathExpression` |
-| `Namespaces` | Each prefix that the `XPath` uses must be declared, once, except `xml`. |
+| `Namespaces` | Each prefix that the `XPath` uses must be declared, once, except `xml`. A prefix must be a [valid name without a colon](https://www.w3.org/TR/xml-names/#NT-NCName). |
 
 These are a `SyntaxError`:
 
@@ -265,12 +265,12 @@ Errors go to standard error, one per line, as `file:line: message`. The line of 
 |---|---|
 | `Xml` | The document isn't well-formed XML, or has a DTD. |
 | `Limit` | A document, or all documents together, is over a [limit](#limits). |
-| `Syntax` | The document isn't a valid XACML 3.0 policy: for example, an unknown element or attribute, or a literal that isn't valid for its data type. Also returned for two `reference` policies with the same ID and equal versions (`1.0` and `01.0` are equal), and for no `root` or several without `combine_roots`. |
+| `Syntax` | The document isn't a valid XACML 3.0 policy: for example, an unknown element or attribute, an element or text in a place where the schema doesn't allow it, or a literal that isn't valid for its data type. Also returned for two `reference` policies with the same ID and equal versions (`1.0` and `01.0` are equal), and for no `root` or several without `combine_roots`. |
 | `Type` | Function arguments or data types in an expression don't match. |
 | `Unsupported` | The policy uses an unsupported function, data type, combining algorithm, or element, or an invalid or unsupported regular expression or XPath expression. |
 | `Reference` | A policy reference has no match, or is circular. |
 | `Provider` | The `PolicyProvider` returned an error, a policy with another ID or a version that the reference doesn't accept, or two different documents with the same ID and version. |
-| `Extension` | The identifier of a `CustomFunction` or `CustomDataType`, or the `FUNCTION_PREFIX`, isn't an absolute URI: it has no `:`, or has white space or control characters. Or the identifier is already in use. Also returned for a function whose data type wasn't added. |
+| `Extension` | The identifier of a `CustomFunction` or `CustomDataType`, or the `FUNCTION_PREFIX`, isn't an absolute URI: it doesn't start with a [scheme](https://www.rfc-editor.org/rfc/rfc3986#section-3.1) and `:`, or it has white space or control characters. Or the identifier is already in use. Also returned for a function whose data type wasn't added. |
 
 `LoadErrorKind` is `#[non_exhaustive]`, so a `match` needs a `_` arm.
 
@@ -314,7 +314,7 @@ All 17 data types of [section 10.2.7](https://docs.oasis-open.org/xacml/3.0/xacm
 
 ### `anyURI`
 
-White space and control characters are invalid. No other syntax is checked, except that the result of `anyURI-substring` must be a valid [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986) URI.
+White space and control characters are invalid. No other syntax is checked, except that the result of `anyURI-substring` must be a valid URI by [RFC 2396](https://www.rfc-editor.org/rfc/rfc2396) and [RFC 2732](https://www.rfc-editor.org/rfc/rfc2732), to which XACML 3.0 refers. A host in brackets must be an IPv6 address without a zone.
 
 ### `rfc822Name`
 
@@ -403,7 +403,7 @@ Supported in [`AttributeSelector`](https://docs.oasis-open.org/xacml/3.0/xacml-3
 |---|---|
 | `http://www.w3.org/TR/1999/REC-xpath-19991116` | All of [XPath 1.0](https://www.w3.org/TR/1999/REC-xpath-19991116/), except variables |
 | `http://www.w3.org/TR/2007/REC-xpath20-20070123` | A [part of XPath 2.0](#xpath-20) |
-| None | Expressions with the same result in both versions: paths on any axis but `namespace`, with the predicates `[2]`, `[path]`, and `[path='text']`. `AttributeSelector` and the XPath functions always need a version in a policy. |
+| None | Expressions with the same result in both versions: paths on any axis but `namespace`, with the predicates `[2]`, `[path]`, and `[path='text']`. The target in `processing-instruction('target')` can't have white space around it, because only XPath 2.0 ignores it. `AttributeSelector` and the XPath functions always need a version in a policy. |
 
 An expression that isn't supported in its version is a `LoadError` of kind `Unsupported`, and so is one that can't select nodes, such as `count(//order)` or `//order/string()`. In an XML request, it makes the decision `Indeterminate`.
 

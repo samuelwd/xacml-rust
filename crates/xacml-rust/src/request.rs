@@ -17,8 +17,8 @@ use crate::quick;
 use crate::text::Text;
 use crate::value::Value;
 use crate::xml::{
-    Limits, Namespaces, any_attributes, attribute, data_type, defaults, elements, fail, name, only_attributes, parse,
-    required, required_boolean, syntax, xml_id,
+    Limits, Namespaces, any_attributes, attribute, data_type, defaults, elements, fail, name, no_children,
+    only_attributes, parse, required, required_boolean, syntax, xml_id,
 };
 use crate::xpath::Version;
 
@@ -383,6 +383,7 @@ fn read_reference(node: Node<'_, '_>) -> Result<Vec<Text>, LoadError> {
         .map(|child| match name(child)? {
             "AttributesReference" => {
                 only_attributes(child, &["ReferenceId"])?;
+                no_children(child)?;
                 required(child, "ReferenceId").map(Text::from)
             }
             _ => Err(syntax(child, "an <AttributesReference> is expected")),

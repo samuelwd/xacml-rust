@@ -457,7 +457,8 @@ pub fn verify(
     }))
 }
 
-/// Reads the lines of a file, and never holds more than [`LONGEST_LINE`] bytes of a line.
+/// Reads the lines of a file, and never holds more than [`LONGEST_LINE`] bytes of a line and its
+/// line break.
 struct Lines {
     reader: BufReader<File>,
     line: Vec<u8>,
@@ -478,7 +479,7 @@ impl Lines {
 
     fn next(&mut self) -> io::Result<Option<Line<'_>>> {
         self.line.clear();
-        let limit = LONGEST_LINE as u64;
+        let limit = LONGEST_LINE as u64 + 1;
         let read = (&mut self.reader)
             .take(limit)
             .read_until(b'\n', &mut self.line)?;
@@ -489,11 +490,13 @@ impl Lines {
         if ended {
             self.line.pop();
         }
-        // A line that is too long is returned in pieces, which count as complete lines. A piece
-        // without a `chain` member at its end then fails with [`Problem::NoChain`].
+        // A line that is too long is returned in pieces, which count as complete lines. The pieces
+        // are empty, so that they fail with [`Problem::NoChain`]. The bytes of a piece could end in
+        // a valid `chain` member, and the missing line break after it wouldn't be found.
+        let too_long = !ended && read as u64 == limit;
         Ok(Some(Line {
-            bytes: &self.line,
-            ended: ended || read as u64 == limit,
+            bytes: if too_long { &[] } else { &self.line },
+            ended: ended || too_long,
         }))
     }
 }
@@ -557,5 +560,45 @@ mod tests {
         ] {
             assert_eq!(text.parse::<Checkpoint>(), Err(CheckpointError), "{text}");
         }
+    }
+
+    /// Returns a chained line of this many bytes, without its line break.
+    fn line_of(bytes: usize, last: &mut Checkpoint) -> Vec<u8> {
+        let made = |filler: usize, last: &mut Checkpoint| {
+            let mut out = Vec::new();
+            let record = format!("{{\"a\":\"{}\"}}", "x".repeat(filler));
+            append(&mut out, record.as_bytes(), last).unwrap();
+            out.pop();
+            out
+        };
+        let empty = made(0, &mut last.clone()).len();
+        made(bytes - empty, last)
+    }
+
+    #[test]
+    fn a_line_break_that_is_missing_after_the_longest_line_is_found() {
+        let name = format!("audit-log-longest-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let check = |parts: &[&[u8]]| {
+            std::fs::write(&path, parts.concat()).unwrap();
+            verify(&[&path], &[])
+        };
+        let problem = |parts: &[&[u8]]| match check(parts) {
+            Err(VerifyError::Broken { line, problem, .. }) => (line, problem),
+            other => panic!("{other:?}"),
+        };
+        for bytes in [LONGEST_LINE - 1, LONGEST_LINE] {
+            let mut last = Checkpoint::start();
+            let first = line_of(bytes, &mut last);
+            assert_eq!(first.len(), bytes);
+            let second = line_of(300, &mut last);
+            let whole: [&[u8]; 4] = [&first, b"\n", &second, b"\n"];
+            assert_eq!(check(&whole).unwrap().unwrap().lines, 2);
+            assert_eq!(problem(&[&first]), (1, Problem::Unfinished));
+            assert_eq!(problem(&[&first, &second, b"\n"]), (1, Problem::NoChain));
+        }
+        let long = line_of(LONGEST_LINE + 1, &mut Checkpoint::start());
+        assert_eq!(problem(&[&long, b"\n"]), (1, Problem::NoChain));
+        std::fs::remove_file(path).unwrap();
     }
 }

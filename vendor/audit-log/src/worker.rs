@@ -181,8 +181,9 @@ impl Worker {
         if full && !self.repeated.contains_key(&key) {
             // The table is full. Failures with a new key are counted together by type, so a
             // caller who uses many names can't fill the memory. Other events are written one
-            // by one, so a flood of failures can't hide a success.
-            if event.outcome != Outcome::Failure {
+            // by one, so a flood of failures can't hide a success. So are events whose type
+            // isn't in the catalog, because there can be any number of such types.
+            if event.outcome != Outcome::Failure || !self.shared.is_declared(event) {
                 return true;
             }
             stands_for = Event::new(event.kind.clone()).outcome(event.outcome);

@@ -60,7 +60,10 @@ cp "$here/rsyslog.conf" "$here/syslog-ng.conf" "$here/collector.yaml" "$folder"
 chmod 777 "$folder"
 chmod 644 "$folder"/*
 
+# Without the setting for the disk, Elasticsearch takes no records on a machine whose disk is nearly
+# full.
 start elasticsearch 9200 2g -e discovery.type=single-node -e xpack.security.enabled=false \
+  -e cluster.routing.allocation.disk.threshold_enabled=false \
   -e "ES_JAVA_OPTS=-Xms512m -Xmx512m" docker.elastic.co/elasticsearch/elasticsearch:9.6.0
 export AUDIT_LOG_ELASTICSEARCH=http://127.0.0.1:$port
 start collector 4318 512m --user "$(id -u)" otel/opentelemetry-collector-contrib:0.167.0 --config /live/collector.yaml

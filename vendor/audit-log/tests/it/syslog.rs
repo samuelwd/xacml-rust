@@ -409,6 +409,11 @@ fn a_record_from_a_spool_that_is_too_long_now_is_refused() {
 
 #[test]
 fn a_message_over_which_the_receiver_ends_the_connection_holds_up_no_other() {
+    poisoned_message(|to| to);
+}
+
+/// Sends a message over which the receiver ends each connection, among others.
+fn poisoned_message(change: impl Fn(Destination) -> Destination) {
     let seen = Seen::default();
     let list = Arc::clone(&seen);
     // A receiver that gets a message above its limit does the same: it stops reading and
@@ -423,7 +428,7 @@ fn a_message_over_which_the_receiver_ends_the_connection_holds_up_no_other() {
         }
     });
     let destination = Destination::syslog(Syslog::tcp(address.to_string()));
-    let log = start(destination.linger(Duration::from_millis(100)));
+    let log = start(change(destination.linger(Duration::from_millis(100))));
     for number in 0..10 {
         let event = match number {
             4 => event(4).detail("note", "poison"),
@@ -543,6 +548,11 @@ fn a_message_that_failed_alone_is_told_at_the_end() {
 
 #[test]
 fn a_message_that_failed_alone_arrives_after_an_outage_though_nothing_follows() {
+    lone_message_after_an_outage(|to| to);
+}
+
+/// Sends one message during an outage behind a load balancer, and waits until it arrives.
+fn lone_message_after_an_outage(change: impl Fn(Destination) -> Destination) {
     let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let is_down = Arc::clone(&down);
     let seen = Seen::default();
@@ -556,7 +566,9 @@ fn a_message_that_failed_alone_arrives_after_an_outage_though_nothing_follows() 
         let read = Arc::clone(&read);
         std::thread::spawn(move || read(Box::new(stream)));
     });
-    let log = start(Destination::syslog(Syslog::tcp(address.to_string())));
+    let log = start(change(Destination::syslog(Syslog::tcp(
+        address.to_string(),
+    ))));
     log.logger().record(event(1)).unwrap();
     // This is long enough for the search to end with the only message.
     std::thread::sleep(Duration::from_secs(5));
@@ -598,4 +610,19 @@ fn after_an_outage_it_is_as_quick_as_before() {
     });
     let quickest = quickest.min().unwrap();
     assert!(quickest < Duration::from_millis(500), "{quickest:?}");
+}
+
+/// Tests that the search for a message that ends connections, and the retries of the messages
+/// that failed alone, also work if the timeout is shorter than they take.
+#[test]
+fn a_short_timeout_does_not_stop_the_search() {
+    std::thread::scope(|scope| {
+        for millis in [50, 400, 700, 1000] {
+            scope.spawn(move || {
+                let time = Duration::from_millis(millis);
+                lone_message_after_an_outage(|to| to.timeout(time));
+                poisoned_message(|to| to.timeout(time));
+            });
+        }
+    });
 }

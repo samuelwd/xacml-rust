@@ -237,3 +237,35 @@ fn a_notice_that_the_receiver_refuses_is_untold_again() {
     let left = log.shutdown(LONG);
     assert_eq!((left.records, left.untold), (0, 50));
 }
+
+/// Tests that types outside the catalog, of which there can be any number, take no room once
+/// the table of repeated events is full.
+#[test]
+fn undeclared_types_are_not_counted_when_the_table_is_full() {
+    let gate = Gate::default();
+    let log = log(Destination::writer(gate.clone()));
+    let come = |kind: &'static str, name: String| {
+        let event = Event::new(kind)
+            .actor(Party::new("user", name))
+            .outcome(Outcome::Failure)
+            .repeats();
+        log.logger().record(event).is_ok()
+    };
+    for number in 0..1024 {
+        assert!(come("door.lock.refuse", format!("eve-{number}")));
+    }
+    for _ in 0..3 {
+        assert!(!come("no.such.type", "eve".to_owned()));
+        assert!(come("door.lock.refuse", "mallory".to_owned()));
+    }
+    log.shutdown(LONG);
+    let written = gate.records();
+    // Returns the counts in the records of a type, after the first `skipped` of them.
+    let counts = |kind: &str, skipped| -> Vec<Option<u64>> {
+        let of = |record: &&Value| record["type"] == kind;
+        let found = written.iter().filter(of).skip(skipped);
+        found.map(|record| record["count"].as_u64()).collect()
+    };
+    assert_eq!(counts("audit_log.type.refuse", 0), [None; 3]);
+    assert_eq!(counts("door.lock.refuse", 1024), [None, Some(2)]);
+}

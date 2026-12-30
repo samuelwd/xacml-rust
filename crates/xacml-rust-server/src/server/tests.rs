@@ -4,6 +4,7 @@ use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -137,7 +138,8 @@ async fn one_request_to_reload_is_served_at_a_time() {
     let (_stop, stopped) = watch::channel(false);
     // With only one place, a second connection displaces the first, unless the first waits for a
     // reload.
-    tokio::spawn(listen(Arc::clone(&server), Side::Admin, listener, Connections::new(1, None, 1), stopped));
+    let connections = Connections::new(1, None, 1);
+    tokio::spawn(listen(Arc::clone(&server), Side::Admin, listener, Arc::clone(&connections), stopped));
     let reload = move || tokio::task::spawn_blocking(move || post(address, "/reload", "text/plain", ""));
     let running = Arc::clone(&server.reloading).lock_owned().await;
     assert!(reload().await.unwrap().starts_with(&text(409)));
@@ -145,12 +147,14 @@ async fn one_request_to_reload_is_served_at_a_time() {
     // Holding the loads of the part has the same effect as a load that runs.
     let hold = server.loads[0].hold().await;
     let waits = reload();
-    // The request clones the lock before trying to acquire it. The count shows that the request
-    // has a reference, but doesn't establish that the connection is protected yet.
-    while Arc::strong_count(&server.reloading) == 1 {
-        assert!(!waits.is_finished(), "it didn't wait");
-        tokio::task::yield_now().await;
-    }
+    // Until the request has the turn to reload, a new connection could displace its connection.
+    let is_protected = async {
+        while connections.protected() == 0 {
+            assert!(!waits.is_finished(), "it didn't wait");
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), is_protected).await.expect("a protected connection");
     tokio::task::spawn_blocking(move || {
         let mut second = TcpStream::connect(address).unwrap();
         let _ = second.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n");

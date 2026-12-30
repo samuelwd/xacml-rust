@@ -493,6 +493,11 @@ fn content_is_xml_or_base64() {
     for other in ["encoding=\"ISO-8859-1\"", "encoding='UTF-16'", "encoding = \"\u{e9}\"", "encoding", "encoding="] {
         assert_eq!(decide(&encode(declared(other).as_bytes())), unsupported, "{other}");
     }
+    // Only `<?xml` followed by white space is a declaration. This is a processing
+    // instruction with another name (XML 1.0, 2.6 and 2.8).
+    let styled = format!("<?xml-stylesheet href='a' encoding='UTF-16'?>{}", xml.split_once("?>").unwrap().1);
+    assert_eq!(decide(&styled), (Decision::Permit, StatusCode::Ok));
+    assert_eq!(decide(&encode(styled.as_bytes())), (Decision::Permit, StatusCode::Ok));
     let utf_16: Vec<u8> = format!("\u{feff}{xml}").encode_utf16().flat_map(u16::to_le_bytes).collect();
     assert_eq!(decide(&encode(&utf_16)), unsupported);
     assert_eq!(decide(&encode(b"<a>\xe9</a>")), unsupported);
@@ -514,6 +519,13 @@ fn the_namespaces_of_an_xpath_are_as_in_xml() {
     assert_eq!(value(&format!("{a},{xml}")), Ok(()));
     assert_eq!(value(&format!(r#"{a},{{"Prefix":"b","Namespace":"urn:a"}},{{"Namespace":""}}"#)), Ok(()));
     let syntax = Err(StatusCode::SyntaxError);
+    // A prefix is a name without a colon (Namespaces in XML 1.0, 3 and 4).
+    for prefix in ["_x", "\u{e9}", "a-b.1", "XML", "xmla"] {
+        assert_eq!(value(&format!(r#"{a},{{"Prefix":"{prefix}","Namespace":"urn:b"}}"#)), Ok(()), "{prefix}");
+    }
+    for prefix in ["a b", " b", "1", "p:q", ":", "-a", ".a", "a/b", "b=\\\"x\\\" c", "\u{d7}"] {
+        assert_eq!(value(&format!(r#"{a},{{"Prefix":"{prefix}","Namespace":"urn:b"}}"#)), syntax, "{prefix}");
+    }
     for wrong in [
         a.to_owned(),
         r#"{"Namespace":"urn:a"},{"Namespace":"urn:b"}"#.into(),

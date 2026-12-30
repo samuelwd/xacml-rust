@@ -37,6 +37,8 @@ use crate::{Delivery, Fate, Format, Item, Service, Severity, Transport, Trouble}
 /// retried over a separate connection. A message is given up and counted as dropped after it has
 /// failed alone eight times, if other messages arrived after each failure. No message is given up
 /// during an outage. Messages that are still being retried at the shutdown count as dropped too.
+/// During this search, a request can take up to about two seconds, even if the
+/// [`timeout`](crate::Destination::timeout) is shorter.
 ///
 /// ```
 /// use audit_log::{Destination, Syslog};
@@ -203,6 +205,10 @@ impl Sent {
 const SOON: u32 = 2;
 /// How long a connection must stay open after a message to show that the message doesn't end it.
 const PROOF: Duration = Duration::from_millis(500);
+/// How long a call can take at least while the sender searches for the message that ends
+/// connections or retries those that failed alone. Each step waits for [`PROOF`], so with a shorter
+/// timeout, no step would ever begin.
+const SEARCH: Duration = Duration::from_millis(1500);
 
 /// The most bytes that are kept to be sent again, and how long they're kept. The last batch is kept
 /// even if it alone has more bytes.
@@ -232,6 +238,9 @@ pub(crate) struct Sender {
     at_once: usize,
     /// The number of records that were reported as taken and have been given up since.
     lost: u64,
+    /// The longest timeout of a call so far. It's the configured one, unless the log was already
+    /// shutting down at the first call.
+    timeout: Duration,
 }
 
 /// Returns a field of the header: printable ASCII without spaces, or `-` if the text is empty.
@@ -277,7 +286,22 @@ impl Sender {
             suspects: Vec::new(),
             at_once: 1,
             lost: 0,
+            timeout: Duration::ZERO,
         }
+    }
+
+    /// Returns whether connections end early, or messages that failed alone are retried.
+    fn is_careful(&self) -> bool {
+        self.ended > 0 || self.searching || !self.suspects.is_empty()
+    }
+
+    /// Returns when a call with this timeout must end. If the configured timeout is too short for
+    /// a search, that's up to [`SEARCH`] from now. If only the shutdown makes the timeout short, it
+    /// isn't extended, so that the last records don't have to wait for a search.
+    fn end(&mut self, timeout: Duration) -> Instant {
+        self.timeout = self.timeout.max(timeout);
+        let extends = self.timeout < SEARCH && self.is_careful();
+        after(if extends { SEARCH } else { timeout })
     }
 
     pub(crate) fn message(&self, item: &Item, out: &mut Vec<u8>) {
@@ -529,10 +553,10 @@ impl Transport for Sender {
     }
 
     fn send(&mut self, items: &[Item], timeout: Duration) -> Delivery {
-        let end = after(timeout);
         self.pause = None;
         self.look();
-        let careful = self.ended > 0 || self.searching || !self.suspects.is_empty();
+        let careful = self.is_careful();
+        let end = self.end(timeout);
         if let Err(trouble) = self.ready(timeout, end) {
             return Delivery::Again(trouble, None);
         }
@@ -600,7 +624,8 @@ impl Transport for Sender {
             None => Duration::from_secs(1),
         };
         self.further = false;
-        let ready = self.ready(timeout, after(timeout));
+        let end = self.end(timeout);
+        let ready = self.ready(timeout, end);
         let waits = ready.is_err() && !self.further;
         self.pause = waits.then(|| (after(wait), wait));
         ready

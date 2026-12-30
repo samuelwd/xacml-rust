@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::net::Ipv6Addr;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -184,35 +185,31 @@ fn valid_uri(text: &str) -> bool {
 }
 
 /// Returns whether a text that [`valid_uri`] accepts also follows the main
-/// syntax rules of RFC 3986. This is for functions that create a new URI from a
-/// part of another one. A character that isn't allowed in a URI counts as
-/// escaped, as in XML Schema (part 2, 3.2.17). IPv6 addresses and user
-/// information aren't fully checked.
+/// syntax rules of RFC 2396, changed by RFC 2732, to which the core specification
+/// refers. This is for functions that create a new URI from a part of another
+/// one. A character that isn't allowed in a URI counts as escaped, as in XML
+/// Schema (part 2, 3.2.17). User information isn't fully checked.
 pub(crate) fn is_well_formed_uri(text: &str) -> bool {
     let (rest, fragment) = text.split_once('#').unwrap_or((text, ""));
     let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
     // The text starts with a scheme, or its first segment has no colon (4.2).
     let rest = match rest.split_once('/').map_or(rest, |(first, _)| first).split_once(':') {
-        Some((scheme, _)) => {
-            let letters = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
-            if !scheme.starts_with(|c: char| c.is_ascii_alphabetic()) || !scheme.chars().all(letters) {
-                return false;
-            }
-            &rest[scheme.len() + 1..]
-        }
+        Some((scheme, _)) if is_scheme(scheme) => &rest[scheme.len() + 1..],
+        Some(_) => return false,
         None => rest,
     };
     let (authority, path) = match rest.strip_prefix("//") {
         Some(rest) => rest.split_at(rest.find('/').unwrap_or(rest.len())),
         None => ("", rest),
     };
-    // Brackets are only for IPv6 addresses and those of future versions
-    // (3.2.2).
+    // Brackets are only for an IPv6 address. The core specification refers to RFC
+    // 2732 for them, whose section 3 has neither the zones nor the `IPvFuture` of
+    // later RFCs.
     let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     let (host, port) = match host.strip_prefix('[') {
         Some(host) => {
             let Some((host, port)) = host.split_once(']') else { return false };
-            if !(host.contains(':') || is_future_address(host)) || !(port.is_empty() || port.starts_with(':')) {
+            if host.parse::<Ipv6Addr>().is_err() || !(port.is_empty() || port.starts_with(':')) {
                 return false;
             }
             (host, port.strip_prefix(':').unwrap_or(""))
@@ -229,15 +226,11 @@ pub(crate) fn is_well_formed_uri(text: &str) -> bool {
         && escaped(text)
 }
 
-/// `IPvFuture` of RFC 3986, 3.2.2: `v`, a hexadecimal version number, a dot,
-/// and the address in the format of that version.
-fn is_future_address(host: &str) -> bool {
-    let Some((version, address)) = host.strip_prefix(['v', 'V']).and_then(|rest| rest.split_once('.')) else {
-        return false;
-    };
-    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:".contains(&byte);
-    let is_hexadecimal = !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_hexdigit());
-    is_hexadecimal && !address.is_empty() && address.bytes().all(is_plain)
+/// Returns whether the text is the scheme of an absolute URI: a letter, and then
+/// letters, digits, `+`, `-`, and `.` (RFC 2396 and RFC 3986, both in 3.1).
+pub(crate) fn is_scheme(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 impl Value {
@@ -474,7 +467,7 @@ impl Value {
                 escaped_length(&path.text) + escaped_length(&path.category) + namespaces.sum::<usize>()
             }
             Value::HexBinary(bytes) => 2 * bytes.len(),
-            Value::Base64Binary(bytes) => bytes.len() / 3 * 4,
+            Value::Base64Binary(bytes) => bytes.len().div_ceil(3) * 4,
             Value::Integer(value) => value.digits().unwrap_or(LONGEST_MADE),
             Value::Custom(value) => escaped_length(&value.to_string()),
             value => value.as_text().map_or(LONGEST_MADE, |text| escaped_length(text)),
@@ -581,6 +574,11 @@ mod tests {
             (DataType::DateTime, "-999998-12-30T23:59:59.123456789"),
             (DataType::DayTimeDuration, "-P106751991167299DT23H59M59.123456789S"),
             (DataType::YearMonthDuration, "-P768614336404564650Y7M"),
+            (DataType::HexBinary, "0FB7"),
+            (DataType::Base64Binary, "aA=="),
+            (DataType::Base64Binary, "aGk="),
+            (DataType::Base64Binary, "aGkh"),
+            (DataType::Base64Binary, "aGkhIQ=="),
         ] {
             let value = Value::parse(data_type, text).unwrap();
             assert_eq!(value.to_string(), text);

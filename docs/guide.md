@@ -381,7 +381,7 @@ Enable the Cargo feature `json`:
 
 ```toml
 [dependencies]
-xacml-rust = { version = "0.1", features = ["json"] }
+xacml-rust = { version = "0.2", features = ["json"] }
 ```
 
 `respond_to_json` parses and evaluates a [`Request` object](https://docs.oasis-open.org/xacml/xacml-json-http/v1.1/os/xacml-json-http-v1.1-os.html#_Toc519685139) of the JSON Profile, and `to_json` serializes the [`Response`](https://docs.oasis-open.org/xacml/xacml-json-http/v1.1/os/xacml-json-http-v1.1-os.html#_Toc5116223):

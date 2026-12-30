@@ -267,6 +267,10 @@ impl Health {
     }
 }
 
+fn is_switch(name: &str) -> bool {
+    SETTINGS.iter().any(|one| one.name == name && matches!(one.kind, Kind::Switch))
+}
+
 /// Returns the separator between the values of a list in an environment variable.
 fn separator(name: &str) -> char {
     if name == "audit-attribute" { ',' } else { ':' }
@@ -558,7 +562,7 @@ fn config(given: &Given) -> Result<Config, String> {
         policy_limits: given.limits("policy-limits", Limits::policies())?,
         response_bytes: given.number("response-bytes")?,
         audit: audit(given)?,
-        given: given.0.iter().filter(|(_, values)| *values != &["false"]).map(|(name, _)| *name).collect(),
+        given: given.0.keys().copied().filter(|name| given.is_on(name) || !is_switch(name)).collect(),
         log_format: match given.text("log-format") {
             Some("text") => Format::Text,
             Some("json") => Format::Json,

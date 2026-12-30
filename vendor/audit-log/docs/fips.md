@@ -24,7 +24,7 @@ Hash chains, spools, and hashed values are the same bytes with and without `fips
 
 ```toml
 [dependencies]
-audit-log = { version = "0.2", default-features = false, features = ["fips", "decision", "syslog"] }
+audit-log = { version = "0.3", default-features = false, features = ["fips", "decision", "syslog"] }
 ```
 
 A build with `fips` and one of these features fails with an error that names it:

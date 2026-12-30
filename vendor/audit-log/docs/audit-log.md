@@ -102,7 +102,7 @@ These values are written as they are, without a check for [secrets](#secrets).
 | `Spool::sync` | `Sync::Every(1 s)` | | As for a file |
 | `batch` | 500 records, 1 MiB | 1 to 100,000 records, up to 64 MiB | Most sent in one request. The bytes are those of the records and the commas between them, before compression and without what a receiver's own format adds. A single record can be larger. |
 | `linger` | 500 ms | Up to 60 s | How long a batch that isn't full waits |
-| `timeout` | 10 s | 1 ms to 1 h | For one request, or for a syslog connection with its TLS handshake. For syslog, the name lookup comes on top. |
+| `timeout` | 10 s | 1 ms to 1 h | For one request, or for a syslog connection with its TLS handshake. For syslog, the name lookup comes on top, and a search for a message that ends connections can take up to about 2 s even if the timeout is shorter. |
 | `retry` | 500 ms, 60 s | | First and longest wait after a failure. The wait doubles, less a random part of up to half. `Retry-After` can ask for up to one hour. |
 | `refused_records` | None | | File for records that the receiver will never take, and its largest size. `fdatasync` follows each record. The file is locked with `<path>.lock`, and made anew if it was moved or removed. Without it, or once it's full, `audit_log.records.drop` tells how many were lost. |
 
@@ -336,6 +336,8 @@ In `Cef` and `Leef`:
 The `decision_id` of `Opa` is the detail `decision_id` if there's one. The record's own ID is then `audit_log.id`: it's the one to remove duplicates by, as all records of a batch have the same `decision_id`.
 
 `audit_log`, which isn't a member of OPA's own event, has the caller, outcome, targets, reason, request ID, details, policies, reasons, obligations, `count`, and what `erased` and `masked` can't name.
+
+If the decision has no input, `input` has its subject, action, and resource. If its input was left out of the record, there's no `input`, `erased` names it, and `audit_log` has the subject, action, and resource.
 
 ## Delivery
 
@@ -598,7 +600,7 @@ match verify(&files, &[kept])? {
 
 A checkpoint is `<sequence>:<hash>` of a line. Keep checkpoints where whoever can write the log can't change them. Then every change from the first line in the files up to the last checkpoint shows. Lines that were removed before the first line show only in `Verified::first`. There are three ways to get checkpoints:
 
-- `audit_log.chain.checkpoint` events, which go to every other destination at the start, every 10,000 lines or 10 minutes, and at the shutdown. A checkpoint is their `<details.sequence>:<details.hash>`. The formats `Opa` and `OpaConsole` have only decisions, so if no other destination has another format, use one of the next two.
+- `audit_log.chain.checkpoint` events, which go to every other destination at the start, every 10,000 lines or 10 minutes, and at the shutdown. Lines that only have the checkpoints of other chained files don't cause a checkpoint. A checkpoint is their `<details.sequence>:<details.hash>`. The formats `Opa` and `OpaConsole` have only decisions, so if no other destination has another format, use one of the next two.
 - `Shutdown::checkpoints`, with the name of each destination
 - `DestinationStatus::chain`
 

@@ -97,7 +97,8 @@ pub(crate) fn java(time: SystemTime) -> String {
     )
 }
 
-/// Parses the format that [`rfc3339`] writes.
+/// Parses the format that [`rfc3339`] writes. Returns `None` for any other text, and for a date or
+/// time that doesn't exist, such as February 31.
 pub(crate) fn parse(text: &str) -> Option<SystemTime> {
     let bytes = text.as_bytes();
     let shape = b"0000-00-00T00:00:00.000000Z";
@@ -129,7 +130,10 @@ pub(crate) fn parse(text: &str) -> Option<SystemTime> {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = (era * 146_097 + day_of_era).checked_sub(719_468)?;
     let seconds = days * 86_400 + number(11, 13)? * 3600 + number(14, 16)? * 60 + number(17, 19)?;
-    UNIX_EPOCH.checked_add(Duration::from_secs(seconds) + Duration::from_micros(number(20, 26)?))
+    let since = Duration::from_secs(seconds) + Duration::from_micros(number(20, 26)?);
+    // A day or hour that doesn't exist gives a later time, which is written differently.
+    let time = UNIX_EPOCH.checked_add(since)?;
+    (rfc3339(time) == text).then_some(time)
 }
 
 #[cfg(test)]
@@ -176,6 +180,13 @@ mod tests {
             "2026-13-01T00:00:00.000000Z",
             "2026-12-24 15:30:45.123456Z",
             "1969-01-01T00:00:00.000000Z",
+            "2026-02-31T00:00:00.000000Z",
+            "2026-02-29T00:00:00.000000Z",
+            "2026-04-31T00:00:00.000000Z",
+            "2026-12-24T24:00:00.000000Z",
+            "2026-12-24T15:60:00.000000Z",
+            "2026-12-24T15:30:60.000000Z",
+            "2026-12-24T99:99:99.000000Z",
         ] {
             assert_eq!(parse(text), None, "{text}");
         }

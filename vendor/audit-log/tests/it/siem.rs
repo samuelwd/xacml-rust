@@ -462,3 +462,34 @@ fn a_huge_answer_is_no_receipt() {
         log.shutdown(Duration::ZERO);
     }
 }
+
+#[test]
+fn an_acknowledgment_id_that_cannot_be_read_confirms_nothing() {
+    let ids = [
+        json!("x"),
+        json!(""),
+        json!(-1),
+        json!(1.5),
+        json!([7]),
+        json!(false),
+    ];
+    let bad = ids.len();
+    let server = Http::new(None, move |number, request| {
+        if request.path.contains("/ack?") {
+            return ok(json!({"acks": {"7": true}}));
+        }
+        let id = ids.get(number).cloned().unwrap_or_else(|| json!(7));
+        ok(json!({"text": "Success", "code": 0, "ackId": id}))
+    });
+    let folder = Folder::new();
+    let log = start(Destination::splunk(splunk(&server, &folder)));
+    give(&log, 1);
+    wait("the acknowledgment", || {
+        log.status().destinations[0].sent == 1
+    });
+    // Each answer with such an ID made the sender send the record again.
+    assert_eq!(server.seen().len(), bad + 2);
+    let status = log.status().destinations.remove(0);
+    assert_eq!(status.trouble.unwrap().kind, Trouble::Answer);
+    log.shutdown(LONG);
+}

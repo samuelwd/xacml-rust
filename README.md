@@ -90,6 +90,14 @@ Over HTTP, [`xacml-rust-server`](https://github.com/samuelwd/xacml-rust/blob/mai
 
 [Speed improvements](https://github.com/samuelwd/xacml-rust/blob/main/docs/speed-improvements.md) describes each optimization.
 
+## FIPS
+
+The xacml-rust library contains no cryptography, so it doesn't need a FIPS mode.
+
+`xacml-rust-server` uses cryptography for TLS, tokens, and the audit log. It has no FIPS mode yet.
+
+See [Cryptography](https://github.com/samuelwd/xacml-rust/blob/main/docs/security.md#cryptography).
+
 ## Limitations
 
 Not supported:
@@ -113,7 +121,7 @@ Rust 1.100 or later. Tested on Linux x86-64.
 
 ```toml
 [dependencies]
-xacml-rust = "0.1"
+xacml-rust = "0.2"
 ```
 
 To use the version in the repository instead of a release:

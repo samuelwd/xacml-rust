@@ -582,6 +582,8 @@ fn no_identifier_has_two_meanings() {
             "urn:example:one",
             "urn:example:two",
             "urn:example:three",
+            ":four",
+            "urn:example:five",
         ][N];
         const FUNCTION_PREFIX: &'static str = [
             "urn:x",
@@ -594,6 +596,8 @@ fn no_identifier_has_two_meanings() {
             "urn:oasis:names:tc:xacml:1.0:function:string",
             "urn:example:function:point",
             "",
+            "urn:e",
+            "5:function",
         ][N];
         fn parse(_: &str) -> Result<Self, InvalidValue> {
             Ok(Named)
@@ -615,6 +619,8 @@ fn no_identifier_has_two_meanings() {
     refused(root().data_type::<Named<7>>().build(), kind, of_xacml);
     refused(root().data_type::<Named<8>>().build(), kind, "point-equal\" is already defined");
     refused(root().data_type::<Named<9>>().build(), kind, "that are absolute URIs");
+    refused(root().data_type::<Named<10>>().build(), kind, "that are absolute URIs");
+    refused(root().data_type::<Named<11>>().build(), kind, "that are absolute URIs");
 
     let named =
         |identifier: &str| Own { identifier: identifier.into(), ..own("", [], DataType::Boolean, |_| Ok(true.into())) };
@@ -627,8 +633,26 @@ fn no_identifier_has_two_meanings() {
     for identifier in [uri("near"), uri("point-equal"), uri("point-bag")] {
         refused(root().function(named(&identifier)).build(), kind, "is already defined");
     }
-    for identifier in ["", "integer", "a b", " urn:a", "urn:a\n"] {
+    for identifier in [
+        "",
+        "integer",
+        "a b",
+        " urn:a",
+        "urn:a\n",
+        ":a",
+        "1a:b",
+        "-a:b",
+        "a_b:c",
+        "a/b:c",
+        "a%62:c",
+        "\u{e9}:a",
+        "a\u{e9}:b",
+    ] {
         refused(root().function(named(identifier)).build(), kind, "it is no absolute URI");
+    }
+    // Every scheme of RFC 3986, 3.1.
+    for identifier in ["a:b", "URN:a", "a+b-c.1:d", "http://a.example/b", "urn:caf\u{e9}"] {
+        assert!(root().function(named(identifier)).build().is_ok(), "{identifier}");
     }
     let needs = || own("needs", [one(DataType::of::<Impostor>())], DataType::Boolean, |_| Ok(true.into()));
     refused(root().function(needs()).build(), kind, "needs the data type");
