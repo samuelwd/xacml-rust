@@ -1,15 +1,17 @@
-//! Requests in JSON, by the JSON Profile of XACML 3.0, version 1.1. Section
-//! numbers in this file are those of the profile, unless they say otherwise.
+//! Requests in the format of the JSON Profile of XACML 3.0, version 1.1.
+//! Section numbers in this file refer to the profile, unless a comment says
+//! otherwise.
 //!
-//! A request is read in three steps: its values and depth are counted, before
-//! anything is made of them; its members are read, each object with the members
-//! that the profile gives it and no others, each once; and the parts are made
-//! into a [`Request`], by the same functions as those of an XML request.
+//! A request is parsed in three steps. First, its values and nesting depth are
+//! counted, before anything is allocated for them. Then its objects are read.
+//! Each object can only have the members that the profile defines, and each
+//! member only once. Finally, the parts are converted to a [`Request`] by the
+//! same functions as those of an XML request.
 //!
-//! `serde_json` never reads a number here. It would round one, and with its
-//! feature `arbitrary_precision`, which any other crate of a build may turn on,
-//! it gives a number as an object. So a `Value` is taken as the text it is
-//! written in ([`RawValue`]).
+//! `serde_json` never parses a number here. It would round some numbers, and
+//! with its feature `arbitrary_precision`, which any other crate of a build can
+//! turn on, it returns a number as an object. So a `Value` is read as its
+//! original text ([`RawValue`]).
 
 mod read;
 mod write;
@@ -36,11 +38,12 @@ use crate::xml::{LONGEST_NAMESPACE, Limits, XML, count_nodes, parse, xpath_versi
 use crate::xpath::Version;
 use read::{AttributeObject, CategoryObject, DocumentObject, Read, Str, XPathObject};
 
-/// A short name, and what it stands for.
+/// A short name, and the identifier that it stands for.
 type ShortName = (&'static str, &'static str);
 
-/// The short names of the standard categories (4.2.2.1). The last but one is
-/// `Codebase` in that table, and `CodeBase` as a member of the request (4.2.1).
+/// The short names of the standard categories (4.2.2.1). One category has two:
+/// the table spells it `Codebase`, but the member of the request is `CodeBase`
+/// (4.2.1).
 pub(crate) const CATEGORIES: [ShortName; 9] = [
     ("Resource", "urn:oasis:names:tc:xacml:3.0:attribute-category:resource"),
     ("Action", "urn:oasis:names:tc:xacml:3.0:attribute-category:action"),
@@ -54,14 +57,14 @@ pub(crate) const CATEGORIES: [ShortName; 9] = [
 ];
 const CODEBASE: &str = "urn:oasis:names:tc:xacml:1.0:subject-category:codebase";
 
-/// The namespace that declares namespaces, which no prefix may have
+/// The namespace of namespace declarations. No prefix can be declared for it
 /// (Namespaces in XML 1.0, 3).
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 
 /// The white space of JSON (RFC 8259, 2).
 const SPACE: [u8; 4] = *b" \t\n\r";
 
-/// The category that a name stands for: a short name's, or the name itself.
+/// Returns the identifier for a short name. Returns any other name unchanged.
 fn category(name: &str) -> &str {
     CATEGORIES.iter().find(|entry| entry.0 == name).map_or(name, |entry| entry.1)
 }
@@ -103,7 +106,7 @@ impl Request {
         Self::read_json(text, limits, &[])
     }
 
-    /// Reads a document whose values may be of these types too.
+    /// Parses a document whose values can also have these custom types.
     pub(crate) fn read_json(text: &str, limits: &Limits, types: &[CustomType]) -> Result<Self, Status> {
         read(text, limits, types).map_err(refused)
     }
@@ -145,9 +148,10 @@ fn read(text: &str, limits: &Limits, types: &[CustomType]) -> Result<Request, Lo
     Ok(request)
 }
 
-/// Counts the values of a document, and refuses too many or too deep a nest.
-/// What this misreads is no JSON, and is refused by the parser, which stops at
-/// the first fault: up to there this has counted right.
+/// Counts the values of a document. Fails if there are too many, or if they are
+/// nested too deeply. The count can be wrong if the document isn't valid JSON.
+/// This does no harm, because it's right up to the first error, where the
+/// parser rejects the document.
 fn count(text: &str, limits: &Limits) -> Result<usize, LoadError> {
     let bytes = text.as_bytes();
     let (mut nodes, mut depth) = (0_usize, 0_usize);
@@ -161,7 +165,8 @@ fn count(text: &str, limits: &Limits) -> Result<usize, LoadError> {
                 depth = depth.saturating_sub(1);
                 continue;
             }
-            // The string before it was a name, which is a part of its value.
+            // The string before the colon was a member name, which doesn't
+            // count separately from its value.
             b':' => {
                 nodes = nodes.saturating_sub(1);
                 continue;
@@ -186,13 +191,14 @@ fn count(text: &str, limits: &Limits) -> Result<usize, LoadError> {
     Ok(nodes)
 }
 
-/// Where the string ends whose first character is at `at`.
+/// Returns the index after the closing quotation mark of a string. `at` is the
+/// index of its first character.
 fn end_of_string(bytes: &[u8], mut at: usize) -> usize {
     while let Some(rest) = bytes.get(at..) {
         at += plain(rest, *b"\"\\") + 1;
         match bytes.get(at - 1) {
             Some(b'"') => return at,
-            // Whatever is escaped does not end it.
+            // An escaped character never ends the string.
             Some(b'\\') => at += 1,
             _ => {}
         }
@@ -200,34 +206,35 @@ fn end_of_string(bytes: &[u8], mut at: usize) -> usize {
     bytes.len()
 }
 
-/// One element of a `Value`.
+/// One value of a `Value` member.
 enum Element<'t> {
     Text(Str<'t>),
     Truth(bool),
-    /// As it is written.
+    /// The number as written in the document.
     Number(&'t str),
     Object(&'t RawValue),
 }
 
 struct Reader<'e> {
     limits: Limits,
-    /// Those of the program's own. The profile gives them no short name, and
-    /// none is ever inferred (3.3.1).
+    /// The custom types. The profile defines no short names for them, and they
+    /// are never inferred (3.3.1).
     types: &'e [CustomType],
-    /// The nodes that are left for contents and for the parts of values.
+    /// The number of nodes that contents and parts of values can still use.
     parts: Parts,
-    /// The version that the request declares for its XPath expressions.
+    /// The XPath version that the request declares.
     xpath: Option<Version>,
 }
 
 impl Reader<'_> {
-    /// A Category object (4.2.2), of a member of the request with a short name
-    /// if it is not one of `Category`.
+    /// Converts a Category object (4.2.2). `member` is the short name of the
+    /// member that contains the object, or `None` for `Category`.
     fn group(&mut self, member: Option<ShortName>, group: &CategoryObject<'_>) -> Result<Attributes, LoadError> {
         let id = match (member, &group.id) {
-            // "If it is provided the value MUST be the same as the short name of
-            // the containing member" (4.2.2.2). One category has two short names
-            // (4.2.1 and 4.2.2.1), and each stands for it in either's member.
+            // "If it is provided the value MUST be the same as the short name
+            // of the containing member" (4.2.2.2). One category has two short
+            // names (4.2.1 and 4.2.2.1), and both are accepted in either
+            // member.
             (Some((name, uri)), Some(id)) if !CATEGORIES.contains(&(&**id, uri)) => {
                 return Err(syntax(format!("the \"CategoryId\" {} within {name:?}, which is {uri}", quoted(id))));
             }
@@ -247,18 +254,20 @@ impl Reader<'_> {
         Ok(out)
     }
 
-    /// 4.2.3. Base64 has no `<`, and no XML is without one.
+    /// Parses the content of a category (4.2.3): XML, or XML in Base64. Base64
+    /// never contains `<`, and XML always does.
     fn content(&mut self, text: &str) -> Result<Content, LoadError> {
         let xml = if text.contains('<') { Cow::Borrowed(text) } else { Cow::Owned(decode(text)?) };
         let left = u32::try_from(self.parts.left()).unwrap_or(u32::MAX);
         let limits = Limits { nodes: left, ..self.limits };
         let document = parse(&xml, &limits)?;
         self.parts.take_nodes(count_nodes(&document, &limits));
-        // The document itself is what `<Content>` would hold.
+        // The children of the document node are what `<Content>` would contain
+        // in XML.
         Content::read(document.root())
     }
 
-    /// 4.2.4.
+    /// Converts an Attribute object (4.2.4), and adds it to `out`.
     fn attribute(&mut self, read: &AttributeObject<'_>, out: &mut Vec<Attribute>) -> Result<(), LoadError> {
         let id = read.id.as_ref().ok_or_else(|| syntax("an attribute with no \"AttributeId\""))?;
         let values = self.values(read).map_err(|error| within("attribute", id, error))?;
@@ -270,7 +279,8 @@ impl Reader<'_> {
     fn values(&mut self, read: &AttributeObject<'_>) -> Result<Vec<Value>, LoadError> {
         let elements = elements(read.value.ok_or_else(|| syntax("no \"Value\""))?)?;
         if elements.is_empty() {
-            // As an <Attribute> with no <AttributeValue> (core spec 5.46).
+            // Like an `<Attribute>` without an `<AttributeValue>` (core spec
+            // 5.46).
             return Err(syntax("a \"Value\" with no value"));
         }
         let data = match read.data_type.as_deref() {
@@ -282,7 +292,8 @@ impl Reader<'_> {
         let mut out = Vec::with_capacity(elements.len());
         for element in elements {
             out.push(match element {
-                // As `value` reads it, which most values need nothing else of.
+                // Gives the same result as `value`, but is faster. Most values
+                // are strings.
                 Element::Text(text) if data == DataType::String => Value::string(&text),
                 element => self.value(element, data)?,
             });
@@ -299,8 +310,8 @@ impl Reader<'_> {
             (Element::Number(text), DataType::Integer) => integer(text, &mut self.parts).map_err(syntax),
             (Element::Number(text), DataType::Double) => Value::parse(data, text).map_err(syntax),
             (Element::Truth(truth), DataType::Boolean) => Ok(Value::Boolean(truth)),
-            // An array of several types is one of strings (3.3.2). The text of
-            // a number or a Boolean is the one that it has in the document.
+            // An array with several types is an array of strings (3.3.2). The
+            // string for a number or a Boolean is its text in the document.
             (Element::Number(text), DataType::String) => Ok(Value::string(text)),
             (Element::Truth(truth), DataType::String) => Ok(Value::string(if truth { "true" } else { "false" })),
             (Element::Number(_) | Element::Truth(_), _) => {
@@ -314,7 +325,9 @@ impl Reader<'_> {
             ));
         }
         match value {
-            // 3.3.4, and what is too large or too small for one of the others.
+            // Section 3.3.4. A number that is out of range for a double is also
+            // read as an infinity, and a negative number that is too close to
+            // zero as negative zero.
             Ok(Value::Double(number)) if !is_supported(number) => {
                 Err(syntax("a double that the JSON Profile does not support: NaN, an infinity, or negative zero"))
             }
@@ -322,7 +335,7 @@ impl Reader<'_> {
         }
     }
 
-    /// 3.3.3.
+    /// Converts an xpathExpression object (3.3.3).
     fn xpath(&mut self, object: &RawValue) -> Result<Value, LoadError> {
         if self.xpath.is_none() {
             // Table 5: "Mandatory if the XACML request contains XPath expressions".
@@ -336,7 +349,7 @@ impl Reader<'_> {
             let message = format!("an XPath expression in more than {} namespaces", self.limits.namespaces);
             return Err(LoadError::new(LoadErrorKind::Limit, message));
         }
-        // The default namespace has no prefix. An XPath 1.0 never uses it.
+        // The default namespace has no prefix. XPath 1.0 never uses it.
         let mut namespaces: HashMap<Option<&str>, &str> = HashMap::with_capacity(declared.len());
         for Read(one) in &declared {
             let prefix = one.prefix.as_deref();
@@ -352,7 +365,7 @@ impl Reader<'_> {
                 Entry::Vacant(entry) => entry.insert(uri),
             };
         }
-        // A document need not declare this one.
+        // The prefix `xml` needs no declaration.
         namespaces.entry(Some("xml")).or_insert(XML);
         let find = |prefix: &str| namespaces.get(&Some(prefix)).map(|uri| Text::new(uri));
         XPathValue::new(&path, category(&of), self.xpath, find, &mut self.parts)
@@ -361,20 +374,20 @@ impl Reader<'_> {
     }
 }
 
-/// How many zeros of an exponent count as a node of the document. A few bytes
-/// of text make thousands of them, which each take time to read, to write and
-/// to send. So many are about as long as a node is at its shortest.
+/// The number of zeros of an exponent that count as one node of the document. A
+/// few bytes of text can give thousands of zeros, all of which take time to
+/// parse, write, and send. This many zeros are about as long as the shortest node.
 const ZEROS_OF_A_NODE: usize = 8;
 
-/// Reads the text of a JSON number that is an integer.
+/// Parses the text of a JSON number as an integer.
 fn integer(text: &str, parts: &mut Parts) -> Result<Value, InvalidValue> {
     if !text.contains(['e', 'E']) {
         return text.parse().map(Value::Integer);
     }
     let (digits, zeros) =
         whole(text).ok_or_else(|| InvalidValue::new(format!("{} is not a value of the type integer", quoted(text))))?;
-    // Before a zero is written: an exponent of few digits can ask for more of
-    // them than any memory has.
+    // Checks the limit before creating the zeros. An exponent of a few digits
+    // can stand for more zeros than fit in memory.
     if zeros >= MAX_DIGITS {
         return Err(InvalidValue::new(format!("{} is an integer of more than {MAX_DIGITS} digits", quoted(text))));
     }
@@ -384,11 +397,11 @@ fn integer(text: &str, parts: &mut Parts) -> Result<Value, InvalidValue> {
     format!("{digits}{:0<zeros$}", "").parse().map(Value::Integer)
 }
 
-/// Table 1: an integer is a "JSON number with no fractional portion". JSON has
-/// no other mark of one: many programs write a large integer with an exponent.
-/// This gives the digits of such a number and how many zeros follow them,
-/// `None` for one that is written with a fraction, or that has one by its
-/// exponent.
+/// Splits a number into its digits and the number of zeros after them. Returns
+/// `None` if the number has a decimal point, or if its negative exponent gives
+/// it a fraction. Table 1 defines an integer as a "JSON number with no
+/// fractional portion". JSON has no other distinction, and many programs write
+/// large integers with an exponent.
 fn whole(number: &str) -> Option<(&str, usize)> {
     let (digits, exponent) = number.split_once(['e', 'E']).unwrap_or((number, ""));
     if digits.contains('.') {
@@ -400,18 +413,19 @@ fn whole(number: &str) -> Option<(&str, usize)> {
     }
     let own = digits.len() - significant.len();
     let size = exponent.trim_start_matches(['+', '-']).trim_start_matches('0');
-    // The digits that no `usize` holds are more than any number may have.
+    // An exponent that doesn't fit in a `usize` is far over the limit for
+    // digits.
     let size = if size.is_empty() { 0 } else { size.parse().unwrap_or(usize::MAX) };
     let zeros = if exponent.starts_with('-') { own.checked_sub(size)? } else { own.saturating_add(size) };
     Some((significant, zeros))
 }
 
-/// Whether JSON may hold this double (3.3.4).
+/// Returns whether the JSON Profile supports this double (3.3.4).
 fn is_supported(number: f64) -> bool {
     number.is_finite() && !(number == 0.0 && number.is_sign_negative())
 }
 
-/// Says where in the request an error is.
+/// Adds the place in the request to an error.
 fn within(what: &str, name: &str, error: LoadError) -> LoadError {
     LoadError {
         line: error.line,
@@ -419,13 +433,14 @@ fn within(what: &str, name: &str, error: LoadError) -> LoadError {
     }
 }
 
-/// The error of a part that is read by itself, whose place in it says nothing.
+/// Converts the error of a part that is parsed separately. Removes the
+/// position, which would be relative to the part.
 fn part(error: serde_json::Error) -> LoadError {
     let message = error.to_string();
     syntax(message.rsplit_once(" at line ").map_or(&*message, |(message, _)| message))
 }
 
-/// The value or the values of a `Value`.
+/// Returns the values of a `Value` member, which is a single value or an array.
 fn elements(value: &RawValue) -> Result<Vec<Element<'_>>, LoadError> {
     if !value.get().starts_with('[') {
         return Ok(vec![element(value)?]);
@@ -437,9 +452,10 @@ fn elements(value: &RawValue) -> Result<Vec<Element<'_>>, LoadError> {
     values.into_iter().map(element).collect()
 }
 
-/// The values of an array of plain strings alone, as most arrays are. `None`
-/// for any other. The text is known to be an array in right JSON, so between
-/// two strings there is one comma and white space (RFC 8259, 2 and 5).
+/// Returns the values of an array that has only strings without escapes, as
+/// most arrays do. Returns `None` for any other array. The text is known to be
+/// a valid JSON array, so there is exactly one comma between two strings, and
+/// otherwise only white space (RFC 8259, 2 and 5).
 fn plain_texts(array: &str) -> Option<Vec<Element<'_>>> {
     let space = |byte: char| matches!(byte, ' ' | '\t' | '\n' | '\r');
     let mut out = Vec::new();
@@ -462,10 +478,11 @@ fn element(value: &RawValue) -> Result<Element<'_>, LoadError> {
         Some(b'f') => Element::Truth(false),
         Some(b'{') => Element::Object(value),
         Some(b'[') => return Err(syntax("an array within the array of a \"Value\"")),
-        // 3.2.4.
+        // Section 3.2.4.
         Some(b'n') | None => return Err(syntax("a null, which the JSON Profile does not permit")),
         Some(_) => {
-            // 3.3.4: however it is written.
+            // Section 3.3.4. Negative zero can be written in several ways, such
+            // as `-0.0` or `-0e5`.
             let digits = text.split(['e', 'E']).next().unwrap_or_default();
             if digits.starts_with('-') && !digits.contains(|digit: char| matches!(digit, '1'..='9')) {
                 return Err(syntax("a negative zero, which the JSON Profile does not support"));
@@ -475,7 +492,7 @@ fn element(value: &RawValue) -> Result<Element<'_>, LoadError> {
     })
 }
 
-/// The type of values with no `DataType` (3.3.1 and 3.3.2).
+/// Returns the data type of values without a `DataType` (3.3.1 and 3.3.2).
 fn inferred(elements: &[Element<'_>]) -> DataType {
     let all = |is: fn(&Element<'_>) -> bool| elements.iter().all(is);
     if all(|one| matches!(one, Element::Truth(_))) {
@@ -489,8 +506,10 @@ fn inferred(elements: &[Element<'_>]) -> DataType {
     }
 }
 
-/// What Namespaces in XML 1.0 says of a declaration (2.2 and 3), as the XML
-/// parser holds those of a document to it.
+/// Checks a namespace declaration: the length of the namespace name, and the
+/// rules of Namespaces in XML 1.0 (2.2 and 3) for empty and reserved names,
+/// which the XML parser applies to the declarations of a document. The syntax
+/// of the prefix isn't checked.
 fn check_namespace(prefix: Option<&str>, uri: &str) -> Result<(), LoadError> {
     if uri.len() > LONGEST_NAMESPACE {
         let message = format!("a namespace name longer than {LONGEST_NAMESPACE} bytes");
@@ -506,8 +525,9 @@ fn check_namespace(prefix: Option<&str>, uri: &str) -> Result<(), LoadError> {
     if is_right { Ok(()) } else { Err(syntax(format!("the prefix {prefix:?} for the namespace {}", quoted(uri)))) }
 }
 
-/// The document within Base64 (4.2.3.2). It is in UTF-8: one that says it is
-/// in another encoding would be read as other characters than it has.
+/// Decodes a document in Base64 (4.2.3.2). It must be in UTF-8. A document that
+/// declares another encoding is rejected, because its characters would be read
+/// incorrectly.
 fn decode(text: &str) -> Result<String, LoadError> {
     let unsupported = |message| LoadError::new(LoadErrorKind::Unsupported, message);
     let bytes = base64::engine::general_purpose::STANDARD

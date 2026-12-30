@@ -1,6 +1,6 @@
 [package]
 name = "xacml-rust-server"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 publish.workspace = true
 license = "Apache-2.0"
@@ -42,8 +42,8 @@ tracing-subscriber = { workspace = true }
 x509-cert = { workspace = true }
 xacml-rust = { workspace = true, features = ["json"] }
 
-# For the number of a flag, which differs between systems: a file of the settings
-# is opened without waiting for the writer of a pipe.
+# For the value of `O_NONBLOCK`, which differs between systems. With this flag,
+# opening a named pipe as a settings file doesn't wait for a writer.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 

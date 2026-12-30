@@ -1,17 +1,22 @@
-//! The engine's quick ways, together, held to its plain ones.
+//! Compares every combination of the engine's indexes and parsers with evaluation
+//! without an index.
 //!
-//! Many small policies and requests are made up from a few names and values,
-//! so that they meet often, errors included. A policy is loaded with no index
-//! over its children, with one wherever it can be, and as by default; each of
-//! these with bags that are only read through, and with quick searches. A
-//! request is built, read by the quick reader, and read by the whole one.
-//! Every pair of the two must give the answer of the plainest, to the last
-//! status message. Only the steps may differ, and those only from one way of
-//! loading to another. The numbers are the same on every run. A failure
+//! The test generates small policies and requests from a few names and values, so
+//! that they often match, and also cause errors. Each policy is loaded without an
+//! index over its children, with an index wherever possible, and with the default
+//! setting. Each of these is combined with bags that are only searched from start
+//! to end, and with bags that use an index. Each request is built in Rust. If it has
+//! categories, it's also parsed as usual, where the general parser is only used if
+//! the fast one can't parse it, by the general parser alone, and with the feature
+//! `json` from JSON.
+//!
+//! Every combination must give the same answer as the plainest one, including every
+//! status message. Only the number of steps can differ, and only between ways to
+//! load the policy. The generated cases are the same in every run, and a failure
 //! prints the case.
 //!
-//! `XACML_DIFFERENTIAL=<count>` makes that many policies, and
-//! `XACML_DIFFERENTIAL_FROM=<number>` starts at another case.
+//! `XACML_DIFFERENTIAL=<count>` sets the number of policies, and
+//! `XACML_DIFFERENTIAL_FROM=<number>` the first case.
 
 mod index;
 
@@ -29,13 +34,13 @@ use xacml_rust::{
 use crate::support::{V1, apply, policy, set, string, typed};
 
 const V3: &str = "urn:oasis:names:tc:xacml:3.0:function:";
-/// The last is of this test alone.
+/// The last is a custom type of this test.
 const TYPES: [&str; 6] = ["string", "integer", "boolean", "anyURI", "double", "nick"];
 const FLAKY: &str = "urn:example:function:flaky";
 const ANY_NICK: &str = "urn:example:function:any-nick";
 const TO_NICKS: &str = "urn:example:function:to-nicks";
 
-/// A name whose case means nothing. No number is one.
+/// A name compared without regard to ASCII case. The text `1` isn't a valid name.
 #[derive(Clone)]
 struct Nick(String);
 
@@ -62,10 +67,10 @@ impl CustomDataType for Nick {
 
 type Body = fn(&Arguments<'_>) -> Result<ExpressionValue, FunctionError>;
 
-/// How many calls of them failed.
+/// The number of calls to the test's own functions that failed.
 static FAILED: AtomicUsize = AtomicUsize::new(0);
 
-/// The test's functions, each of which fails now and then.
+/// One of the test's own functions, each of which fails for some arguments.
 struct Own(&'static str, Vec<ExpressionType>, ExpressionType, Body);
 
 impl CustomFunction for Own {
@@ -124,7 +129,7 @@ fn literal(kind: &str, text: &str) -> String {
     format!(r#"<AttributeValue DataType="{}">{text}</AttributeValue>"#, data_type(kind).uri())
 }
 
-/// The identifier of a function that each type has.
+/// Returns the identifier of a function that every type has.
 fn of(kind: &str, name: &str) -> String {
     match kind {
         "nick" => format!("{}-{name}", Nick::FUNCTION_PREFIX),
@@ -132,7 +137,7 @@ fn of(kind: &str, name: &str) -> String {
     }
 }
 
-/// A condition of one of the functions above.
+/// Returns a condition that uses one of the test's own functions.
 fn own_condition(random: &mut Random) -> String {
     let text = literal("string", text_of(random, "string"));
     match random.below(4) {
@@ -150,11 +155,13 @@ fn own_condition(random: &mut Random) -> String {
     }
 }
 
-/// SplitMix64: small, and the same everywhere.
+/// The SplitMix64 generator, which is small and gives the same numbers on every
+/// platform.
 pub struct Random {
     pub state: u64,
-    /// Whether this case is of the plain kind that an index passes over most
-    /// of: equalities, few errors, and algorithms that decide by default.
+    /// Whether this case is of the simple kind in which an index can skip most
+    /// children: with equalities, few errors, and algorithms that have a default
+    /// decision.
     pub tidy: bool,
 }
 
@@ -171,7 +178,7 @@ impl Random {
         (self.next() % limit as u64) as usize
     }
 
-    /// True this many times in a hundred.
+    /// Returns true with this probability, in percent.
     pub fn chance(&mut self, percent: usize) -> bool {
         self.below(100) < percent
     }
@@ -180,7 +187,8 @@ impl Random {
         choices[self.below(choices.len())]
     }
 
-    /// Something unusual, which is rare in a tidy case.
+    /// Like `chance`, for something unusual. The probability is lower in a tidy
+    /// case.
     fn odd(&mut self, percent: usize) -> bool {
         let percent = if self.tidy { percent.div_ceil(5) } else { percent };
         self.chance(percent)
@@ -191,11 +199,13 @@ impl Random {
     }
 }
 
-/// Few enough that a policy and a request often name the same.
+/// Returns one of a few texts, so that a policy and a request often have the same
+/// one.
 fn text_of(random: &mut Random, kind: &str) -> &'static str {
     match kind {
-        // The last are too long to be kept in place, and alike at the ends.
-        // Those before are one text to the policies, in two forms of Unicode.
+        // The last two are too long to be stored inline, and have the same start
+        // and end. The two before them are the same text in two Unicode forms,
+        // which a policy must treat as equal.
         "string" => random.of(&[
             "a",
             "b",
@@ -216,7 +226,8 @@ fn text_of(random: &mut Random, kind: &str) -> &'static str {
     }
 }
 
-/// `MustBePresent` is set in one of six, or fewer.
+/// Returns a designator. `MustBePresent` is true for about one in six, and for
+/// fewer in a tidy case.
 fn designator(random: &mut Random, kind: &str) -> String {
     let (category, id) = (random.of(&["c1", "c2"]), random.of(&["x", "x", "y", "z"]));
     let issuer = if random.chance(15) { r#"Issuer="i""# } else { "" };
@@ -276,7 +287,7 @@ fn condition(random: &mut Random, depth: usize) -> String {
     if random.odd(25) {
         return own_condition(random);
     }
-    // A double is not looked up by an index.
+    // An index doesn't support doubles.
     let kind = random.of(if random.tidy { &TYPES[..4] } else { &TYPES });
     let value = literal(kind, text_of(random, kind));
     let single = |random: &mut Random| {
@@ -325,7 +336,8 @@ fn condition(random: &mut Random, depth: usize) -> String {
     }
 }
 
-/// The request's bag, one written out, or one made of two.
+/// Returns an expression for a bag: an attribute of the request, a list of
+/// literals, or a combination of two attributes.
 fn bag_of(random: &mut Random, kind: &str) -> String {
     match random.below(6) {
         0..3 => designator(random, kind),
@@ -340,7 +352,9 @@ fn bag_of(random: &mut Random, kind: &str) -> String {
     }
 }
 
-/// Obligations or advice, now and then with an attribute that may be missing.
+/// Returns an obligation, advice, both, or neither. Each occurs with a probability
+/// of `percent` percent. Their value is a literal, or an attribute that can be
+/// missing.
 fn duties(random: &mut Random, percent: usize) -> String {
     let mut out = String::new();
     for (element, id, on) in [("Obligation", "ObligationId", "FulfillOn"), ("Advice", "AdviceId", "AppliesTo")] {
@@ -357,9 +371,10 @@ fn duties(random: &mut Random, percent: usize) -> String {
     out
 }
 
-/// A target that fails now and then, and a condition that an index looks up.
-/// The index may not pass over the rule for its condition: a rule whose target
-/// is "Indeterminate" is that too (core spec 7.11, table 4).
+/// Returns a rule whose target fails for some values, and whose condition an index
+/// can look up. The index must not skip the rule because of its condition, since a
+/// rule whose target is "Indeterminate" is "Indeterminate" itself (core spec 7.11,
+/// table 4).
 fn failing_rule(random: &mut Random, number: usize) -> String {
     let effect = random.of(&["Permit", "Deny"]);
     let (value, source) = (literal("string", text_of(random, "string")), designator(random, "string"));
@@ -384,12 +399,13 @@ fn rule(random: &mut Random, number: usize) -> String {
     format!(r#"<Rule RuleId="r{number}" Effect="{effect}">{target}{condition}{duties}</Rule>"#)
 }
 
-/// Few children as a rule, and at times enough for an index by default.
+/// Returns the number of children: usually few, and sometimes enough for the
+/// default setting to build an index.
 fn how_many(random: &mut Random) -> usize {
     if random.chance(15) { 8 + random.below(16) } else { random.below(6) }
 }
 
-/// Puts in the target, and the algorithm under its own version.
+/// Inserts the target, and replaces the version of the algorithm's identifier.
 fn finish(xml: String, kind: &str, target: &str, algorithm: (&str, &str)) -> String {
     let (version, name) = algorithm;
     let wanted = format!("urn:oasis:names:tc:xacml:{version}:{kind}-combining-algorithm:{name}");
@@ -419,8 +435,8 @@ fn one_policy(random: &mut Random, name: &str) -> String {
     let algorithm = ALGORITHMS[if random.tidy && random.chance(70) { 4 + random.below(2) } else { random.below(9) }];
     let empty = if random.tidy { 70 } else { 50 };
     let target = target(random, empty);
-    // That one of two references to one policy was passed over shows in the
-    // obligations alone.
+    // If one of two references to the same policy is skipped by mistake, only the
+    // obligations and advice show it. This policy therefore has them more often.
     let percent = if name == "shared" {
         80
     } else if random.tidy {
@@ -431,7 +447,7 @@ fn one_policy(random: &mut Random, name: &str) -> String {
     let variables: String = ["v0", "v1"]
         .map(|id| {
             let mut condition = condition(random, 1);
-            // `v1` may refer to `v0`, and no other way about.
+            // `v1` can refer to `v0`, but not the reverse.
             condition = condition.replace(r#"VariableId="v1""#, r#"VariableId="v0""#);
             if id == "v0" {
                 condition = condition.replace(r#"<VariableReference VariableId="v0"/>"#, &typed("boolean", "true"));
@@ -465,7 +481,8 @@ fn one_set(random: &mut Random, name: &str, depth: usize) -> String {
 fn attribute(random: &mut Random) -> Attribute {
     let kind = random.of(&TYPES);
     let data = data_type(kind);
-    // One value as a rule. Many now and then, as for a person's groups.
+    // An attribute usually has few values. Sometimes it has many, like the groups
+    // of a person.
     let count = if random.chance(12) { 40 } else { 1 + random.below(2) * random.below(4) };
     let mut values: Vec<Value> = (0..count).map(|_| Value::parse(data, text_of(random, kind)).unwrap()).collect();
     if kind == "string" && count == 40 {
@@ -478,7 +495,7 @@ fn attribute(random: &mut Random) -> Attribute {
     attribute
 }
 
-/// The request as a document.
+/// Returns the request as an XML document.
 fn written(request: &Request, contents: &[Option<String>]) -> String {
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
     let groups = request.groups.iter().zip(contents).map(|(group, content)| {
@@ -510,7 +527,8 @@ fn written(request: &Request, contents: &[Option<String>]) -> String {
     )
 }
 
-/// Content is only read as a part of a request.
+/// Returns the content for a request built in Rust. Content can only be parsed as
+/// part of a request.
 fn content_of(inside: &str) -> Arc<Content> {
     let xml = format!(
         r#"<Request xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" ReturnPolicyIdList="false" CombinedDecision="false"><Attributes Category="c"><Content><r xmlns="">{inside}</r></Content></Attributes></Request>"#
@@ -519,13 +537,15 @@ fn content_of(inside: &str) -> Arc<Content> {
     request.groups[0].content.clone().expect("the content")
 }
 
-/// A request in each form: built, read quickly, read whole, and read from
-/// JSON. One with no category at all cannot be written.
+/// Returns the same request in each form: built in Rust, parsed as usual (by the fast
+/// parser if it can), parsed by the general parser, and with the feature `json`
+/// parsed from JSON. A request without categories can't be written as a document, so
+/// it's only built.
 fn one_request(random: &mut Random, pdp: &Pdp) -> Vec<(&'static str, Request)> {
     let (mut request, mut contents) = (Request::new(), Vec::new());
     request.return_policy_ids = random.chance(30);
     for category in ["c1", "c2", "c1"] {
-        // A category that comes twice asks for two decisions.
+        // If the same category occurs twice, the request is for two decisions.
         if random.chance(if request.groups.len() == 2 { 10 } else { 85 }) {
             let mut group = Attributes::new(category);
             group.attributes = (0..random.below(6)).map(|_| attribute(random)).collect();
@@ -555,9 +575,10 @@ fn one_request(random: &mut Random, pdp: &Pdp) -> Vec<(&'static str, Request)> {
     ]
 }
 
-/// The request as it is read from JSON. Its length says how it is written
-/// there. One with a double that the JSON Profile does not support (3.3.4) is
-/// refused, and given as it is read from XML.
+/// Returns the request parsed from JSON. The length of the XML selects one of the
+/// many ways to write the JSON. A request with a double that the JSON Profile
+/// doesn't support (3.3.4) is refused, and then the request parsed from XML is
+/// returned instead.
 #[cfg(feature = "json")]
 fn in_json(xml: &str, pdp: &Pdp) -> Request {
     let json = pdp.compare_with_json(xml, xml.len() as u64).unwrap_or_else(|error| panic!("{error}"));
@@ -567,8 +588,8 @@ fn in_json(xml: &str, pdp: &Pdp) -> Request {
 
 type Known = BTreeMap<(String, String, Option<String>, &'static str), Result<Vec<Value>, LookupError>>;
 
-/// Has some of the attributes, fails for some, and gives some of a wrong
-/// type. It notes what it was asked.
+/// A provider that has some of the attributes, fails for some, and returns values
+/// of the wrong type for some. It records what it was asked for.
 #[derive(Clone, Default)]
 struct Provider {
     known: Known,
@@ -616,8 +637,8 @@ impl AttributeProvider for Provider {
     }
 }
 
-/// Every part of an answer but its steps, which are given apart. An error of
-/// the budget is no answer.
+/// Returns every part of an answer except the steps, and separately the total
+/// number of steps. Returns `None` if the budget was exceeded.
 fn answer(pdp: &Pdp, request: &Request) -> Option<(String, u64)> {
     let mut response = pdp.respond(request).ok()?;
     let steps = response.results.iter().map(|result| result.steps).sum();
@@ -625,7 +646,7 @@ fn answer(pdp: &Pdp, request: &Request) -> Option<(String, u64)> {
     Some((format!("{:#?}", response.results), steps))
 }
 
-/// A setting of the environment.
+/// Returns the number in an environment variable, or `otherwise` if it isn't set.
 pub fn number(name: &str, otherwise: u64) -> u64 {
     std::env::var(name).map_or(otherwise, |text| text.parse().expect("a number"))
 }
@@ -645,7 +666,7 @@ fn no_quick_way_changes_an_answer() {
     });
     let failed = FAILED.load(Ordering::Relaxed) as u64;
     println!("{seen:?}, and {failed} calls failed");
-    // That the cases say something: a tenth of the requests at least.
+    // Checks that the generated cases cover every kind of result often enough.
     if count >= 1000 {
         for part in [
             "Permit",
@@ -661,7 +682,8 @@ fn no_quick_way_changes_an_answer() {
             "own function failed",
         ] {
             let times = seen.get(part).copied().unwrap_or(0) as u64;
-            // The status shows the first of several errors alone.
+            // A status only has the first of several errors, so failures of the
+            // test's own functions are seen less often.
             let least = if part == "own function failed" { count / 50 } else { count * 6 / 25 };
             assert!(times > least, "only {times} times {part}: {seen:?}");
         }
@@ -671,13 +693,13 @@ fn no_quick_way_changes_an_answer() {
 
 const THREADS: u64 = 8;
 
-/// How often each thing came up.
+/// The number of times that each kind of result occurred.
 type Seen = BTreeMap<&'static str, usize>;
 
 fn compare(cases: impl Iterator<Item = u64>) -> Seen {
     let mut seen = Seen::new();
     for case in cases {
-        // Each case has numbers of its own, so that it can be run alone.
+        // Each case has its own seed, so that it can be run alone.
         let mut random = Random { state: case.wrapping_mul(0x5851_f42d_4c95_7f2d), tidy: case % 2 == 0 };
         let root = if random.chance(30) { one_policy(&mut random, "p") } else { one_set(&mut random, "s", 2) };
         let shared = one_policy(&mut random, "shared");
@@ -727,7 +749,8 @@ fn compare(cases: impl Iterator<Item = u64>) -> Seen {
                     };
                     let (found, steps) = answer(pdp, request).expect("within the budget");
                     assert!(found == expected, "{}\nfound: {found}\nplain: {expected}", what());
-                    // The provider is asked nothing that it would not have been.
+                    // The provider must not be asked for anything that the plain
+                    // evaluation doesn't ask for.
                     let new = asked().into_iter().find(|one| !plain_asked.contains(one));
                     assert!(new.is_none(), "{}\nasked for {new:?}", what());
                     let stopped = answer(short, request).map(|(found, _)| found);
@@ -737,9 +760,9 @@ fn compare(cases: impl Iterator<Item = u64>) -> Seen {
                         what()
                     );
                     asked();
-                    // Neither what an evaluation before this one kept of the
-                    // request's bags, nor how it was read, moves the place
-                    // where a budget stops one.
+                    // The number of steps, and so the place where the budget ends
+                    // an evaluation, must not depend on how the request was parsed
+                    // or on the bag indexes that an earlier evaluation kept.
                     taken.push((steps, stopped.is_none()));
                     assert!(taken[0] == (steps, stopped.is_none()), "{}\nsteps: {taken:?}", what());
                 }

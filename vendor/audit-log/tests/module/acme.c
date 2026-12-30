@@ -1,12 +1,13 @@
-/* An OpenSSL provider for ../module.rs, which stands for one that a host loads
- * beside the FIPS module. It says `fips=yes` of its algorithms, and gives sevens
- * for every key, digest, and MAC. ACME names what it offers:
+/* An OpenSSL provider for the tests in ../module.rs. It stands for another provider that a
+ * host program loads beside the FIPS module, and that wrongly claims `fips=yes`. Every
+ * exported private key, digest, and MAC consists of 32 bytes of value 7. The environment
+ * variable ACME selects what it offers:
  *
- * - "sha256": the digest
- * - "generate": Ed25519 keys, which it can only make
- * - "ed25519": the same, which it can also take in
- * - "hmac": HMAC keys and the MAC
- * - "mac": the MAC alone, which OpenSSL asks for only where the key is */
+ * - "sha256": SHA-256
+ * - "generate": Ed25519 keys, which it can only generate
+ * - "ed25519": Ed25519 keys, which it can generate and import
+ * - "hmac": HMAC keys and the HMAC operation
+ * - "mac": only the HMAC operation. OpenSSL never uses it without the HMAC keys. */
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
 #include <openssl/params.h>
@@ -19,7 +20,7 @@
 static const unsigned char SEVENS[32] = {7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
                                          7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7};
 
-/* Every context and key is one byte that nobody reads. */
+/* Every context and key is an allocation of one byte that is never read. */
 static void *made(void) { return malloc(1); }
 static void *made_from(void *from) { return made(); }
 static void *signer(void *provider, const char *properties) { return made(); }

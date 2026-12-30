@@ -1,4 +1,4 @@
-//! Selectors, XPath and the requests for several decisions.
+//! Tests attribute selectors, XPath, and requests for several decisions.
 
 use xacml_rust::{Decision, LookupError, Pdp, ResourceHierarchy, Response, Scope, Value, category};
 
@@ -10,7 +10,7 @@ const XPATH: &str = "urn:oasis:names:tc:xacml:3.0:data-type:xpathExpression";
 const DEFAULTS: &str =
     "<PolicyDefaults><XPathVersion>http://www.w3.org/TR/1999/REC-xpath-19991116</XPathVersion></PolicyDefaults>";
 
-/// A policy with XPath, one Permit rule and a condition.
+/// Returns a policy that uses XPath, with one Permit rule that has this condition.
 fn selecting(condition: &str) -> Pdp {
     let xml = policy("p", "deny-overrides", &rule("Permit", condition)).replacen(
         "<Target/>",
@@ -31,7 +31,8 @@ fn xpath(path: &str, category: &str) -> String {
     format!(r#"<AttributeValue DataType="{XPATH}" XPathCategory="{category}">{path}</AttributeValue>"#)
 }
 
-/// A request about a small document, with one more attribute of the resource.
+/// Sends a request with a small document, and another attribute of the resource if
+/// `id` isn't empty.
 fn ask(pdp: &Pdp, id: &str, value: &str) -> Response {
     let resource = category::RESOURCE;
     let attribute = if id.is_empty() {
@@ -60,14 +61,15 @@ fn a_selector_reads_the_content() {
     assert_eq!(truth(&owned_by("list/item/@owner"), "", ""), Some(true));
     assert_eq!(truth(&owned_by("list/item[1]/@owner"), "", ""), Some(false));
     assert_eq!(truth(&owned_by("//nothing"), "", ""), Some(false));
-    // A node that is not of the type is an error, not a missing value.
+    // A node whose text doesn't have the data type is an error, not a missing
+    // value.
     let number = |path: &str| apply("integer-is-in", &[&typed("integer", "1"), &selector(path, "integer", "")]);
     assert_eq!(truth(&number("list/item[1]/text()"), "", ""), Some(true));
     assert_eq!(truth(&number("list/item/text()"), "", ""), None);
 }
 
-/// XPath 1.0, section 5: they have a text of their own, which is no part of
-/// that of the element.
+/// XPath 1.0, section 5: comments and processing instructions have a string value
+/// of their own, which isn't part of the string value of the element around them.
 #[test]
 fn comments_and_instructions_have_a_text() {
     let texts = |path: &str, expected: &[&str]| {
@@ -82,7 +84,8 @@ fn comments_and_instructions_have_a_text() {
     texts("list/note[node()='hidden']/text()", &["seen"]);
 }
 
-/// Core spec 7.3.7: the context selector must name one node.
+/// Core spec 7.3.7: the expression that `ContextSelectorId` refers to must select
+/// exactly one node.
 #[test]
 fn a_selector_can_start_at_a_node_the_request_names() {
     let selector = selector("@owner", "string", r#"ContextSelectorId="start""#);
@@ -210,14 +213,15 @@ fn one_request_can_ask_about_several_nodes_or_folders() {
 
 const RESOURCE_ID: &str = "urn:oasis:names:tc:xacml:1.0:resource:resource-id";
 
-/// The texts of the nodes that a path selects in this content.
+/// Returns the string values of the nodes that a path selects in this content.
 fn selected(content: &str, path: &str) -> Vec<String> {
     let response = ask_for(content, path);
     assert_eq!(response.results[0].decision, Decision::Permit, "{path} in {content}");
     response.results[0].obligations[0].assignments.iter().map(|one| one.value.to_string()).collect()
 }
 
-/// A Permit with an obligation that names what the path selects.
+/// Sends a request with this content to a policy that permits, with an obligation
+/// that has the values that the path selects.
 fn ask_for(content: &str, path: &str) -> Response {
     let resource = category::RESOURCE;
     let duty = format!(
@@ -234,9 +238,9 @@ fn ask_for(content: &str, path: &str) -> Response {
     Pdp::builder().root(xml).build().unwrap().respond_to_xml(&request).unwrap()
 }
 
-/// "A text node always has at least one character of data", and "a text node
-/// never has an immediately following or preceding sibling that is a text
-/// node" (XPath 1.0, 5.7). The answers are Saxon's and the JDK's too.
+/// "A text node always has at least one character of data", and "a text node never
+/// has an immediately following or preceding sibling that is a text node" (XPath
+/// 1.0, 5.7). Saxon and the JDK give the same answers.
 #[test]
 fn an_empty_cdata_section_is_no_node() {
     let nothing: [&str; 0] = [];
@@ -257,9 +261,9 @@ fn an_empty_cdata_section_is_no_node() {
     }
 }
 
-/// Core spec 7.3.7: the document is that of the contents of `<Content>`,
-/// "including any comment and processing-instruction markup". The answers
-/// are Saxon's and the JDK's for the same text as a document of its own.
+/// Core spec 7.3.7: the document has the contents of `<Content>`, "including any
+/// comment and processing-instruction markup". Saxon and the JDK give the same
+/// answers for the same text as a document of its own.
 #[test]
 fn comments_beside_the_one_element_are_in_the_document() {
     let before = "<!--secret--><doc xmlns=\"\">x</doc>";
@@ -286,14 +290,15 @@ fn comments_beside_the_one_element_are_in_the_document() {
         expected.sort_unstable();
         assert_eq!(found, expected, "{path} in {content}");
     }
-    // A document has no text beside its element, so this is none.
+    // A document needs exactly one root element, and can't have text beside it other
+    // than whitespace, so this content is invalid.
     for content in ["x<doc/>", "<doc/>x", "<doc/><![CDATA[x]]>", "<!--x-->", "<doc/><!--x--><doc/>"] {
         assert_eq!(ask_for(content, "/doc").results[0].decision, Decision::Indeterminate, "{content}");
     }
 }
 
-/// The path that names the one node of a decision counts them too, so that it
-/// names the same node in the caller's own XPath engine.
+/// The path that identifies the node of each decision counts comments too. It
+/// therefore selects the same node in the caller's own XPath engine.
 #[test]
 fn a_split_decision_names_its_node_beside_comments() {
     let resource = category::RESOURCE;

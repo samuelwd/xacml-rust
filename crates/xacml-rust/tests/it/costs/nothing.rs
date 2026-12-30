@@ -1,6 +1,6 @@
-//! Expressions that go on after they found nothing. Each part of an XPath once
-//! took time for each node, and each search in an empty bag for each value, and
-//! no step.
+//! Expressions that continue after a part of them found nothing. Every part of an
+//! XPath must then cost steps or be skipped for each node, and so must every search
+//! in an empty bag for each value. Otherwise they take time that isn't counted.
 
 use xacml_rust::{CustomDataType, InvalidValue};
 
@@ -11,7 +11,7 @@ use crate::support::subject;
 
 const WORD: &str = "urn:example:word";
 
-/// A data type with no index: how its values hash is not known.
+/// A data type without an index, because there is no hash for its values.
 #[derive(PartialEq)]
 pub struct Word(String);
 
@@ -42,7 +42,8 @@ pub const NOTHING_SHAPES: [&str; 7] = [
 
 pub fn nothing_shape(name: &str) -> Shape {
     let content = format!("<r xmlns=\"\">{}</r>", "<a/>".repeat(60_000));
-    // Up to the 4,096 bytes that an XPath may have, from each of the elements.
+    // The predicate is evaluated for each `a`. It has as many parts as fit in the
+    // 4,096 bytes that an XPath can have.
     let from_each = |version: &str, start: &str, part: &str| {
         let path = format!("/r/a[{start}{}]", part.repeat((4096 - 6 - start.len()) / part.len()));
         Shape { policies: selects(version, &path), request: about("", &content, "") }
@@ -75,8 +76,9 @@ pub fn nothing_shape(name: &str) -> Shape {
     }
 }
 
-/// A policy that is evaluated 65,536 times. Its condition is on an attribute of
-/// many values and on another that the request has not.
+/// Returns a shape whose references lead to one policy in 65,536 ways, so it's
+/// evaluated that often unless the budget ends first. Its condition uses one
+/// attribute with many values, and another that is missing from the request.
 fn many_values(condition: &dyn Fn(&str) -> String) -> Shape {
     let one = rule("Deny", &condition(&subject("none", false)));
     let mut policies = vec![policy("p", "deny-overrides", &one)];

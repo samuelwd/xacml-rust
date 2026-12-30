@@ -134,7 +134,7 @@ fn rotated_by_size_with_one_chain_through_all_files() {
     );
     assert_eq!(verified.last, kept);
 
-    // In any order, and from a later file on.
+    // The files can be given in any order, and the oldest ones can be missing.
     files.reverse();
     assert_eq!(verify(&files, &[]).unwrap().unwrap().lines, 500);
     files.pop();
@@ -185,7 +185,7 @@ fn a_file_that_is_moved_or_removed_is_made_anew() {
     wait("the first", || log.status().destinations[0].sent == 1);
     let bytes = fs::metadata(&path).unwrap().len();
     fs::rename(&path, folder.path("moved")).unwrap();
-    // It's told by itself.
+    // The move is reported without another event.
     wait("the notice", || log.status().destinations[0].sent == 2);
     logger.record(event(2)).unwrap();
     wait("the second", || log.status().destinations[0].sent == 3);
@@ -248,8 +248,8 @@ fn an_unfinished_line_is_moved_out_and_told() {
     assert_eq!(verify(&[&path], &[]).unwrap().unwrap().lines, 3);
 }
 
-/// Not a test of its own: the ones below start it as a process that they can kill or
-/// give a full disk.
+/// This isn't a test of its own. Other tests start it as a process that they can kill,
+/// or whose disk seems full.
 #[test]
 fn child() {
     let Ok(path) = std::env::var("AUDIT_LOG_CHILD") else {
@@ -272,7 +272,8 @@ fn child() {
         }
     }
     let mut taken = 0;
-    // One that is late was taken. Once the disk is full, none is.
+    // An event for which `Late` is returned was accepted. Once the disk is full, no
+    // event is accepted.
     let refused = loop {
         let event = event(taken).detail("note", "z".repeat(700));
         match logger.record_and_wait(event, Duration::from_millis(500)) {
@@ -286,15 +287,15 @@ fn child() {
     let status = &log.status().destinations[0];
     assert!(status.failing);
     assert_eq!(status.trouble.unwrap().kind, Trouble::Write);
-    // The next attempt may have put a part of a line behind the whole ones just now, and
-    // takes it back. The one that started this process looks for that at the end.
+    // The next attempt may just have written an incomplete line after the complete ones,
+    // which it removes again. The process that started this one checks that at the end.
     let whole = format!("{path}.whole");
     let mut text = fs::read(&path).unwrap();
     text.truncate(text.iter().rposition(|byte| *byte == b'\n').unwrap() + 1);
     fs::write(&whole, text).unwrap();
     let mut all = numbers(whole.as_ref());
     assert!(all.len() < taken as usize);
-    // Room again: those that were late follow.
+    // There's room again, so the late records are written.
     fs::rename(&path, format!("{path}.old")).unwrap();
     wait("room", || logger.ready().is_ok());
     logger.record_and_wait(event(-2), LONG).unwrap();
@@ -339,7 +340,7 @@ fn killed_while_it_writes_the_chain_goes_on() {
         std::thread::sleep(Duration::from_millis(20 + 17 * round));
         child.kill().unwrap();
         child.wait().unwrap();
-        // The next one begins with a file that has few lines, or is moved.
+        // The next run begins with a file that has few lines, or that is rotated.
         let log = chained(&path);
         log.logger().record(event(-1)).unwrap();
         log.shutdown(LONG);
@@ -377,7 +378,7 @@ fn the_age_of_a_file_goes_on_over_a_restart() {
     ];
     let folder = Folder::new();
     let path = |format| folder.path(&format!("{format:?}"));
-    // No run is as long as the age.
+    // Each run is shorter than the age at which a file is rotated.
     for run in 0..3 {
         let mut log = builder();
         for format in &formats {
@@ -406,7 +407,7 @@ fn the_age_of_a_copy_is_that_of_its_first_record() {
         log.shutdown(LONG);
     };
     run(1);
-    // Put back from a backup: the file is new, and what is in it isn't.
+    // The file was restored from a backup, so the file is new, but its records are old.
     let text = fs::read_to_string(&path).unwrap();
     let (before, rest) = text.split_once("\"time\":\"").unwrap();
     let text = format!("{before}\"time\":\"2026-01-01T00{}", &rest[13..]);

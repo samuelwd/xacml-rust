@@ -1,4 +1,5 @@
-//! An evaluation that takes too long ends, and never as a Permit.
+//! Tests that an evaluation that takes too long is stopped, and never returns a
+//! Permit.
 
 use std::time::Duration;
 
@@ -6,7 +7,8 @@ use xacml_rust::{Attribute, Attributes, Decision, Limits, LoadErrorKind, Pdp, Re
 
 use crate::support::{apply, policy, request, rule, set, string, subject};
 
-/// Compares each of the subject's teams with the others until one is equal.
+/// Returns a condition that compares each of the subject's teams with all teams
+/// until it finds an equal one.
 fn slow() -> String {
     let equal = r#"<Function FunctionId="urn:oasis:names:tc:xacml:1.0:function:string-equal"/>"#;
     let bag = subject("team", false);
@@ -14,7 +16,7 @@ fn slow() -> String {
 }
 
 fn values(count: usize) -> Request {
-    // In this order each value is found last.
+    // In this order, each value is found only after all values before it.
     Request::new().with(category::SUBJECT, "team", (0..count).map(|index| Value::string(&format!("team-{index}"))))
 }
 
@@ -78,23 +80,24 @@ fn several_decisions_share_one_budget() {
     assert!(pdp.respond(&several).is_err());
 }
 
-/// Loading and evaluating both recurse, to a depth the limits set. At the
-/// default limits, and at the most that any may be raised to, that must fit a
-/// thread's usual stack of 2 MiB, which is what a test has, and with no
-/// optimisation.
+/// Loading and evaluating are both recursive, up to a depth that the limits set.
+/// With the default limits, and with the highest values to which they can be
+/// raised, this must fit in a thread's usual stack of 2 MiB, even without
+/// optimization. The thread of a test has a stack of this size.
 #[test]
 fn the_deepest_policy_that_loads_fits_the_stack() {
     deepest(Limits::policies(), 100);
     let mut raised = Limits::policies();
     (raised.depth, raised.expression_depth) = (1_000_000, 1_000_000);
     deepest(raised, 100);
-    // The limit really is no higher: one more is refused, and does not abort.
+    // The limit can't be raised further: one more level is refused, and doesn't
+    // abort the process.
     let mut nested = policy("p", "deny-overrides", "");
     (0..100).for_each(|_| nested = set("s", "deny-overrides", &nested));
     let refused = Pdp::builder().root(nested).limits(raised).build();
     assert_eq!(refused.err().map(|error| error.kind), Some(LoadErrorKind::Limit));
 
-    // Content may be as deep as any element.
+    // Content can be nested as deeply as any other element.
     let content = |depth: usize| "<a>".repeat(depth) + "x" + &"</a>".repeat(depth);
     let decide = |depth: usize| {
         let xml = nodes(1, false, 1).replace("<b/>", &content(depth)).replace("//b", "//a[a]");
@@ -117,7 +120,8 @@ fn deepest(limits: Limits, depth: usize) {
         r#"<VariableDefinition VariableId="v0">{}</VariableDefinition>"#,
         crate::support::typed("boolean", "true")
     );
-    // Defined last to first, so that loading goes all the way down at once.
+    // The variables are defined from last to first, so that loading the first one
+    // recurses to the full depth.
     for index in 1..depth / 2 - 1 {
         let previous = format!(r#"<VariableReference VariableId="v{}"/>"#, index - 1);
         variables = format!(r#"<VariableDefinition VariableId="v{index}">{}</VariableDefinition>"#, not(&previous))
@@ -133,7 +137,7 @@ fn deepest(limits: Limits, depth: usize) {
     }
     let builder = builder.limits(limits);
     let pdp = builder.root(set("root", "deny-overrides", &below)).build().unwrap();
-    // An odd number of `not`s in front of true.
+    // The condition has an odd number of `not`s before `true`.
     assert_eq!(pdp.decide(&Request::new()).unwrap().decision, Decision::NotApplicable);
 }
 
@@ -141,7 +145,7 @@ fn permit_all() -> Pdp {
     Pdp::builder().root(policy("p", "deny-overrides", &rule("Permit", ""))).build().unwrap()
 }
 
-/// Groups of one value each, in as many categories.
+/// Returns a request with this many categories, each with one value.
 fn categories(count: usize) -> Request {
     let mut request = Request::new();
     for index in 0..count {
@@ -153,8 +157,8 @@ fn categories(count: usize) -> Request {
     request
 }
 
-/// Each of these took time that grew with the square of the request, and was
-/// not counted: 80,000 groups held a decision for 3 s and a response for 48 s.
+/// The time once grew with the square of the number of groups and wasn't counted in
+/// steps: 80,000 groups took 3 s for a decision and 48 s for a response.
 #[test]
 fn very_many_groups_are_read_through_once() {
     let pdp = permit_all();
@@ -162,10 +166,11 @@ fn very_many_groups_are_read_through_once() {
     let begun = crate::Clock::start();
     assert_eq!(pdp.decide(&request).unwrap().decision, Decision::Permit);
     assert_eq!(pdp.respond(&request).unwrap().results.len(), 1);
-    // One decision about all of them, by their names.
+    // Requests one decision about all groups, by their names.
     request.references = vec![(0..100_000).map(|index| format!("group-{index}").into()).collect()];
     assert_eq!(pdp.respond(&request).unwrap().results.len(), 1);
-    // Far more than it takes, and far less than the square of it does.
+    // The limit is far more than the time that this needs, and far less than time
+    // in proportion to the square would be.
     assert!(begun.elapsed() < Duration::from_secs(20), "{:?}", begun.elapsed());
 }
 
@@ -177,7 +182,7 @@ fn many_decisions_over_many_groups_are_stopped() {
     assert!(permit_all().respond(&request).is_err());
 }
 
-/// Asks about each of so many nodes.
+/// Returns a request about each of `count` nodes.
 fn nodes(count: usize, include: bool, values: usize) -> String {
     let resource = category::RESOURCE;
     let values =
@@ -193,7 +198,7 @@ fn nodes(count: usize, include: bool, values: usize) -> String {
     )
 }
 
-/// The values were copied for each node, all at once: 632 MB for this one.
+/// When the values were copied for each node, all at once, this request took 632 MB.
 #[test]
 fn a_decision_about_each_node_copies_no_values() {
     let response = permit_all().respond_to_xml(&nodes(1000, false, 20_000)).unwrap();
@@ -206,11 +211,11 @@ fn repeating_a_long_list_in_every_result_is_stopped() {
     let pdp = permit_all();
     assert!(pdp.respond_to_xml(&nodes(1000, true, 100)).is_ok());
     assert!(pdp.respond_to_xml(&nodes(1000, true, 20_000)).is_err());
-    // In one result it is written once.
+    // In a single result, the list is written once.
     assert!(pdp.respond_to_xml(&nodes(1, true, 20_000)).is_ok());
 }
 
-/// Each attribute is compared with every designator of its identifier.
+/// Each attribute is compared with every designator that has the same identifier.
 #[test]
 fn many_attributes_of_many_designators_are_stopped() {
     let designators: String = (0..2000)
@@ -229,7 +234,7 @@ fn many_attributes_of_many_designators_are_stopped() {
     assert!(pdp.decide(&asked(100_000)).is_err());
 }
 
-/// The least budget that is enough for the request.
+/// Returns the lowest budget that is enough for the request.
 fn needed(request: &Request) -> u64 {
     let is_enough = |budget: u64| {
         let xml = policy("p", "deny-overrides", &rule("Permit", ""));
@@ -244,8 +249,9 @@ fn needed(request: &Request) -> u64 {
     enough
 }
 
-/// To find a namespace node, and to name it for the decision about it, all that
-/// are in scope are looked through: for each of so many, as many, twice.
+/// Finding a namespace node, and naming it for the decision about it, each read all
+/// namespaces that are in scope. With `count` namespaces, this happens `count`
+/// times for each of the two.
 #[test]
 fn a_decision_about_each_namespace_counts_those_in_scope() {
     let needed = |count: usize| {
@@ -254,18 +260,18 @@ fn a_decision_about_each_namespace_counts_those_in_scope() {
         let version = "<RequestDefaults><XPathVersion>http://www.w3.org/TR/1999/REC-xpath-19991116</XPathVersion></RequestDefaults><Attributes ";
         let xml = xml.replacen("<Attributes ", version, 1);
         let request = Request::from_xml(&xml, &Limits::requests()).unwrap();
-        // With that of the prefix `xml`.
+        // One more than `count`, because of the prefix `xml`.
         assert_eq!(permit_all().respond(&request).unwrap().results.len(), count + 1);
         needed(&request)
     };
-    // What grows with their number alone goes out. What is left is two steps
-    // for each of 2 times 100 times 100, but for twice those of 50 times 50.
+    // The subtraction removes the steps that grow in proportion to the number of
+    // namespaces. The remaining steps are 2 for each of the 2 × 100 × 100 reads,
+    // minus twice those for 2 × 50 × 50, which is 20,000.
     let more = needed(100) - 2 * needed(50);
     assert!((19_000..21_000).contains(&more), "{more}");
 }
 
-/// Each value of an obligation is copied into the result, and into the
-/// response.
+/// Each value of an obligation is copied into the result and into the response.
 #[test]
 fn the_values_of_an_obligation_count_by_their_length() {
     let duty = format!(
@@ -279,12 +285,12 @@ fn the_values_of_an_obligation_count_by_their_length() {
         assert_eq!(outcome.obligations[0].assignments.len(), 3);
         outcome.steps
     };
-    // A step for each 8 bytes.
+    // Copying takes one step for each 8 bytes.
     assert_eq!(steps(80_010) - steps(10), 3 * 10_000);
 }
 
-/// The text of an integer takes time by the square of its length, unlike that
-/// of any other value.
+/// Creating the text of an integer takes time in proportion to the square of its
+/// length. Other values don't.
 #[test]
 fn the_text_of_a_long_integer_counts_by_its_square() {
     let one = r#"<AttributeDesignator Category="c" AttributeId="a" DataType="http://www.w3.org/2001/XMLSchema#integer" MustBePresent="true"/>"#;
@@ -296,7 +302,7 @@ fn the_text_of_a_long_integer_counts_by_its_square() {
         let number = Value::Integer("7".repeat(digits).parse().unwrap());
         pdp.decide(&Request::new().with("c", "a", [number])).unwrap().steps
     };
-    // What grows with the length alone goes out.
+    // The subtraction removes the steps that grow in proportion to the length.
     let more = steps(4096) - 2 * steps(2048);
     assert!((400..600).contains(&more), "{more}");
 }

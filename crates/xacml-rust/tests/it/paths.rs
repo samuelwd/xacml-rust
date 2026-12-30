@@ -1,5 +1,5 @@
-//! Attribute selectors (core spec 5.30 and 7.3.7) and functions of XPath
-//! expressions (A.3.15), beyond those of `content.rs`.
+//! Tests attribute selectors (core spec 5.30 and 7.3.7) and functions of XPath
+//! expressions (A.3.15) that `content.rs` doesn't cover.
 
 use xacml_rust::{BudgetExceeded, DataType, Decision, LoadErrorKind, Outcome, Pdp, PdpBuilder, category};
 
@@ -7,7 +7,7 @@ use crate::support::{apply, policy, rule, string};
 
 const V3: &str = "urn:oasis:names:tc:xacml:3.0:function:";
 
-/// A policy that permits when the condition holds.
+/// Returns the builder of a PDP with a policy that permits if the condition is true.
 fn builder(condition: &str) -> PdpBuilder {
     let xpath = "<PolicyDefaults><XPathVersion>http://www.w3.org/TR/1999/REC-xpath-19991116</XPathVersion></PolicyDefaults><Target/>";
     Pdp::builder().root(policy("p", "deny-overrides", &rule("Permit", condition)).replacen("<Target/>", xpath, 1))
@@ -20,7 +20,7 @@ fn selector(path: &str, data: DataType, must_be_present: bool) -> String {
     )
 }
 
-/// Whether the subject, the resource or both have the content.
+/// Returns a request in which each of these categories has the content.
 fn asking(content: &str, categories: &[&str]) -> String {
     let groups: String = categories
         .iter()
@@ -58,8 +58,8 @@ fn a_selector_that_finds_nothing_is_an_error_if_it_must_be_present() {
     assert_eq!(holds("r/v", false), Decision::Permit);
 }
 
-/// Core spec A.3.15: two nodes are equal "if they have the same identity".
-/// Those of two categories never do, though they look the same.
+/// Core spec A.3.15: two nodes are equal "if they have the same identity". Nodes of
+/// two categories never have the same identity, even if they look the same.
 #[test]
 fn nodes_of_two_categories_are_not_the_same() {
     let path = |category: &str| {
@@ -77,8 +77,8 @@ fn nodes_of_two_categories_are_not_the_same() {
     }
 }
 
-/// Core spec 7.3.7 lists how a value of each type is made from a node, and
-/// has no way for these five.
+/// Core spec 7.3.7 defines how a value of each type is created from a node, except
+/// for these five types.
 #[test]
 fn a_selector_of_a_type_that_no_node_gives_is_refused() {
     let count = |data: DataType| {
@@ -93,7 +93,8 @@ fn a_selector_of_a_type_that_no_node_gives_is_refused() {
     for data in [DataType::String, DataType::AnyUri, DataType::Date, DataType::HexBinary] {
         assert!(count(data).is_ok(), "{data:?}");
     }
-    // No function takes a bag of XPath expressions; a match takes each.
+    // No function takes a bag of XPath expressions, but a `<Match>` compares each
+    // value of one.
     let literal = format!(
         r#"<AttributeValue DataType="{}" XPathCategory="{}">r</AttributeValue>"#,
         DataType::XPathExpression.uri(),
@@ -108,8 +109,8 @@ fn a_selector_of_a_type_that_no_node_gives_is_refused() {
     assert_eq!(refused.err().map(|error| error.kind), Some(LoadErrorKind::Unsupported));
 }
 
-/// XPath 1.0, 3.4: a node-set equals a string if there is a node in it whose
-/// string-value does, wherever it stands.
+/// XPath 1.0, 3.4: a node-set equals a string if any of its nodes has that
+/// string-value, whatever the node's position.
 #[test]
 fn a_predicate_holds_for_any_node_it_finds() {
     let found = |values: &str| {
@@ -126,8 +127,8 @@ fn a_predicate_holds_for_any_node_it_finds() {
     assert_eq!(found(""), Decision::NotApplicable);
 }
 
-/// `//nothing` meets each node three times: as one below the root, as one to
-/// look below, and as a child that might have the name.
+/// `//nothing` visits each node three times: as a node below the root, as a node
+/// whose children are read, and as a child that could have the name.
 #[test]
 fn each_node_that_a_path_visits_takes_steps() {
     let size = apply("string-bag-size", &[&selector("//nothing", DataType::String, false)]);

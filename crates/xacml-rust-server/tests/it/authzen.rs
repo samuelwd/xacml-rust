@@ -1,4 +1,4 @@
-//! The AuthZEN Authorization API.
+//! Tests the AuthZEN Authorization API.
 
 use std::fs::write;
 use std::io::Write as _;
@@ -44,8 +44,8 @@ fn with_numbers(count: usize) -> Value {
     json!({"type": "user", "id": "alice", "properties": {"n": vec![7; count]}})
 }
 
-// The policies for the conformance suite's table. Each function gives the XML of
-// an expression.
+// Functions for the policies of the conformance suite's table. Each returns the XML
+// of an expression.
 
 fn apply(function: &str, arguments: &[String]) -> String {
     format!("<Apply FunctionId=\"urn:oasis:names:tc:xacml:{function}\">{}</Apply>", arguments.concat())
@@ -58,7 +58,8 @@ fn designator(category: &str, id: &str, data_type: &str) -> String {
     )
 }
 
-/// Whether the attribute has this value among others.
+/// Returns an expression that is true if the attribute has this value, possibly among
+/// others.
 fn is(category: &str, id: &str, value: &str) -> String {
     equals(category, id, "string", value)
 }
@@ -84,8 +85,9 @@ fn or(all: &[String]) -> String {
     apply("1.0:function:or", all)
 }
 
-/// The rules of the suite's `data/reference.json`, in its order. What the table
-/// lends to an entity, a rule here knows by the entity's ID.
+/// Returns the rules of the suite's `data/reference.json`, in the same order. Where
+/// the suite's table supplies an attribute for an entity, a rule here recognizes the
+/// entity by its ID.
 fn reference_policy() -> String {
     let subject = |r#type: &str, id: &str| and(&[is(SUBJECT, "type", r#type), is(SUBJECT, "id", id)]);
     let resource = |r#type: &str| is(RESOURCE, "type", r#type);
@@ -95,7 +97,7 @@ fn reference_policy() -> String {
         is(RESOURCE, "status", "archived"),
         and(&[is(RESOURCE, "id", "record-2"), is_absent(RESOURCE, "status")]),
     ]);
-    // An attribute that isn't there where one must be.
+    // The missing attribute gives an empty bag, so `string-one-and-only` fails.
     let fails = apply("1.0:function:string-one-and-only", &[designator(ACTION, "nothing", "string")]);
     let fails = apply("1.0:function:string-equal", &[fails.clone(), fails]);
     let rules = [
@@ -161,7 +163,8 @@ fn the_conformance_suite_passes() {
     let file = folder.parent().expect("a folder").join("authzen-tokens");
     write(&file, format!("suite {TOKEN}")).expect("a file");
     let tokens = file.to_str().expect("a name");
-    // Its identifier is its address, and that isn't known before it listens.
+    // The identifier would normally be the server's address, but that isn't known
+    // before the server listens. So the test sets a fixed one.
     let server =
         Server::start(&folder, &["--authzen", "--authzen-identifier", "https://pdp.example.com", "--tokens", tokens]);
     let mut settings = Settings::new(format!("http://{}", server.address));
@@ -169,7 +172,7 @@ fn the_conformance_suite_passes() {
     settings.authorization = Some(format!("Bearer {TOKEN}"));
     let report = suite::run(&settings).expect("the suite runs");
     assert!(report.passed(true), "{report}");
-    // There's no search, and the metadata isn't signed.
+    // The server has no search API, and doesn't sign its metadata.
     let expected = |why: &str| {
         why == "the metadata is not signed"
             || why.starts_with("the metadata has no search_") && why.ends_with("_endpoint")
@@ -191,7 +194,8 @@ fn it_is_off_unless_a_setting_turns_it_on() {
     let server = Server::start(&folder, &["--authzen"]);
     let answer = post(&server, ONE, &[], &reads("alice"));
     assert_eq!((answer.status, json_of(&answer)), (200, json!({"decision": true})), "{answer:?}");
-    // Nor is it on the admin listener, and without an identifier there's no metadata.
+    // The API isn't on the admin listener either, and without an identifier there's
+    // no metadata.
     let body = reads("alice").to_string();
     let message = message("POST", ONE, &[("Content-Type", "application/json")], body.as_bytes());
     assert_eq!(exchange(&mut connect(server.admin), &message).expect("an answer").status, 404);
@@ -215,7 +219,7 @@ fn the_identifier_sets_the_paths_and_the_metadata() {
     assert_eq!(post(&server, ONE, &[], &reads("alice")).status, 404);
 }
 
-/// Every answer has the request's `X-Request-ID`, and no refusal has a decision.
+/// Every answer has the `X-Request-ID` of its request, and no refusal has a decision.
 #[test]
 fn it_has_the_checks_of_the_pdp() {
     let file = folder().join("tokens");
@@ -258,13 +262,14 @@ fn it_has_the_checks_of_the_pdp() {
     let refused = post(&server, ONE, &[], &reads("alice"));
     assert_eq!(refused.header("www-authenticate"), Some("Bearer"));
     assert_eq!(json_of(&refused)["code"], json!("unauthorized"));
-    // The client that sends no more of its body has the time of `--body-timeout`.
+    // The rest of the body never comes, so the request fails after the time of
+    // `--body-timeout`.
     let mut slow = server.connect();
     let mut message = message("POST", ONE, &[known, id, ("Content-Type", "application/json")], &[b' '; 100]);
     message.truncate(message.len() - 50);
     let answer = exchange(&mut slow, &message).expect("an answer");
     assert_eq!((answer.status, answer.header("connection")), (408, Some("close")));
-    // Those who aren't known don't get to send one.
+    // An unauthenticated client is refused before it sends its body.
     let start = b"POST /access/v1/evaluation HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n";
     assert_eq!(exchange(&mut server.connect(), start).expect("an answer").status, 401);
 }
@@ -288,7 +293,8 @@ fn obligations_make_a_permit_a_deny_unless_they_are_wanted() {
     }
 }
 
-/// A request that is right for AuthZEN and has no form in XACML is a deny.
+/// If a valid AuthZEN request can't be mapped to XACML, the AuthZEN decision is
+/// `false` and the XACML decision in the context is `Indeterminate`.
 #[test]
 fn a_property_cannot_change_the_subject() {
     let server = Server::start(&folder_with(&permits()), &["--authzen"]);
@@ -303,7 +309,7 @@ fn a_property_cannot_change_the_subject() {
     assert_eq!(server.metric("xacml_decisions_total{decision=\"Indeterminate\"}"), 1);
 }
 
-/// `n` equal integers take `slow_policy` about 4 `n`² steps.
+/// With `n` equal integers, `slow_policy` takes about 4 `n`² steps.
 #[test]
 fn the_evaluations_of_a_request_share_its_limits() {
     let folder = folder_with(&slow_policy());
@@ -319,17 +325,18 @@ fn the_evaluations_of_a_request_share_its_limits() {
         let all = all["evaluations"].as_array().expect("a list").iter();
         all.map(|one| one["decision"].as_bool().expect("a decision")).collect()
     };
-    // Each takes more than a third of the budget by itself.
+    // Each evaluation takes more than a third of the budget by itself.
     let all = decisions(&request(180, 20));
     let permitted = all.iter().filter(|permitted| **permitted).count();
     assert!((1..=3).contains(&permitted) && all[..permitted].iter().all(|one| *one), "{all:?}");
-    // The time for a large entity that every item shares counts too.
+    // Mapping a large entity that all evaluations share also counts.
     let mut large = request(0, 1000);
     large["subject"]["properties"] = json!({"p": "a".repeat(100_000)});
     let all = decisions(&large);
     assert_eq!(all.len(), 1000);
     assert!((1..200).contains(&all.iter().filter(|permitted| **permitted).count()));
-    // Nor is a mapping that fails for nothing, or made when nothing is left.
+    // A mapping that fails also takes steps, and no mapping is made when no steps are
+    // left.
     let members: serde_json::Map<_, _> = (0..10_000).map(|at| (format!("a{at}"), json!(0))).collect();
     let mut failing = request(0, 100);
     failing["subject"]["properties"] = Value::Object(members);
@@ -338,15 +345,16 @@ fn the_evaluations_of_a_request_share_its_limits() {
     let reasons = answer["evaluations"].as_array().expect("a list").iter();
     let reasons = reasons.map(|one| one["context"]["xacml.status"]["StatusMessage"].as_str().expect("a message"));
     let mapped = reasons.filter(|reason| reason.contains("can't be in a string")).count();
-    // Each takes 160,000 of the 300,000 steps.
+    // The 10,000 numeric properties alone cost 160,000 steps per mapping, so two
+    // attempts exhaust the 300,000-step budget.
     assert_eq!(mapped, 2, "{answer}");
-    // One that was stopped leaves nothing for those after it.
+    // An evaluation that was stopped leaves no steps for those after it.
     let small = json!({"type": "user", "id": "bob"});
     let mut stopped = request(400, 3);
     stopped["evaluations"][1]["subject"] = small.clone();
     stopped["evaluations"][2]["subject"] = small;
     assert_eq!(decisions(&stopped), [false; 3]);
-    // The next request has a budget of its own.
+    // The next request has its own budget.
     assert_eq!(decisions(&request(1, 2)), [true, true]);
     let answer = post(&server, MANY, &[], &request(1, 1001));
     assert_eq!(answer.status, 400, "{answer:?}");
@@ -364,12 +372,14 @@ fn a_response_has_its_limit() {
     let server = Server::start(&folder, &arguments);
     let answer = json_of(&post(&server, MANY, &[], &json!({"evaluations": vec![reads("alice"); 4]})));
     let all: Vec<_> = answer["evaluations"].as_array().expect("a list").iter().map(|one| &one["decision"]).collect();
-    // An obligation is never left out of a permit.
+    // An obligation is never left out of a permit. A decision that doesn't fit
+    // becomes `Indeterminate` instead.
     assert_eq!(all, [true, true, false, false]);
     assert_eq!(answer["evaluations"][2]["context"]["xacml.decision"], json!("Indeterminate"));
 }
 
-/// One request has one thread and one place, however many evaluations it has.
+/// A request takes one thread and one place, regardless of the number of its
+/// evaluations.
 #[test]
 fn requests_wait_for_their_turn_and_are_refused_when_the_queue_is_full() {
     let folder = folder_with(&slow_policy());
@@ -383,7 +393,8 @@ fn requests_wait_for_their_turn_and_are_refused_when_the_queue_is_full() {
     let slow = message("POST", ONE, &[("Content-Type", "application/json")], slow.to_string().as_bytes());
     let mut clients = Vec::new();
     let refused = until("the queue is full", || {
-        // The one before was refused if it came during the question below.
+        // The previous slow request was refused if it arrived while the check below
+        // was running, so each round sends another.
         clients.push(server.connect());
         clients.last_mut()?.write_all(&slow).expect("it's sent");
         std::thread::sleep(Duration::from_millis(50));
@@ -393,7 +404,7 @@ fn requests_wait_for_their_turn_and_are_refused_when_the_queue_is_full() {
     assert_eq!((refused.header("retry-after"), refused.header("x-request-id")), (Some("1"), Some("a")));
     assert_eq!(json_of(&refused), json!({"code": "unavailable", "error": "too many requests are waiting"}));
     assert_eq!(server.decide(&with_string("a", false)).status, 503);
-    // Its evaluation still runs when the client has gone, and so it keeps its thread.
+    // The evaluation still runs after the client disconnects, and keeps its thread.
     drop(clients);
     assert_eq!(server.decide(&with_string("a", false)).status, 503);
 }

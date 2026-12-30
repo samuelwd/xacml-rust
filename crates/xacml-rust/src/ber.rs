@@ -1,24 +1,26 @@
-//! The values of X.500 names that are written as `#` and the bytes of their
-//! BER encoding in hexadecimal (RFC 2253, 2.4; X.690).
+//! Reads values of X.500 names that are written as `#` and the hexadecimal
+//! bytes of their BER encoding (RFC 2253, 2.4; X.690).
 //!
-//! A string in it is the same value as that string written plainly. Any other
-//! value is compared by its bytes, so it must be written in the one way that
-//! DER allows. What is wrong, or could be read in two ways, is no value.
+//! An encoded string is the same value as that string in plain text. Any other
+//! value is compared by its bytes, so its tags, lengths, and nesting must have
+//! the form that DER requires. Otherwise, it is refused. The contents of
+//! primitive values and the order of the items in a SET aren't checked.
 
 use std::fmt::Write as _;
 
-/// How deep a value may be nested. Those in real names have one level.
+/// The maximum nesting depth of a value. Values in real names have one level.
 const DEEPEST: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Encoded {
-    /// A string, whatever the type of string.
+    /// A string of any string type.
     Text(String),
-    /// Any other value: its bytes in lower case.
+    /// Any other value: its bytes as lowercase hexadecimal digits.
     Bytes(String),
 }
 
-/// Reads hexadecimal digits, in either case and with nothing else among them.
+/// Reads hexadecimal digits in uppercase or lowercase. Any other character is
+/// refused.
 pub(crate) fn read(digits: &str) -> Option<Encoded> {
     if !digits.len().is_multiple_of(2) {
         return None;
@@ -48,13 +50,13 @@ pub(crate) fn read(digits: &str) -> Option<Encoded> {
 struct Element<'b> {
     tag: u8,
     contents: &'b [u8],
-    /// Whether the length was written in the fewest bytes.
+    /// Whether the length was written with the fewest possible bytes.
     is_shortest: bool,
     rest: &'b [u8],
 }
 
-/// The first element of these bytes. A tag of several bytes and a length that
-/// isn't given are refused.
+/// Returns the first element of these bytes. Tags of several bytes and
+/// indefinite lengths are refused.
 fn element(bytes: &[u8]) -> Option<Element<'_>> {
     let (&[tag, first], mut rest) = bytes.split_first_chunk()?;
     if tag & 0x1f == 0x1f {
@@ -63,7 +65,7 @@ fn element(bytes: &[u8]) -> Option<Element<'_>> {
     let (mut length, mut is_shortest) = (usize::from(first), true);
     if first >= 0x80 {
         let (count, after) = rest.split_at_checked(usize::from(first & 0x7f))?;
-        // No document is so large that a longer count has a meaning.
+        // No document is large enough to need a length of more than 4 bytes.
         if !(1..=4).contains(&count.len()) {
             return None;
         }
@@ -75,8 +77,8 @@ fn element(bytes: &[u8]) -> Option<Element<'_>> {
     Some(Element { tag, contents, is_shortest, rest })
 }
 
-/// The text of a string type; `None` when the tag is of another type, and
-/// `Some(None)` when the bytes are no text of this one.
+/// Returns the text of a string type. Returns `None` if the tag is of another
+/// type, and `Some(None)` if the bytes aren't valid text for this string type.
 fn string(tag: u8, bytes: &[u8]) -> Option<Option<String>> {
     let wide = |size: usize| {
         let unit = |unit: &[u8]| unit.iter().fold(0, |sum, byte| sum << 8 | u32::from(*byte));
@@ -88,8 +90,9 @@ fn string(tag: u8, bytes: &[u8]) -> Option<Option<String>> {
         // UTF8String.
         0x0c => utf8(),
         // NumericString, PrintableString, TeletexString, IA5String,
-        // GraphicString, VisibleString and GeneralString. Past ASCII some
-        // libraries read them as Latin-1 and others not, so those are refused.
+        // GraphicString, VisibleString, and GeneralString. Some libraries read
+        // bytes outside ASCII as Latin-1 and others don't, so those bytes are
+        // refused.
         0x12..=0x14 | 0x16 | 0x19..=0x1b => bytes.is_ascii().then(utf8).flatten(),
         // UniversalString and BMPString.
         0x1c => wide(4),
@@ -98,17 +101,19 @@ fn string(tag: u8, bytes: &[u8]) -> Option<Option<String>> {
     })
 }
 
-/// Whether this is as DER writes it, as far as its structure goes. Recursive,
-/// with a bounded depth.
+/// Returns whether the tags, lengths, and nesting of this element are valid
+/// DER. The contents of primitive values and the order of the items in a SET
+/// aren't checked. This function is recursive, with a limited depth.
 fn is_der(one: &Element<'_>, deeper: usize) -> bool {
     let is_constructed = one.tag & 0x20 != 0;
     let is_known = match one.tag {
         // SEQUENCE and SET.
         0x30 | 0x31 => true,
-        // Of the other universal types: the end of a length that isn't given,
-        // and those that no value of a name has.
+        // Other universal types that are refused: the end marker of an
+        // indefinite length, and types that no value of a name has.
         0x00 | 0x08 | 0x0b | 0x1d => false,
-        // A string in pieces too is one value written in another way.
+        // A string split into pieces is refused too, because it's another
+        // encoding of the same value.
         0x01..=0x3f => !is_constructed && !matches!(one.tag, 0x10 | 0x11),
         _ => true,
     };
@@ -146,7 +151,7 @@ mod tests {
             ("1e0400e90061", "éa"),
             ("1c0400000061", "a"),
             ("1c040001d11e", "\u{1d11e}"),
-            // The length in more bytes than it needs is still BER.
+            // A length with more bytes than needed is still valid BER.
             ("0c810161", "a"),
             ("0c820001 61", "a"),
         ] {

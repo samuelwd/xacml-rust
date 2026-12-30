@@ -1,9 +1,9 @@
 //! `sanitizer`, `sensitivity_labels`, `hmac_integrity`, and `taxonomy_validation`.
 //!
-//! There, a secret salt gives each record an HMAC of its own, which shows that a
-//! record was changed and not that one was removed. Here a file has a hash chain, and
-//! the keyed hash is for values that shouldn't be read: so the scenarios about
-//! integrity are put to the chain, and those about the salt to the key.
+//! In go-audit, each record has its own HMAC with a secret salt, which shows whether a
+//! record was changed, but not whether one was removed. In this crate, a file has a hash
+//! chain, and the keyed hash replaces values that shouldn't be readable. So the scenarios
+//! about integrity test the chain, and those about the salt test the key.
 
 use audit_log::{
     Catalog, CatalogError, Destination, Event, EventType, Field, HashKey, LogFile, Party, Privacy,
@@ -108,7 +108,7 @@ mod sensitivity_labels {
 
     #[test]
     fn explicit_field_label_in_taxonomy_yaml_resolves_correctly() {
-        // Here a field is declared private, and an operator can allow it.
+        // In this crate, a field is declared private, and an operator can allow it.
         let kind = EventType::new("test.user.update", "User changed")
             .field(Field::text("email", 256).private());
         for (rules, there) in [
@@ -158,7 +158,8 @@ mod sensitivity_labels {
     #[test]
     fn framework_fields_never_stripped_all_four_verified() {
         let names = ["type", "time", "severity", "id", "service"];
-        // Differs: a rule that names one is an error, and one that covers all spares them.
+        // Differs: a path that names one of these fields is an error, and a path that
+        // covers all fields doesn't change them.
         for name in names {
             let rules = Privacy::new().mask(&format!("/{name}")).unwrap();
             let log = builder()
@@ -192,7 +193,7 @@ mod sensitivity_labels {
 
     #[test]
     fn invalid_regex_pattern_gives_a_taxonomy_parse_error() {
-        // Here a path that isn't one.
+        // The counterpart in this crate is an invalid path.
         for path in ["details", "/details/mark*", "/a~3", ""] {
             assert!(Privacy::new().mask(path).is_err(), "{path}");
         }
@@ -218,7 +219,7 @@ mod hmac_integrity {
         (folder, text.lines().map(str::to_owned).collect())
     }
 
-    /// The hash of a line, as the documentation says it's made.
+    /// Computes the hash of a line as the documentation describes it.
     fn recomputed(line: &str) -> String {
         let covered = line.rsplit_once(",\"hash\":\"").unwrap().0;
         let hash = Sha256::new()
@@ -289,7 +290,7 @@ mod hmac_integrity {
 
     #[test]
     fn salt_version_appears_in_output() {
-        // A name made of the key itself, so that nobody forgets to change it.
+        // The key's name is derived from the key itself, so it changes with the key.
         let hashed = |key: &[u8]| {
             let rules = Privacy::new()
                 .hash_key(HashKey::new(key).unwrap())
@@ -313,8 +314,8 @@ mod hmac_integrity {
 
     #[test]
     fn reserved_library_field_name_rejected_at_runtime() {
-        // Differs: what an application adds is below `details`, so that it can't take
-        // the place of a member of the record's own.
+        // Differs: the application's fields are under `details`, so they can't replace a
+        // member of the record.
         let kind =
             EventType::new("test.user.update", "User changed").field(Field::text("chain", 64));
         let folder = Folder::new();
@@ -392,7 +393,7 @@ mod taxonomy_validation {
 
     #[test]
     fn valid_name_at_exactly_128_bytes_is_accepted() {
-        // Differs: 64 bytes.
+        // Differs: the limit is 64 bytes.
         let longest = |more: usize| -> &'static str {
             String::leak(format!("test.user.{}", "a".repeat(54 + more)))
         };
@@ -402,7 +403,8 @@ mod taxonomy_validation {
 
     #[test]
     fn unknown_fields_accepted_with_warning_in_warn_mode() {
-        // The warning is in the record, by name: the value could be anything.
+        // The record lists the field's name as a warning, but not the value, which could
+        // be confidential.
         let record = written(
             Privacy::new(),
             [user_create("a").detail("unknown", "value")],

@@ -1,4 +1,4 @@
-//! Which files are policies, and a server that doesn't start.
+//! Tests which files are loaded as policies, and when the server doesn't start.
 
 use std::fs::{create_dir, write};
 use std::io::{BufRead as _, BufReader};
@@ -20,7 +20,7 @@ fn a_folder_has_roots_and_references() {
     let folder = folder_with(&refers_to("permits"));
     create_dir(folder.join("references")).expect("a folder");
     write(folder.join("references/permits.xml"), permits()).expect("a file");
-    // As a Kubernetes volume has them.
+    // A Kubernetes volume contains folders with such names.
     create_dir(folder.join("..2026_12_24")).expect("a folder");
     let server = Server::start(&folder, &[]);
     assert!(is(&server.decide(&with_string("a", false)).body, "Permit", "ok"));
@@ -36,13 +36,13 @@ fn files_are_named_one_by_one_too() {
     let named = ["--policy", root.to_str().expect("a name"), "--reference", reference.to_str().expect("a name")];
     let server = Server::start(&folder, &[&named[..], &["--combine", "deny-overrides"]].concat());
     assert!(is(&server.decide(&with_string("a", false)).body, "Deny", "ok"));
-    // The folder comes last.
+    // The policies of the folder come after the named files.
     let server = Server::start(&folder, &[&named[..], &["--combine", "first-applicable"]].concat());
     assert!(is(&server.decide(&with_string("a", false)).body, "Permit", "ok"));
 }
 
-/// The newest version that fits, and one that is named before one of the folder.
-/// A reload reads named files again too.
+/// A reference uses the newest matching named file, even if the folder contains a
+/// newer match. A reload reads the named files again.
 #[test]
 fn a_named_file_is_found_by_its_id_and_version() {
     let elsewhere = folder();
@@ -72,7 +72,7 @@ fn a_named_file_is_found_by_its_id_and_version() {
     assert!(decides("Deny"));
 }
 
-/// Such a link could lead to a file that others can write.
+/// Such a link could lead to a file that other users can write.
 #[test]
 fn a_link_out_of_the_folder_is_refused() {
     let elsewhere = folder_with(&policy("denies", "Deny", ""));
@@ -103,7 +103,8 @@ fn a_server_without_good_policies_does_not_start() {
         (folder_with(&refers_to("missing")), "Reference error"),
         (folder_with(&bad), "Unsupported error"),
         (with_other("b.xml", &policy("b", "Deny", "")), "--combine is required"),
-        // It could be a policy that denies, with a name that nobody sees is wrong.
+        // The file could be a policy that denies, with a wrong name that nobody
+        // notices.
         (with_other("deny.xml.bak", &permits()), "deny.xml.bak\": only .xml files"),
         (with_other("references", ""), "references"),
     ] {
@@ -115,7 +116,8 @@ fn a_server_without_good_policies_does_not_start() {
         assert!(log.contains(line), "{log}");
         assert!(!log.contains(secret) && !log.contains("listening"), "{log}");
     }
-    // The error of a policy for references can quote it, whoever finds it.
+    // An error in a policy for references can quote the policy, regardless of
+    // which code finds the error.
     let folder = folder_with(&permits());
     std::fs::create_dir(folder.join("references")).expect("a folder");
     let quoted =
@@ -164,7 +166,7 @@ fn the_health_check_asks_a_running_server() {
     let all = format!("0.0.0.0:{}", server.address.port());
     assert_eq!(check(&["--listen", &all, "--insecure-listen"]), Some(0));
     assert_eq!(check(&["--admin-listen", &admin]), Some(0));
-    // It can't ask over TLS.
+    // The health check can't use TLS.
     assert_eq!(check(&["--listen", &address, "--tls-cert", "/c", "--tls-key", "/k"]), Some(1));
     server.signal("TERM");
     server.end();

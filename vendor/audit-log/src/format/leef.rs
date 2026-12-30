@@ -1,8 +1,9 @@
-//! IBM QRadar's Log Event Extended Format 2.0, by IBM's "Log Event Extended
-//! Format (LEEF), Version 2".
+//! IBM QRadar's Log Event Extended Format 2.0, as described in IBM's "Log Event
+//! Extended Format (LEEF), Version 2".
 //!
-//! It names no way to escape a character. So a tab, which separates the
-//! attributes here, a line break, and in the header a `|` never get in.
+//! The format has no way to escape a character. Tabs, which separate the
+//! attributes, and line breaks in a value are therefore replaced, as is a `|`
+//! in the header.
 
 use std::io::Write as _;
 
@@ -40,7 +41,7 @@ pub(super) fn line(record: &Record, service: &Service, out: &mut Vec<u8>) {
     out.extend_from_slice(b"x09|");
 
     let decision = |name: &str| record.get(&["decision", name]);
-    // QRadar wants the format of a time beside it.
+    // QRadar needs the format of the time in a separate attribute.
     let _ = write!(
         out,
         "devTime={}\tdevTimeFormat=MMM dd yyyy HH:mm:ss.SSS z\t",

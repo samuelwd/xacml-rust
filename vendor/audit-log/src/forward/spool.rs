@@ -1,13 +1,15 @@
-//! Records on the disk until a receiver has them.
+//! Keeps records on the disk until a receiver has them.
 //!
-//! A spool is a folder of segments, `<number>.spool`. Each begins with a line that
-//! names its format, and has one frame for each record: its length (4 bytes, big
-//! endian), the first 8 bytes of the SHA-256 of the rest, and the rest: the ID, the
-//! time in microseconds since 1970 (8 bytes), the severity (1), the trace (25, all
-//! zero without one), how many lost records it tells of (8), the length of the type (1),
-//! the type, and the record. The file `position` says up to where the receiver has them: the number of a segment, the
-//! byte in it, and the first 8 bytes of the SHA-256 of both. The file `aside` has the frames of
-//! records that failed alone and wait for another attempt, while those after them go on.
+//! A spool is a folder of segments, `<number>.spool`. Each segment begins with a line that names
+//! its format, followed by one frame for each record. A frame consists of the length of its rest (4
+//! bytes, big endian), the first 8 bytes of the rest's SHA-256, and the rest: the ID (16 bytes),
+//! the time in microseconds since 1970 (8), the severity (1), the trace (25, all zero without a
+//! trace), the number of lost records that the record reports (8), the length of the type (1), the
+//! type, and the record.
+//!
+//! The file `position` says where reading continues after a restart: the number of a segment, a
+//! position in it in bytes, and the first 8 bytes of the SHA-256 of both. The file `aside` has the
+//! frames of records that are set aside, and wait for another attempt while later records are sent.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -23,18 +25,18 @@ use crate::status::{State, hold};
 use crate::time::after;
 use crate::{Sync, Trouble};
 
-/// A folder in which records wait until they're sent, also when the application or the
-/// machine starts again. Syslog has no confirmation, so a record that was sent can still be
-/// lost.
+/// A folder in which records wait until they're sent, even if the application or the machine
+/// restarts. Syslog has no confirmation, so a record can still be lost after it was sent.
 ///
-/// Delivered records stay in the last file until it's full or the log starts again. It has up
-/// to an eighth of [`size`](Self::size), 16 MiB at most.
+/// Delivered records can stay in the last file until the file is full, the spool needs room, or the
+/// log starts again. That file usually has at most an eighth of [`size`](Self::size), and at most
+/// 16 MiB.
 ///
-/// It's created with mode 700, and its files with mode 600. Records in it have been
-/// through the privacy settings.
+/// The folder is created with mode 700, and its files with mode 600. The privacy settings have
+/// already been applied to the records in it.
 ///
-/// [`Builder::start`](crate::Builder::start) returns an error if the group or others can write
-/// one of its files. In
+/// [`Builder::start`](crate::Builder::start) returns an error if the group or others can write one
+/// of its files. In
 /// [Kubernetes](https://github.com/samuelwd/audit-log-rust/blob/main/docs/audit-log.md#kubernetes),
 /// a volume with `fsGroup` needs `fsGroupChangePolicy: OnRootMismatch`.
 #[derive(Debug, Clone)]
@@ -46,7 +48,7 @@ pub struct Spool {
 }
 
 impl Spool {
-    /// A spool in this folder, which one destination has for itself.
+    /// Creates the settings for a spool in this folder. Each destination needs a folder of its own.
     pub fn new(folder: impl Into<PathBuf>) -> Self {
         Spool {
             folder: folder.into(),
@@ -63,18 +65,16 @@ impl Spool {
         self.most
     }
 
-    /// Sets the most bytes that it holds (256 MiB without it, at least 1 MiB, and twice
-    /// [`longest_record`](crate::Builder::longest_record)). When it's full, new records are
-    /// dropped and counted, or refused with [`OnFull::Stop`](crate::OnFull::Stop). Records
-    /// that are set aside, as the receiver fails over each of them alone, have up to 4 MiB
-    /// more.
+    /// Sets the most bytes that the spool can have (256 MiB by default, at least 1 MiB, and at
+    /// least twice [`longest_record`](crate::Builder::longest_record)). When the spool is full, new
+    /// records are dropped and counted, or refused with [`OnFull::Stop`](crate::OnFull::Stop).
+    /// Records that are set aside to be tried separately can take up to about 4 MiB more.
     pub fn size(mut self, bytes: u64) -> Self {
         self.most = bytes.max(1 << 20);
         self
     }
 
-    /// Sets when the disk is told to keep what was written (within a second
-    /// without it).
+    /// Sets when written records are synced to the disk (within a second by default).
     pub fn sync(mut self, sync: Sync) -> Self {
         self.sync = sync;
         self
@@ -87,9 +87,9 @@ const ASIDE: &str = "aside";
 const HEADER: u64 = 128;
 struct Segment {
     number: u64,
-    /// Where its last whole frame ends.
+    /// The position after the last complete frame.
     end: u64,
-    /// Records that weren't read yet.
+    /// The number of records that haven't been read yet.
     unread: u64,
 }
 
@@ -98,26 +98,29 @@ struct Files {
     /// The first line of each segment.
     header: Vec<u8>,
     segments: VecDeque<Segment>,
-    /// The last segment.
+    /// The last segment, open for writing.
     writes: Option<DiskFile>,
-    /// Which segment is read. Those before it have only records in hand.
+    /// The index of the segment that is being read. The segments before it have only records that
+    /// were already read.
     reading: usize,
-    /// It, as far as it was read.
+    /// The reader of that segment.
     reads: Option<Frames>,
-    /// Up to where its records were read.
+    /// The position up to which that segment was read.
     read: u64,
-    /// Records that were read since the position was written.
+    /// The number of records that were read since the position was last written.
     in_hand: u64,
-    /// How many more of them are settled or set aside than went from there.
+    /// How many records were settled or set aside since the position was last written, minus the
+    /// records that have left `aside`.
     settled: i64,
-    /// Records that are set aside.
+    /// The number of records that are set aside.
     aside: u64,
-    /// Those of an earlier run.
+    /// The records that an earlier run set aside.
     aside_before: Vec<Item>,
     bytes: u64,
     until: Option<Instant>,
     unsynced: Option<Instant>,
-    /// Records that a damaged spool lost, found as it was opened.
+    /// The number of records that were found to be lost when the spool was opened, because it was
+    /// damaged.
     lost: u64,
 }
 
@@ -165,7 +168,8 @@ impl Spooled {
             unsynced: None,
             lost: 0,
         };
-        // After the last one that was delivered, as its number may be in `position`.
+        // The numbers of new segments continue after the last delivered one, because `position` may
+        // name that one.
         let (first, mut at) = position.flatten().unwrap_or((0, 0));
         for number in numbers {
             if number == first {
@@ -177,7 +181,7 @@ impl Spooled {
             }
         }
         files.take_aside()?;
-        // Always a new segment, so that nothing follows a part of a frame.
+        // Every run begins a new segment, so that no record is written after an incomplete frame.
         let last = files
             .segments
             .back()
@@ -198,18 +202,18 @@ impl Spooled {
         })
     }
 
-    /// Counts the records in it, for the status.
+    /// Updates the status with the number of records in the spool.
     pub fn count(&self, state: &State) {
         hold(&self.files).count(state, || {});
     }
 
-    /// Records that weren't read.
+    /// Returns the number of records that haven't been read.
     #[cfg(test)]
     pub fn waiting(&self) -> u64 {
         hold(&self.files).unread()
     }
 
-    /// The records that an earlier run set aside.
+    /// Returns the records that an earlier run set aside.
     pub fn set_aside_before(&self) -> Vec<Item> {
         std::mem::take(&mut hold(&self.files).aside_before)
     }
@@ -221,10 +225,11 @@ impl Spooled {
         files.count(state, count);
     }
 
-    /// Keeps the records that are set aside apart, so that others can be let go of. They
-    /// don't count toward the size of the spool: in a full one none could be set aside, and
-    /// the first would hold up all of it. `false` if they can't be written: then nothing has
-    /// changed.
+    /// Stores the records that are set aside in a file of their own, so that the records around
+    /// them can be deleted. They don't count toward the size of the spool. Otherwise, no record
+    /// could be set aside in a full spool, and the first failing one would block all others.
+    /// Returns `false`, without a change, if there are more records than before and they can't be
+    /// written.
     pub fn keep_aside<'i>(
         &self,
         mut items: impl ExactSizeIterator<Item = &'i Item>,
@@ -244,7 +249,7 @@ impl Spooled {
                 .map_err(io::Error::from)
                 .and_then(|()| disk::replace(&path, &bytes, true))
         };
-        // If one that is settled can't be taken out, it's sent again after a restart.
+        // If a settled record can't be removed from the file, it's sent again after a restart.
         if kept.is_err() && more {
             return false;
         }
@@ -255,11 +260,12 @@ impl Spooled {
         true
     }
 
-    /// Writes these behind all others, so that those that were read with them can be let go
-    /// of. `false` if there are none, or the disk doesn't take them.
+    /// Writes these records again after all others, so that the records that were read together
+    /// with them can be deleted. Returns `false` if no other records were read, the spool still has
+    /// enough room, or the write fails.
     pub fn put_back(&self, items: &[Item], state: &State) -> bool {
         let mut files = hold(&self.files);
-        // Not before the room is needed, as each of them has to fail again then.
+        // This waits until room is needed, because each of these records then has to fail again.
         if files.in_hand <= items.len() as u64 || files.bytes < self.settings.most / 2 {
             return false;
         }
@@ -281,18 +287,20 @@ impl Spooled {
         true
     }
 
-    /// Records that were lost since the last run, because the spool was damaged on the
-    /// disk or a write was cut short.
+    /// Returns how many records were lost since the last run, because the spool was damaged or a
+    /// write was cut short.
     pub fn lost(&self) -> u64 {
         hold(&self.files).lost
     }
 
-    /// Moves records from the queue to the disk, until the queue is over.
+    /// Moves records from the queue to the disk, until the queue has ended.
     pub fn keep(&self, queue: &Queue, state: &State) {
         let mut backoff = Backoff::new(Duration::from_millis(50), Duration::from_secs(5));
         let mut out = Vec::new();
         loop {
-            // No more than a segment has, as its room is free only once all of it is delivered.
+            // Except for a single larger record, at most as many bytes as a segment has are taken
+            // at once, because a segment's room only becomes free when all of its records are
+            // delivered.
             let most = usize::try_from(self.segment_size()).unwrap_or(usize::MAX);
             let mut items = queue.pop(1024, most.min(1 << 20), Duration::from_millis(250));
             if items.is_empty() && queue.is_over() {
@@ -306,7 +314,8 @@ impl Spooled {
                     .iter()
                     .try_for_each(|item| encode(&mut out, item));
                 if let Err(why) = encoded {
-                    // They come again: nothing goes out that couldn't be told from damage.
+                    // Without a checksum, a frame would count as damaged when it's read. So nothing
+                    // is written, and the same records are tried again.
                     state.failed(state.unready(&why));
                     if !queue.sleep(backoff.next()) {
                         return self.close(queue);
@@ -319,10 +328,10 @@ impl Spooled {
                 }
                 if files.bytes + out.len() as u64 > self.settings.most {
                     drop(files);
-                    // One that never fits can't stop the application for good.
+                    // A record that never fits must not block the application forever.
                     let fits = 2 * HEADER + out.len() as u64 <= self.settings.most;
                     if size > 1 {
-                        // As many as fit.
+                        // Try again with fewer records.
                         size /= 2;
                     } else if state.stops && fits {
                         state.failed(Trouble::SpoolFull);
@@ -364,8 +373,8 @@ impl Spooled {
                 Sync::Always => true,
             };
             if files.unsynced.is_some_and(due) {
-                // Tried again until it succeeds, as with `OnFull::Stop` no record comes that
-                // would show that the disk works again.
+                // The sync is tried again until it succeeds. With `OnFull::Stop`, no new record
+                // arrives that could show that the disk works again.
                 match files.sync() {
                     Ok(()) => state.unblocked(),
                     Err(_) => state.failed(Trouble::Write),
@@ -392,7 +401,7 @@ impl Spooled {
     }
 
     pub fn sleep(&self, time: Duration) -> bool {
-        // The spool stays: at a shutdown nothing is waited for.
+        // The records stay in the spool, so a shutdown ends the wait.
         let files = hold(&self.files);
         let waited = self
             .changed
@@ -404,8 +413,9 @@ impl Spooled {
             .is_none()
     }
 
-    /// The next records, at most so many and so many bytes, or none in this time. `None` at
-    /// the end.
+    /// Returns the next records, up to a number of records and bytes. A first record that is larger
+    /// is returned alone. Returns an empty list if no records arrive within `look` or they can't be
+    /// read now, and `None` at the end or once the deadline has passed.
     pub fn next(
         &self,
         most: (usize, usize),
@@ -429,7 +439,7 @@ impl Spooled {
         }
         let mut items = files.read(most, true, state);
         if items.is_empty() {
-            // It can't be read now.
+            // The records can't be read now.
             drop(wait(files, Duration::from_millis(500), &|files| {
                 files.until.is_none()
             }));
@@ -448,7 +458,7 @@ impl Spooled {
             if files.unread() > 0 {
                 let more = files.read((most.0 - items.len(), most.1 - bytes), false, state);
                 if more.is_empty() {
-                    // The next one has no room in this batch.
+                    // The next record doesn't fit in this batch.
                     break;
                 }
                 items.extend(more);
@@ -461,7 +471,8 @@ impl Spooled {
         hold(&self.files).read((8, 1 << 20), true, state)
     }
 
-    /// Lets go of the records that were read: the receiver has them, or they're set aside.
+    /// Marks the records that were read as finished: each was taken, refused, set aside, or written
+    /// to the spool again.
     pub fn delivered(&self, state: &State) {
         hold(&self.files).let_go(state);
     }
@@ -472,7 +483,8 @@ impl Files {
         self.segments.iter().map(|segment| segment.unread).sum()
     }
 
-    /// Lets go of everything that was read.
+    /// Marks everything that was read as finished, and deletes the segments that aren't needed any
+    /// more.
     fn let_go(&mut self, state: &State) {
         (self.in_hand, self.settled) = (0, 0);
         self.count(state, || {});
@@ -491,7 +503,8 @@ impl Files {
         self.drop_delivered();
     }
 
-    /// Counts the records in it, and what became of one of them.
+    /// Updates the status with the number of records in the spool, and calls `count` to count the
+    /// fate of a record.
     fn count(&self, state: &State, count: impl FnOnce()) {
         let all = self.in_hand + self.unread() + self.aside;
         let settled = u64::try_from(self.settled).unwrap_or(0).min(all);
@@ -523,8 +536,9 @@ impl Files {
         Ok(())
     }
 
-    /// Reads through a segment of an earlier run, of which the receiver has what comes
-    /// before `from`. Returns where the rest begins.
+    /// Reads through a segment of an earlier run. That run has finished everything before `from`.
+    /// Returns where the remaining records begin. If no frame begins at `from`, that's the first
+    /// record.
     fn take_over(&mut self, number: u64, from: u64) -> io::Result<u64> {
         let path = segment_path(&self.folder, number);
         let file = disk::open(&path, false)?;
@@ -545,7 +559,7 @@ impl Files {
         }
         let begin = self.header.len() as u64;
         let mut frames = Frames::new(reader.into_inner(), begin)?;
-        // Records in all, and before `from` if a frame begins there.
+        // The number of all records, and of those before `from` if a frame begins there.
         let (mut records, mut before) = (0, None);
         loop {
             if frames.at == from {
@@ -558,7 +572,7 @@ impl Files {
         }
         let (from, before) = before.map_or((begin, 0), |before| (from.max(begin), before));
         let (mut end, unread) = (frames.at, records - before);
-        // What the receiver has isn't lost.
+        // Damaged records that the receiver already has aren't lost.
         frames.damaged.retain(|(place, _)| place.start >= from);
         self.lost += frames
             .damaged
@@ -569,8 +583,9 @@ impl Files {
             return fs::remove_file(path).map(|()| 0);
         }
         if !frames.damaged.is_empty() {
-            // Without the damaged places, so that they aren't counted again at the next
-            // start. If the disk has no room for that, they are.
+            // The segment is written again without the damaged places, so that they aren't counted
+            // again at the next start. If the disk has no room for the new file, they're counted
+            // again.
             let bytes = fs::read(&path)?;
             let at = |byte: u64| usize::try_from(byte).unwrap_or(usize::MAX).min(bytes.len());
             let (mut whole, mut next) = (Vec::with_capacity(bytes.len()), 0);
@@ -592,13 +607,13 @@ impl Files {
         Ok(from)
     }
 
-    /// Begins a new segment, with this number or the next that is free.
+    /// Begins a new segment with this number, or with the next free one.
     fn begin(&mut self, number: u64) -> io::Result<()> {
         self.sync()?;
         for number in (number..=u64::MAX).take(1000) {
             let path = segment_path(&self.folder, number);
             let mut file = match disk::create(&path) {
-                // One that couldn't be removed.
+                // A segment that couldn't be deleted has this number.
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 made => made?,
             };
@@ -606,7 +621,7 @@ impl Files {
                 .write_all(&self.header)
                 .and_then(|()| disk::sync_folder(&path));
             if let Err(error) = ready {
-                // Or its name would be taken at the next attempt.
+                // Otherwise, the next attempt would find its name taken.
                 let _ = fs::remove_file(path);
                 return Err(error);
             }
@@ -623,8 +638,8 @@ impl Files {
         Err(io::ErrorKind::AlreadyExists.into())
     }
 
-    /// Writes frames, and with `sync` has the disk keep them. After an error none of
-    /// them is there.
+    /// Writes frames, and with `sync` waits until they're on the disk. After an error, none of the
+    /// frames counts as written.
     fn append(
         &mut self,
         frames: &[u8],
@@ -645,11 +660,11 @@ impl Files {
             return Err(io::ErrorKind::NotFound.into());
         };
         let written = file.write_all(frames);
-        // After a failed `fdatasync` they're written again: another one could succeed
-        // without them.
+        // The frames are written again after a failed `fdatasync`, because another `fdatasync`
+        // could succeed without having stored them.
         let written = written.and_then(|()| if sync { file.sync() } else { Ok(()) });
         if let Err(error) = written {
-            // Takes a part of a frame back, so that the next one follows a whole one.
+            // Removes an incomplete frame, so that the next frame follows a complete one.
             if file.cut_to(last.end).is_err() {
                 self.writes = None;
             }
@@ -674,7 +689,7 @@ impl Files {
         Ok(())
     }
 
-    /// Goes on to the next segment that has records. Whether there is one.
+    /// Moves on to the next segment with unread records. Returns whether there is one.
     fn find_unread(&mut self) -> bool {
         while self
             .segments
@@ -690,7 +705,8 @@ impl Files {
         true
     }
 
-    /// Reads the next records. `any` gives one also if it has more bytes than wanted.
+    /// Reads the next records. With `any`, the first record is returned even if it's larger than
+    /// the limit.
     fn read(&mut self, most: (usize, usize), any: bool, state: &State) -> Vec<Item> {
         let mut items = Vec::new();
         let mut bytes = 0;
@@ -710,7 +726,7 @@ impl Files {
                             continue;
                         }
                         Err(_) => {
-                            // Tried again later: its records may still be there.
+                            // This is tried again later, because the records may still be there.
                             state.unreachable(Trouble::SpoolUnreadable);
                             break;
                         }
@@ -720,7 +736,7 @@ impl Files {
             match frames.next() {
                 Ok(Some((item, size))) => {
                     if bytes + item.size() > most.1 && !(any && items.is_empty()) {
-                        // It's the first of the next batch.
+                        // This record is the first of the next batch.
                         if frames.back(size).is_ok() {
                             self.reads = Some(frames);
                         }
@@ -733,13 +749,15 @@ impl Files {
                     items.push(item);
                 }
                 Ok(None) => {
-                    // Changed since it was written, and nothing whole follows.
+                    // The file changed after it was written, and has no complete frame after this
+                    // position.
                     state.noted(Trouble::SpoolDamaged);
                     state.lost(segment.unread);
                     (segment.unread, self.read) = (0, segment.end);
                 }
                 Err(error) => {
-                    // Nothing is given up: it may be whole.
+                    // The frame couldn't be read or checked, but it may be complete. It isn't
+                    // skipped, and is tried again.
                     let trouble = state.trouble_of(&error, Trouble::SpoolUnreadable);
                     state.unreachable(trouble);
                     break;
@@ -751,7 +769,7 @@ impl Files {
         items
     }
 
-    /// Removes the segments whose records are all delivered, but for the last one.
+    /// Removes the segments whose records are all delivered, except the last one.
     fn drop_delivered(&mut self) {
         if self.in_hand > 0 {
             return;
@@ -764,7 +782,7 @@ impl Files {
         self.reading = 0;
     }
 
-    /// Removes the last segment too if everything in it is delivered.
+    /// Begins a new segment and removes the last one, if all records are delivered.
     fn make_room(&mut self) {
         let empty = self.header.len() as u64;
         let last = self.segments.back().filter(|last| last.end > empty);

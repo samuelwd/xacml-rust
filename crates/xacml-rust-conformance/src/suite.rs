@@ -1,5 +1,5 @@
-//! Finding the suite's cases, and setting the engine up as its instructions
-//! say: the policy repository, the external attribute and the resources.
+//! Finds the suite's cases, and sets up the engine as the suite's instructions
+//! require: the policy repository, the external attribute, and the resources.
 
 use std::fs;
 use std::path::Path;
@@ -45,7 +45,7 @@ fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The files a `Repository.properties` names under a key.
+/// Reads the files that a `Repository.properties` file lists under a key.
 fn listed(properties: &str, key: &str, folder: &Path) -> Result<Vec<String>, String> {
     let line = properties.lines().find_map(|line| line.trim().strip_prefix(key)?.trim_start().strip_prefix('='));
     let names = line.unwrap_or_default().split(',').map(str::trim).filter(|name| !name.is_empty());
@@ -104,8 +104,8 @@ pub fn cases(folder: &Path) -> Result<Vec<Case>, String> {
         .collect()
 }
 
-/// `index_from` as [`xacml_rust::PdpBuilder::index_from`] takes it, and
-/// `plain_bags` as the method of that name.
+/// Builds the PDP for a case. Passes `plain_bags` to the builder and calls
+/// [`xacml_rust::PdpBuilder::index_from`] only when `index_from` is `Some`.
 pub(crate) fn pdp(case: &Case, index_from: Option<usize>, plain_bags: bool) -> Result<Pdp, LoadError> {
     let builder = case.references.iter().fold(builder(case, plain_bags), PdpBuilder::reference);
     match index_from {
@@ -114,8 +114,8 @@ pub(crate) fn pdp(case: &Case, index_from: Option<usize>, plain_bags: bool) -> R
     }
 }
 
-/// With the policies that others refer to from a provider, as the repository
-/// that `IIE001Special.txt` describes.
+/// Builds the PDP for a case with a provider for the policies that the root
+/// policies refer to, like the repository that `IIE001Special.txt` describes.
 ///
 /// # Errors
 ///
@@ -126,10 +126,11 @@ pub fn pdp_from(case: &Case, repository: impl PolicyProvider + 'static) -> Resul
 
 fn builder(case: &Case, plain_bags: bool) -> PdpBuilder {
     // IID029 and IID030 say that several policies "may be considered" for a
-    // request; the algorithm that finds the one that applies fits that.
+    // request. `OnlyOneApplicable`, which finds the one policy that applies,
+    // fits that description.
     let mut builder = Pdp::builder()
         .combine_roots(Combining::OnlyOneApplicable)
-        // The second way of IIE003Special.txt, and core spec 7.15.
+        // The second option in IIE003Special.txt, and core spec 7.15.
         .broken_references(BrokenReferences::Indeterminate)
         .plain_bags(plain_bags)
         .hierarchy(SuiteResources);
@@ -168,7 +169,7 @@ impl AttributeProvider for External {
     }
 }
 
-/// The resources of `IIICSpecial.txt`, each with the one above it.
+/// The resources of `IIICSpecial.txt`, each with its parent.
 struct SuiteResources;
 
 const RESOURCES: [(&str, &str); 6] = [

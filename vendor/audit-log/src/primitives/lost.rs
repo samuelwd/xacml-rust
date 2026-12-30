@@ -1,4 +1,5 @@
-//! What becomes of records when the module fails once, at each place where it is asked.
+//! Tests that let the FIPS module fail once, at each of its checks in turn, and verify that
+//! chained files and spools lose no record.
 
 use std::fs;
 use std::path::PathBuf;
@@ -52,8 +53,8 @@ fn ids(items: &[Item]) -> Vec<u8> {
     items.iter().map(|item| item.id.to_bytes()[0]).collect()
 }
 
-/// The lines before the failure are written with their hashes, and the others only once
-/// they have theirs.
+/// When the module fails in the middle of a batch, the lines before the failure are written
+/// with their hashes, and the remaining records are written by the next attempt.
 #[test]
 fn a_chained_file_has_no_line_without_its_hash() {
     let items = items(0..6);
@@ -90,8 +91,8 @@ fn a_chained_file_has_no_line_without_its_hash() {
     }
 }
 
-/// A start that can't tell whether the last line is whole neither goes on after it nor
-/// takes it for a changed one.
+/// If the module fails while a chained file is opened, `open` returns the module's error. It
+/// neither appends to the file nor treats its last line as changed.
 #[test]
 fn a_chained_file_is_opened_whole_or_not_at_all() {
     let folder = Folder::new();
@@ -118,8 +119,9 @@ fn a_chained_file_is_opened_whole_or_not_at_all() {
     }
 }
 
-/// Puts records into a spool, takes some, starts again, and takes the rest, with one
-/// failure on the way. `false` once that comes after the end.
+/// Writes records to a spool, reads some, reopens the spool, and reads the rest. The module fails
+/// once, after `good` successful checks. Returns `false` if there were no more checks than that, so
+/// that the failure never happened.
 fn through_a_spool(good: u32) -> bool {
     let folder = Folder::new();
     let state = State::new(&Destination::writer(std::io::sink()));
@@ -167,7 +169,7 @@ fn through_a_spool(good: u32) -> bool {
     keep(&spool, items(5..7));
     take(&spool, &mut taken, 100);
     assert_eq!(state.dropped.load(Ordering::Relaxed), 0);
-    // Where the position couldn't be written, some come twice.
+    // If the read position couldn't be saved, some records are read again after the reopening.
     taken.sort_unstable();
     taken.dedup();
     assert_eq!(taken, [0, 1, 2, 3, 4, 5, 6], "a failure at {good}");
@@ -179,6 +181,8 @@ fn through_a_spool(good: u32) -> bool {
 #[test]
 fn a_spool_loses_no_record_and_takes_none_for_damaged() {
     let last = (0..200).find(|good| !through_a_spool(*good)).unwrap();
-    // Each record is written, read at the start and again, and there are positions.
+    // Seven records are each hashed when they are written and when they are read. The reopening
+    // hashes the first five again, and the positions are hashed too, so there must be more than 20
+    // checks.
     assert!(last > 20, "{last}");
 }

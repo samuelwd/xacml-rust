@@ -1,4 +1,4 @@
-//! What the program can't be made to do from outside.
+//! Tests of situations that can't be caused from outside the program.
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
@@ -19,7 +19,7 @@ const CORE: &str = "urn:oasis:names:tc:xacml";
 const STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 const SUBJECT: &str = "urn:oasis:names:tc:xacml:1.0:subject-category:access-subject";
 
-/// Panics for one value, and is true for all others.
+/// A function that panics for the value `panic`, and returns `true` for all others.
 struct Panics;
 
 impl CustomFunction for Panics {
@@ -59,7 +59,7 @@ fn ask(address: SocketAddr, value: &str) -> String {
     post(address, "/pdp", "application/xacml+json", &body)
 }
 
-/// The same with AuthZEN: an evaluation for each value.
+/// Like `ask`, with AuthZEN and an evaluation for each value.
 fn ask_authzen(address: SocketAddr, values: &[&str]) -> String {
     let subject =
         |value: &&str| format!("{{\"subject\":{{\"type\":\"t\",\"id\":\"i\",\"properties\":{{\"s\":\"{value}\"}}}}}}");
@@ -80,7 +80,8 @@ fn post(address: SocketAddr, path: &str, media_type: &str, body: &str) -> String
     answer
 }
 
-/// With one thread, one that it took along would leave none for the others.
+/// With a single thread, a panic that ended the thread or kept its turn would block all later
+/// requests.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_function_that_panics_gives_no_decision_and_the_server_goes_on() {
     let file = std::env::temp_dir().join(format!("xacml-rust-server-panics-{}.xml", std::process::id()));
@@ -104,7 +105,7 @@ async fn a_function_that_panics_gives_no_decision_and_the_server_goes_on() {
             let good = ask(address, "a");
             assert!(good.starts_with("HTTP/1.1 200 ") && good.contains("\"Permit\""), "{good}");
         }
-        // The others of a batch stand.
+        // The other evaluations of a batch keep their decisions.
         let batch = ask_authzen(address, &["a", "panic", "b"]);
         let (_, body) = batch.split_once("\r\n\r\n").unwrap();
         let start = "{\"evaluations\":[{\"decision\":true},{\"decision\":false,\"context\":{\"error\":{";
@@ -120,7 +121,7 @@ fn text(status: u16) -> String {
     format!("HTTP/1.1 {status} ")
 }
 
-/// Two would have the memory of both.
+/// Two reloads at once would need the memory of both.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_request_to_reload_is_served_at_a_time() {
     let file = std::env::temp_dir().join(format!("xacml-rust-server-reload-{}.xml", std::process::id()));
@@ -134,16 +135,18 @@ async fn one_request_to_reload_is_served_at_a_time() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (_stop, stopped) = watch::channel(false);
-    // With one place, a second connection displaces the first, unless that waits for a reload.
+    // With only one place, a second connection displaces the first, unless the first waits for a
+    // reload.
     tokio::spawn(listen(Arc::clone(&server), Side::Admin, listener, Connections::new(1, None, 1), stopped));
     let reload = move || tokio::task::spawn_blocking(move || post(address, "/reload", "text/plain", ""));
     let running = Arc::clone(&server.reloading).lock_owned().await;
     assert!(reload().await.unwrap().starts_with(&text(409)));
     drop(running);
-    // The part is being loaded.
+    // Holding the loads of the part has the same effect as a load that runs.
     let hold = server.loads[0].hold().await;
     let waits = reload();
-    // The request has the lock, and its own reference. To try the lock here could keep it from the request.
+    // The request clones the lock before trying to acquire it. The count shows that the request
+    // has a reference, but doesn't establish that the connection is protected yet.
     while Arc::strong_count(&server.reloading) == 1 {
         assert!(!waits.is_finished(), "it didn't wait");
         tokio::task::yield_now().await;
@@ -162,7 +165,8 @@ async fn one_request_to_reload_is_served_at_a_time() {
     std::fs::remove_file(&file).unwrap();
 }
 
-/// A client has one turn from wherever it asks, and those without a name one for each address.
+/// Requests from an authenticated client share a scheduling key across addresses. Requests
+/// without an authenticated client share a key when their addresses match.
 #[test]
 fn turns_go_by_name_and_else_by_address() {
     let (one, other) = (Some("192.0.2.1".parse().unwrap()), Some("192.0.2.2".parse().unwrap()));
@@ -172,7 +176,7 @@ fn turns_go_by_name_and_else_by_address() {
     assert_ne!(who(Some(&client), one), who(None, one));
 }
 
-/// Loads the policies again, which are others by then, and is true.
+/// A function that replaces the policy with another one, reloads the policies, and returns `true`.
 struct Reloads(OnceLock<Arc<Server>>, PathBuf);
 
 impl CustomFunction for &'static Reloads {
@@ -196,7 +200,7 @@ impl CustomFunction for &'static Reloads {
     }
 }
 
-/// Half of a batch by the old policies and half by the new ones is an answer of neither.
+/// All evaluations of a batch must use the same policies, even if a reload happens between them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reload_does_not_split_a_batch() {
     let file = std::env::temp_dir().join(format!("xacml-rust-server-batch-{}.xml", std::process::id()));

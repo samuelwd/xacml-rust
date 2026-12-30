@@ -1,7 +1,8 @@
-//! Requests for several decisions: the Multiple Decision Profile of XACML
-//! 3.0, by the scope of a hierarchical resource (3.1), by nodes of the content
-//! (3.2), by repeated categories (3.3) and by reference (3.4), in the order of
-//! its section 5. The decisions are combined into one by section 4.
+//! Requests for more than one decision, as defined in the Multiple Decision
+//! Profile of XACML 3.0. A request can ask for several decisions with the scope
+//! of a hierarchical resource (3.1), nodes of the content (3.2), repeated
+//! categories (3.3), and references (3.4). They are handled in the order of
+//! section 5. Section 4 defines how the decisions are combined into one.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -18,15 +19,15 @@ use crate::text::Text;
 use crate::value::{Value, XPathValue};
 use crate::xml::escaped_length;
 
-/// The decisions one request may ask for, at most.
+/// Maximum number of decisions that one request can ask for.
 const MAX_DECISIONS: usize = 1000;
 
 const SCOPE: &str = "urn:oasis:names:tc:xacml:2.0:resource:scope";
 const RESOURCE_ID: &str = "urn:oasis:names:tc:xacml:1.0:resource:resource-id";
-/// The scope that asks about the resource alone.
+/// The scope for a decision about only the resource itself.
 const IMMEDIATE: &str = "Immediate";
-/// The name of 2.1 in the profile, and the one that OASIS's own conformance
-/// suite has in its place.
+/// The identifier in section 2.1 of the profile, and the one that OASIS's
+/// conformance suite uses instead.
 const MANY_NODES: [&str; 2] = [
     "urn:oasis:names:tc:xacml:3.0:profile:multiple:content-selector",
     "urn:oasis:names:tc:xacml:3.0:multiple:content-selector",
@@ -60,16 +61,17 @@ pub trait ResourceHierarchy: Send + Sync {
     fn below(&self, resource: &Value, scope: Scope) -> Result<Vec<Value>, LookupError>;
 }
 
-/// One group of one decision: a group of the request, with an attribute put
-/// in place of another, or left out. The group itself is never copied, as one
-/// request may ask for a thousand decisions about it.
+/// A category of the request, as one decision sees it. Attributes can be
+/// replaced or left out. The category itself is never copied, because one
+/// request can ask for a thousand decisions about it.
 #[derive(Clone)]
 pub(crate) struct Part<'r> {
     pub group: &'r Attributes,
     changed: Option<Rc<Changes>>,
 }
 
-/// By the place of the attribute in its group.
+/// The index of each changed attribute, and its replacement or `None` if it's
+/// left out.
 type Changes = Vec<(usize, Option<Attribute>)>;
 
 pub(crate) type Individual<'r> = Vec<Part<'r>>;
@@ -85,7 +87,7 @@ impl<'r> Part<'r> {
         Part { group: self.group, changed: Some(Rc::new(changed)) }
     }
 
-    /// The attributes as this decision has them.
+    /// Returns the attributes for this decision, with the changes applied.
     pub fn attributes(&self) -> impl Iterator<Item = &Attribute> {
         let changed = self.changed.as_deref().map_or(&[][..], Vec::as_slice);
         self.group.attributes.iter().enumerate().filter_map(move |(at, attribute)| {
@@ -110,9 +112,11 @@ pub struct IndividualRequest<'r>(pub(crate) Result<Individual<'r>, Status>);
 impl IndividualRequest<'_> {
     /// Returns the attributes, each with its category.
     ///
-    /// There are none if this part of the request is invalid, or if the request
-    /// asks for more than 1,000 decisions. An attribute of a `scope` or a
-    /// `multiple:content-selector` is replaced by what this decision is about.
+    /// There are none if this part of the request is invalid or asks for more
+    /// than 1,000 decisions. If the request has a `scope` of `Children` or
+    /// `Descendants`, the `resource-id` is the resource of this decision, and
+    /// there is no `scope`. A `multiple:content-selector` is replaced by a
+    /// `content-selector` for one node.
     /// Attributes from an [`AttributeProvider`](crate::AttributeProvider) aren't
     /// included.
     pub fn attributes(&self) -> impl Iterator<Item = (&str, &Attribute)> {
@@ -127,19 +131,22 @@ impl fmt::Debug for IndividualRequest<'_> {
     }
 }
 
-/// What reading through all of one decision's groups costs, the identifiers
-/// too: each is looked for among those that the policies ask for.
+/// Returns the cost of reading all categories of one decision. The length of
+/// the identifiers counts too, because each one is looked up among those that
+/// the policies use.
 fn length(groups: &Individual<'_>) -> usize {
     let attribute = |attribute: &Attribute| 1 + attribute.id.len() / 64;
     groups.iter().map(|part| 1 + part.group.attributes.iter().map(attribute).sum::<usize>()).sum()
 }
 
-/// The steps for so many groups of one more decision: they are copied, and
+/// The number of steps for each category when a request is copied for one of
+/// its decisions. Only references to the categories are copied. The copies are
 /// kept until the last decision is made.
 const EACH_GROUP: usize = 4;
 
-/// Whether a category comes twice. Nearly every request has a few groups,
-/// which are quickest compared with each other.
+/// Returns whether a category occurs more than once. Nearly every request has
+/// only a few categories, and comparing them with each other is the fastest
+/// way.
 pub(crate) fn repeats_category(groups: &[Attributes]) -> bool {
     if groups.len() <= 8 {
         return groups
@@ -151,14 +158,16 @@ pub(crate) fn repeats_category(groups: &[Attributes]) -> bool {
     !groups.iter().all(|group| seen.insert(&*group.category))
 }
 
-/// Whether a request asks for one decision and no more, by none of the ways
-/// of the profile. In doubt it does not: a scope that this engine does not
-/// know may be meant for more than the resource itself.
+/// Returns whether a request can be evaluated without splitting it, because it
+/// uses no feature of the profile except perhaps `CombinedDecision`. If this
+/// isn't certain, the result is `false`: a scope that this engine doesn't know
+/// could mean more than the resource itself.
 pub(crate) fn asks_for_one(request: &Request) -> bool {
     let is_one = |group: &Attributes| {
         let mut scopes = 0;
         group.attributes.iter().all(|attribute| {
-            // Most names are shorter than any of these, which is quick to see.
+            // Most names are shorter than all of these, and comparing lengths
+            // is fast.
             if attribute.id.len() < SCOPE.len() {
                 return true;
             }
@@ -174,14 +183,16 @@ pub(crate) fn asks_for_one(request: &Request) -> bool {
     request.references.is_empty() && !repeats_category(&request.groups) && request.groups.iter().all(is_one)
 }
 
-/// What a request splits into: each decision it asks for, or the status of an
-/// "Indeterminate" in its place.
+/// The parts of a request: each decision that it asks for, or the status of the
+/// `Indeterminate` result that replaces the decision.
 pub(crate) type Split<'r> = Vec<Result<Individual<'r>, Status>>;
 
-/// Splits a request into one for each decision. As section 5 of the profile
-/// has it, what is wrong with one leaves the others as they are. A request
-/// with one decision is read through once, which takes no steps; what each
-/// further decision reads or copies does.
+/// Splits a request into one part for each decision. As defined in section 5 of
+/// the profile, an error in one part doesn't affect the others. Exceeding the
+/// budget stops the whole call. Reading the request for the first decision
+/// takes no steps, because a single decision reads it only once. Reading it for
+/// each further decision takes steps, and so does every copy and XPath
+/// expression.
 pub(crate) fn split<'r>(
     request: &'r Request,
     hierarchy: Option<&dyn ResourceHierarchy>,
@@ -197,16 +208,16 @@ pub(crate) fn split<'r>(
     let Some(split) = each(split, length, budget, |request| by_scope(request, hierarchy, budget))? else {
         return Ok(too_many());
     };
-    // Each is read through once more when it is decided.
+    // Every part is read once more when its decision is made.
     for request in split.iter().skip(1).flatten() {
         budget.steps(length(request))?;
     }
     Ok(split)
 }
 
-/// Splits each request further, keeping the errors in their places. Looking
-/// through the first takes no steps, and through each other what `cost` says.
-/// `None` when that makes too many.
+/// Splits each request further, and keeps errors in their places. Reading the
+/// first request takes no steps, and reading each other one takes the steps
+/// that `cost` returns. Returns `None` if there are too many decisions.
 fn each<'r, T>(
     requests: Vec<Result<T, Status>>,
     cost: impl Fn(&T) -> usize,
@@ -229,13 +240,15 @@ fn each<'r, T>(
     Ok(Some(out))
 }
 
-/// Of a request for too many decisions none is made.
+/// The result for a request with too many decisions. None of the decisions is
+/// made.
 fn too_many<'r>() -> Split<'r> {
     vec![Err(Status::processing(format!("the request asks for more than {MAX_DECISIONS} decisions")))]
 }
 
-/// `<MultiRequests>`: each `<RequestReference>` names its groups. `None` when
-/// there are too many.
+/// Handles `<MultiRequests>`, in which each `<RequestReference>` names its
+/// `<Attributes>` elements by their `xml:id`. Returns `None` if there are too
+/// many references.
 fn by_reference(request: &Request) -> Option<Vec<Result<Vec<&Attributes>, Status>>> {
     if request.references.is_empty() {
         return Some(vec![Ok(request.groups.iter().collect())]);
@@ -243,7 +256,7 @@ fn by_reference(request: &Request) -> Option<Vec<Result<Vec<&Attributes>, Status
     if request.references.len() > MAX_DECISIONS {
         return None;
     }
-    // `None` for a name that two groups have.
+    // The value is `None` if two `<Attributes>` have the same `xml:id`.
     let mut named: HashMap<&str, Option<&Attributes>> = HashMap::new();
     for group in &request.groups {
         if let Some(name) = &group.reference {
@@ -261,8 +274,8 @@ fn by_reference(request: &Request) -> Option<Vec<Result<Vec<&Attributes>, Status
     Some(request.references.iter().map(one).collect())
 }
 
-/// A category that comes more than once: each combination of one group from
-/// each category is a request.
+/// Handles categories that occur more than once. Each combination with one
+/// group from each category is a request.
 fn by_category<'r>(groups: &[&'r Attributes], budget: &Budget) -> Result<Split<'r>, BudgetExceeded> {
     let mut categories: Vec<Vec<&'r Attributes>> = Vec::new();
     let mut places: HashMap<&str, usize> = HashMap::with_capacity(groups.len());
@@ -288,7 +301,7 @@ fn by_category<'r>(groups: &[&'r Attributes], budget: &Budget) -> Result<Split<'
         let mut next = Vec::with_capacity(requests.len() * same.len());
         for request in &requests {
             for group in &same {
-                // Each copy has room for the categories to come.
+                // Each copy has room for the remaining categories.
                 budget.steps(1 + EACH_GROUP * whole)?;
                 let mut copy = Vec::with_capacity(whole);
                 copy.extend_from_slice(request);
@@ -305,8 +318,8 @@ fn asks_for_many_nodes(attribute: &Attribute) -> bool {
     MANY_NODES.iter().any(|name| attribute.id == **name)
 }
 
-/// `multiple:content-selector`: one request for each node it selects, which
-/// a `content-selector` then names.
+/// Handles `multiple:content-selector`. Creates one request for each selected
+/// node, with a `content-selector` attribute that refers to the node.
 fn by_node<'r>(request: Individual<'r>, budget: &Budget) -> Result<Split<'r>, BudgetExceeded> {
     let groups: Vec<&'r Attributes> = request.iter().map(|part| part.group).collect();
     let mut requests: Split<'r> = vec![Ok(request)];
@@ -361,7 +374,7 @@ fn by_node<'r>(request: Individual<'r>, budget: &Budget) -> Result<Split<'r>, Bu
     Ok(requests)
 }
 
-/// An attribute of one value, in place of another.
+/// Creates an attribute with one value that replaces another attribute.
 fn instead(old: &Attribute, id: &str, value: Value) -> Option<Attribute> {
     let mut attribute = Attribute::new(id, vec![value])?;
     attribute.issuer.clone_from(&old.issuer);
@@ -369,7 +382,8 @@ fn instead(old: &Attribute, id: &str, value: Value) -> Option<Attribute> {
     Some(attribute)
 }
 
-/// `resource:scope`: the same request for the resource and those below it.
+/// Handles `resource:scope`. Creates the same request for the resource and for
+/// each resource below it.
 fn by_scope<'r>(
     request: Individual<'r>,
     hierarchy: Option<&dyn ResourceHierarchy>,
@@ -388,7 +402,7 @@ fn by_scope<'r>(
     let mut requests = Vec::with_capacity(resources.len());
     for resource in resources {
         budget.steps(1 + EACH_GROUP * request.len())?;
-        // Each request is now about one resource alone.
+        // Each request is now only about one resource.
         let changes = [(resource_at, instead(old, RESOURCE_ID, resource)), (scope_at, None)];
         let mut request = request.clone();
         request[index] = request[index].with(changes);
@@ -397,18 +411,19 @@ fn by_scope<'r>(
     Ok(requests)
 }
 
-/// Which group a scope is in, the places of the scope and of the resource it
-/// is about, and all the resources it asks about.
+/// The index of the category with the scope, the indexes of the scope and of
+/// the resource that it's about, and all resources that the request asks about.
 type Scoped = (usize, [usize; 2], Vec<Value>);
 
 fn scoped(request: &[Part<'_>], hierarchy: Option<&dyn ResourceHierarchy>) -> Result<Option<Scoped>, Status> {
     let Some(index) = request.iter().position(|part| part.group.category == category::RESOURCE) else {
         return Ok(None);
     };
-    // `by_node` never changes the two attributes that this reads.
+    // `by_node` never changes the two attributes that are read here.
     let group = request[index].group;
-    // The place of the one attribute with this name. With two of them it is
-    // not plain what is asked, and to look at one alone could pass over a Deny.
+    // Returns the index of the only attribute with this name. Two of them are
+    // an error, because the request would be ambiguous. Using only one of them
+    // could miss a Deny.
     let named = |id: &str, message: &'static str| {
         let mut places = (0..group.attributes.len()).filter(|&at| group.attributes[at].id == *id);
         let first = places.next();
@@ -433,7 +448,8 @@ fn scoped(request: &[Part<'_>], hierarchy: Option<&dyn ResourceHierarchy>) -> Re
     let below = hierarchy
         .below(resource, scope)
         .map_err(|error| Status::processing(format!("the resource hierarchy failed: {error}")))?;
-    // A policy that looks for the resource in its own type would not see it.
+    // A policy that expects the data type of the resource would not find a
+    // value of another type.
     if below.iter().any(|one| one.data_type() != resource.data_type()) {
         return Err(Status::processing("the resource hierarchy gave a resource of another type"));
     }
@@ -441,17 +457,18 @@ fn scoped(request: &[Part<'_>], hierarchy: Option<&dyn ResourceHierarchy>) -> Re
     Ok(Some((index, [scope_at, resource_at], resources)))
 }
 
-/// Section 4 of the profile, `CombinedDecision`: the one result for all the
-/// decisions of a request, also when there is only one. It takes them one by
-/// one, so that nothing is kept of a decision but what the result needs.
+/// Creates the single result of `CombinedDecision` for all decisions of a
+/// request, also if there is only one (section 4 of the profile). The decisions
+/// are added one by one, so that only what the result needs stays in memory.
 pub(crate) struct Combined {
-    /// How many there were of each decision.
+    /// The number of results with each decision.
     counts: [(Decision, usize); 4],
-    /// Whether any of them had obligations or advice.
+    /// Whether any result has obligations or advice.
     any_duties: bool,
-    /// Why the first that is "Indeterminate" is so.
+    /// The error message of the first `Indeterminate` result.
     first_error: Option<Text>,
-    /// The first error that a decision doesn't show.
+    /// The first error that a combining algorithm covered in one of the
+    /// decisions, if any.
     covered_error: Option<Status>,
     policies: Vec<Arc<PolicyName>>,
     listed: HashSet<*const PolicyName>,
@@ -479,9 +496,10 @@ impl Combined {
             self.first_error.get_or_insert(outcome.status.message);
         }
         self.covered_error = self.covered_error.take().or(outcome.covered_error);
-        // The profile says nothing of the list, and core spec 5.48 asks for
-        // "all policies which were found to be fully applicable". Each is
-        // known by its place in memory, which it keeps as the list holds it.
+        // The profile doesn't define this list. Core spec 5.48 asks for "all
+        // policies which were found to be fully applicable". The address of a
+        // policy's name identifies the policy, and stays valid because the list
+        // holds a reference to the name.
         for policy in outcome.policies {
             if self.listed.insert(Arc::as_ptr(&policy)) {
                 self.policies.push(policy);
@@ -490,8 +508,8 @@ impl Combined {
         self.steps += outcome.steps;
     }
 
-    /// The rules of section 4, in the order that they are given in. There are
-    /// no `<Attributes>`, whatever asks for them.
+    /// Applies the rules of section 4 in their order. The result never has
+    /// `<Attributes>`, even if the request asks for them.
     pub fn outcome(self) -> Outcome {
         let mut found = self.counts.iter().filter(|(_, count)| *count > 0);
         let status = match (found.next(), found.next()) {
@@ -524,9 +542,11 @@ impl Combined {
     }
 }
 
-/// The attributes that ask to be in the result (core spec 5.46). With
-/// `counted`, writing them takes steps: a thousand results may repeat one
-/// long list. A time that the clock was read in place of is left out.
+/// Returns the attributes that the request asks to include in the result (core
+/// spec 5.46). With `counted`, writing them takes steps, because a thousand
+/// results can repeat one long list. If only the clock provides the current
+/// time, all attributes with the current time are left out, because the
+/// decision may not have used them.
 pub(crate) fn included(
     groups: &[Part<'_>],
     table: &AttributeTable,

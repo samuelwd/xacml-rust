@@ -1,4 +1,5 @@
-//! Decisions, compared with OPA's own lines and checked against OCSF's schema.
+//! Tests how decisions are written, by comparison with OPA's own lines and with OCSF's
+//! schema.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +43,7 @@ fn write(privacy: Privacy, format: Format, events: impl IntoIterator<Item = Even
     gate
 }
 
-/// The decision of an event that OPA wrote.
+/// Creates the event for a decision that OPA logged.
 fn decided(opa: &Value) -> Event {
     let effect = match &opa["result"] {
         Value::Bool(true) => Effect::Permit,
@@ -58,7 +59,7 @@ fn decided(opa: &Value) -> Event {
         decision = decision.result(Arc::new(result.clone()));
     }
     let mut input = opa.get("input").cloned();
-    // What OPA's own mask took out.
+    // OPA's mask removed these values from the recorded input.
     match opa["req_id"].as_u64().unwrap() {
         5 => {
             input = Some(json!({"user": "alice", "password": "hunter2", "email": "a@example.com"}))
@@ -72,7 +73,7 @@ fn decided(opa: &Value) -> Event {
     Event::decision(decision).address(opa["requested_by"].as_str().unwrap().to_owned())
 }
 
-/// Leaves out what can't be the same in two programs, after checking its shape.
+/// Checks the form of the values that differ between two programs, and removes them.
 fn comparable(mut event: Value) -> Value {
     let object = event.as_object_mut().unwrap();
     let id = object.remove("decision_id").unwrap();
@@ -83,19 +84,19 @@ fn comparable(mut event: Value) -> Value {
         .map(|(at, _)| at)
         .collect();
     assert!(id.len() == 36 && dashes == [8, 13, 18, 23], "{id}");
-    for name in ["timestamp", "time"] {
-        if let Some(time) = object.remove(name) {
-            assert!(time.as_str().unwrap().starts_with("2026-") || name == "timestamp");
-        }
+    object.remove("timestamp");
+    if let Some(time) = object.remove("time") {
+        let time = time.as_str().unwrap();
+        assert!(time.starts_with("20"), "{time}");
     }
-    // The number of the request in one process of OPA.
+    // This is the number of the request in one OPA process.
     object.remove("req_id");
     object["labels"]
         .as_object_mut()
         .unwrap()
         .remove("id")
         .unwrap();
-    // Of OPA's timers there's the one of the evaluation.
+    // This crate writes only one of OPA's timers, the one for the evaluation.
     object["metrics"]
         .as_object_mut()
         .unwrap()
@@ -115,8 +116,9 @@ fn the_same_lines_as_opa() {
     let uploaded = uploads[0]["events"].as_array().unwrap().clone();
     assert_eq!((console.len(), uploaded.len()), (7, 7));
 
-    // OPA's policy masks by what is in the input. Here the path decides, so that the
-    // decision whose whole input OPA took out is compared without the input.
+    // OPA's policy masks depending on the input, and the settings here depending on the
+    // path. For the decision whose whole input OPA erased, the input is therefore not
+    // compared.
     let rules = || {
         let rules = Privacy::new()
             .allow("/decision/result")
@@ -131,8 +133,8 @@ fn the_same_lines_as_opa() {
             let number = opa["req_id"].as_u64().unwrap();
             let (mut ours, mut opa) = (comparable(ours), comparable(opa));
             if number == 5 {
-                // OPA's policy erases one and masks the other. Here a secret name is
-                // masked without a setting.
+                // OPA's policy erases the password and masks the email address. This crate
+                // masks the password because of its name, without a setting.
                 assert_eq!(
                     (&opa["erased"], &opa["masked"]),
                     (&json!(["/input/password"]), &json!(["/input/email"]))
@@ -172,7 +174,7 @@ fn masked_and_erased_as_in_opa() {
     assert_eq!(line["input"]["user"], "alice");
     assert_ne!(line["input"]["email"], "a@example.com");
 
-    // Without a setting, the input isn't there and the line says so.
+    // Without a setting, the input is left out, and the line says so.
     let event = Event::decision(Decision::new(Effect::Deny).input(Arc::new(json!({"a": 1}))));
     let line = written(Privacy::new(), Format::Opa, [event]).remove(0);
     assert_eq!(
@@ -202,7 +204,7 @@ fn opa_s_line_has_what_opa_has_no_member_for() {
             "masked": ["/reason"],
         })
     );
-    // It's there only if there's something in it.
+    // `audit_log` is only written if it has members.
     let line = written(
         rules(),
         Format::Opa,
@@ -249,7 +251,7 @@ fn a_withheld_subject_leaves_the_user_empty() {
     assert!(line(allowed(), Format::Leef).contains("\tusrName=alice\t"));
 }
 
-/// One of a batch, with all details that a server has beside the decision itself.
+/// Returns a decision from a batch, with all details that a server adds to a decision.
 fn answered(effect: Effect, answer: bool) -> Event {
     Event::decision(Decision::new(effect).obligation("log"))
         .detail("decision_id", "7f3a")
@@ -299,7 +301,7 @@ fn opa_has_the_id_that_the_caller_got() {
     let ids = [&lines[0], &lines[1]].map(|line| &line["audit_log"]["id"]);
     assert!(ids[0].is_string() && ids[1].is_string() && ids[0] != ids[1]);
     assert!(lines.iter().all(|line| line["decision_id"] == "7f3a"));
-    // What isn't the ID any more doesn't stand in its place.
+    // A masked or cut ID isn't used as the `decision_id`.
     let masked = Privacy::new().mask("/details/decision_id").unwrap();
     let lines = written(masked, Format::Opa, batch());
     assert_ne!(lines[0]["decision_id"], lines[1]["decision_id"]);
@@ -324,7 +326,7 @@ fn what_the_application_took_out_is_named() {
         record.get(name).cloned().unwrap_or_default()
     };
     let documents = json!(["/decision/input", "/decision/result"]);
-    // A name can be what the operator lets nobody see.
+    // A member's name can be confidential too, so only the whole document is listed.
     assert_eq!(notes(Privacy::new(), "withheld"), documents);
     assert_eq!(notes(Privacy::new(), "masked"), Value::Null);
     let elsewhere = || Privacy::new().allow("/decision/input/action").unwrap();
@@ -345,7 +347,7 @@ fn what_the_application_took_out_is_named() {
     let erased = json!(["/input/user/eve@example.com", "/result/a~1b"]);
     assert_eq!(line["erased"], erased);
     assert_eq!(line["masked"], json!(["/input/user/phone"]));
-    // Where the operator masks what is above it, the place has no name either.
+    // If the operator masks the parent, the place isn't listed either.
     let rules = allowed().mask("/decision/input/user").unwrap();
     assert_eq!(notes(rules, "masked"), json!(["/decision/input/user"]));
 }
@@ -394,7 +396,9 @@ fn a_record_that_is_cut_still_has_the_answer() {
     assert_eq!(record["cut"], json!(["/details"]));
 }
 
-/// What a rule for refusals searches for finds each caller that was told no, and no other.
+/// Checks that a search for refusals finds each record of a refusal, and no other. The
+/// detail `answer` decides, or the effect if there's no answer. If the answer is
+/// masked, the record must not show what it was.
 #[cfg(any(feature = "ocsf", feature = "ecs", feature = "cef", feature = "leef"))]
 fn refusals_are_found(format: Format, is_refusal: impl Fn(&str) -> bool) {
     let without = |effect| Event::decision(Decision::new(effect));
@@ -410,7 +414,7 @@ fn refusals_are_found(format: Format, is_refusal: impl Fn(&str) -> bool) {
         let line = write(Privacy::new(), format, [event]).text();
         assert_eq!(is_refusal(&line), refused, "{line}");
     }
-    // Without the answer, the effect says nothing about what the caller was told.
+    // With a masked answer, the effect doesn't show what the caller was told.
     for told in [true, false] {
         let masked = Privacy::new().mask("/details/answer").unwrap();
         let line = write(masked, format, [answered(Effect::Permit, told)]).text();
@@ -461,7 +465,7 @@ fn cef_has_what_the_caller_was_told() {
         answer_details()
     );
     refusals_are_found(Format::Cef, |line| line.contains(" act=denied "));
-    // Also if `msg` has no room for it.
+    // This also holds if `msg` has no room for the details.
     let advice: Vec<_> = (0..32).map(|number| format!("{number:0100}")).collect();
     let event = Event::decision(Decision::new(Effect::Permit)).detail("advice", advice);
     let line = line(event.detail("answer", false));

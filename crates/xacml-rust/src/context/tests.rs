@@ -1,6 +1,6 @@
-//! Which of a request's values each slot gets, held to core spec 7.3.5 read
-//! plainly: every value whose attribute has the category, the identifier,
-//! the type, and the issuer if one is asked for.
+//! Tests which values of a request each slot gets, against a plain reading of
+//! core spec 7.3.5: the values of every attribute that has the category, the
+//! identifier, the data type, and, if the slot names one, the issuer.
 
 use super::*;
 use crate::generate::{OWN_TYPES, Random, TEXTS, bag, value};
@@ -21,7 +21,8 @@ fn each_slot_has_the_values_that_were_asked_for() {
     let mut random = Random(SEED);
     let (mut merged, mut answers) = (0, [0; 2]);
     for round in 0..3000 {
-        // Two types at a time, or else hardly two attributes ever meet.
+        // Uses only two types in a round. With more, attributes would hardly
+        // ever have the same type and be merged into one bag.
         let types: Vec<_> = (0..2).map(|at| TEXTS[(round + at) % TEXTS.len()]).collect();
         let mut table = AttributeTable::default();
         let asked: Vec<_> = (0..1 + random.below(12))
@@ -44,7 +45,8 @@ fn each_slot_has_the_values_that_were_asked_for() {
             }
             groups.push(group);
         }
-        // The same request again finds what the first left behind.
+        // The second pass evaluates the same request again, with the search
+        // data that the first pass left in the attributes.
         for _ in 0..2 {
             let parts: Vec<Part<'_>> = groups.iter().map(Part::whole).collect();
             let (now, budget) = (Call::default(), Budget::new(u64::MAX));
@@ -76,9 +78,9 @@ fn each_slot_has_the_values_that_were_asked_for() {
     assert!(merged > 1000 && answers.iter().all(|times| *times > 5000), "{merged} {answers:?}");
 }
 
-/// Policies are passed over for what `settled` says a slot holds, so it must
-/// say nothing of a slot that nobody has asked the provider for, or that the
-/// provider failed on: not that it is empty.
+/// The policy index skips policies based on what `settled` returns for a slot.
+/// So `settled` must return `None`, and not an empty bag, for a slot whose
+/// provider hasn't been asked yet or has failed.
 #[test]
 fn a_slot_is_settled_only_when_it_is_known() {
     struct Provider;
@@ -96,7 +98,8 @@ fn a_slot_is_settled_only_when_it_is_known() {
     let slots =
         ["failing", "wrong", "had", "missing", "one", "two"].map(|id| table.slot("c", id, DataType::String, None));
     let mut group = Attributes::new("c");
-    // The last comes in two parts, so it is no one attribute of the request.
+    // The attribute "two" comes in two parts, so its bag has to be merged from
+    // two attributes of the request.
     for (id, text) in [("one", "x"), ("two", "x"), ("two", "y")] {
         group.attributes.push(Attribute::new(id, vec![Value::string(text)]).unwrap());
     }
@@ -113,8 +116,9 @@ fn a_slot_is_settled_only_when_it_is_known() {
     assert_eq!(sizes(&alone), [Some(0), Some(0), Some(0), Some(0), Some(1), Some(2)], "there is nobody to ask");
 }
 
-/// A clock that is plainly wrong gives no time, which is an error, and not the
-/// first day of 1970.
+/// A clock before 1970, or after the years that this engine supports, gives no
+/// time. The caller then reports an error instead of using a wrong date, such
+/// as the first day of 1970.
 #[test]
 fn a_clock_before_1970_tells_no_time() {
     let second = std::time::Duration::from_secs(1);

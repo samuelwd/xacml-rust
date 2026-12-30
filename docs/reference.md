@@ -53,7 +53,7 @@ Methods of `PdpBuilder`, which `Pdp::builder()` returns:
 - Both parts are optional.
 - Symbolic links are followed. The target must be a regular file in the folder, not a pipe or device. The folder itself can be a link.
 - For files in `references`, only the ID and version are read before a reference needs the policy. If nothing refers to a file, errors in the rest of the policy aren't reported.
-- If a file or link changes while the folder is read, the folder is read again, up to 5 times. After that, `build` returns a `LoadError`.
+- If a file or link changes while the folder is read, the folder is read again, for at most 5 attempts in all. After that, `build` returns a `LoadError`.
 
 ## Cargo features
 

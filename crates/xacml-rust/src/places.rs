@@ -1,13 +1,14 @@
-//! Where things are in a list, by a hash of each. The hash only says where to
-//! look, and whoever asks compares.
+//! A hash table of the positions of things in a list. A hash only says where to
+//! look, so the caller compares the things themselves.
 
 use std::hash::{BuildHasher, Hasher};
 
 use crate::model::NameHashes;
 use crate::text::Text;
 
-/// Part of the hash of each thing, and its place in the list from 1; 0 is
-/// free. There are always free ones, and their number is a power of two.
+/// For each thing, a part of its hash and its position in the list, counted
+/// from 1. The position 0 marks a free entry. A table from [`Places::new`]
+/// always has free entries, and its size is a power of two.
 #[derive(Debug, Default)]
 pub(crate) struct Places {
     places: Vec<(u32, u32)>,
@@ -15,13 +16,16 @@ pub(crate) struct Places {
 }
 
 impl Places {
-    /// With room for so many things. It grows when more come.
+    /// Creates a table with room for this many things. The table grows if more
+    /// are added.
     pub fn new(count: usize) -> Self {
         Places { places: vec![(0, 0); (count + count / 4).next_power_of_two().max(8)], used: 0 }
     }
 
-    /// Where in the list the thing with this hash is that `is_it` says yes
-    /// to, or else the free place it would take.
+    /// Returns the position in the list, counted from 0, of the thing with this
+    /// hash for which `is_it` returns `true`. If there is none, the error is
+    /// the index of the free entry for the thing. Only 32 bits of the hash are
+    /// compared.
     #[inline]
     pub fn find(&self, hash: u64, is_it: impl Fn(usize) -> bool) -> Result<usize, usize> {
         let mask = self.places.len() - 1;
@@ -41,7 +45,7 @@ impl Places {
         self.used
     }
 
-    /// Takes the free place that [`Places::find`] gave.
+    /// Fills the free entry that [`Places::find`] returned.
     pub fn take(&mut self, free: usize, hash: u64, at: usize) {
         self.places[free] = (hash as u32, at as u32 + 1);
         self.used += 1;
@@ -65,9 +69,9 @@ impl Places {
     }
 }
 
-/// A map from texts, each compared as it is written. It is asked once or more
-/// for each decision, and quicker than one of the standard library: that has
-/// to hash a [`Text`] as it does a `str`.
+/// A map with texts as keys, which are compared as they are written. Nearly
+/// every decision uses such a map. It's faster than a map of the standard
+/// library, which has to hash a [`Text`] in the same way as a `str`.
 #[derive(Debug)]
 pub(crate) struct TextMap<V> {
     hashes: NameHashes,
@@ -98,7 +102,8 @@ impl<V> TextMap<V> {
         found.ok().map(|at| &self.entries[at].1)
     }
 
-    /// The value of a text, which is made when there is none.
+    /// Returns the value for a text. Inserts the default value if there is
+    /// none.
     pub fn entry(&mut self, text: &Text) -> &mut V
     where
         V: Default,

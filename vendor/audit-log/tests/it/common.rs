@@ -62,7 +62,7 @@ pub fn event(number: i64) -> Event {
     Event::new("door.lock.open").detail("number", number)
 }
 
-/// The records of a file, each of which has to be a line of JSON.
+/// Returns the records of a file. Each line must be JSON.
 pub fn records(path: &Path) -> Vec<Value> {
     let text = std::fs::read_to_string(path).unwrap();
     assert!(
@@ -74,7 +74,7 @@ pub fn records(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// The numbers of the events in a file.
+/// Returns the numbers of the events in a file.
 pub fn numbers(path: &Path) -> Vec<i64> {
     records(path)
         .iter()
@@ -82,7 +82,7 @@ pub fn numbers(path: &Path) -> Vec<i64> {
         .collect()
 }
 
-/// Waits until something is so.
+/// Waits until a condition is true.
 pub fn wait(what: &str, mut is_so: impl FnMut() -> bool) {
     let start = Instant::now();
     while !is_so() {
@@ -96,7 +96,7 @@ pub fn wait(what: &str, mut is_so: impl FnMut() -> bool) {
 
 pub const LONG: Duration = Duration::from_secs(30);
 
-/// A writer that can be told to block or to fail.
+/// A writer that a test can block or make fail.
 #[derive(Clone, Default)]
 pub struct Gate(Arc<(Mutex<State>, Condvar)>);
 
@@ -104,7 +104,7 @@ pub struct Gate(Arc<(Mutex<State>, Condvar)>);
 struct State {
     closed: bool,
     failing: bool,
-    /// Takes at most this many bytes at a time, if not 0.
+    /// The most bytes that a single write takes, or 0 for no limit.
     piece: usize,
     written: Vec<u8>,
 }

@@ -1,5 +1,5 @@
-//! The memory of a server whose clients all take as much as they can. It's a
-//! measurement for `docs/server.md`, so it isn't run with the tests:
+//! Measures the memory of a server whose clients all use as much as they can. The
+//! result is for `docs/server.md`, so this isn't run with the other tests:
 //!
 //! ```sh
 //! cargo test --release --locked -p xacml-rust-server memory -- --ignored --nocapture
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::support::{Server, XACML, XML, folder_with, message, read_answer, with_string};
 
-/// What `--request-limits` allows by default.
+/// The maximum bytes of a request with the default `--request-limits`.
 const MOST: usize = 1 << 20;
 const CONNECTIONS: usize = 256;
 const STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
@@ -27,7 +27,8 @@ fn designator(id: &str) -> String {
     )
 }
 
-/// Keeps many bags at once, and makes names of many parts, until the budget ends.
+/// Returns a policy that keeps many bags in memory at once, and builds names with many
+/// parts, until the budget ends.
 fn policy() -> String {
     let rule = |id: usize, bag: &str, size: &str| {
         format!(
@@ -57,7 +58,7 @@ fn policy() -> String {
     )
 }
 
-/// A request filled up to the limit.
+/// Returns a request that is filled up to the limit.
 fn filled(start: &str, piece: impl Fn(usize) -> String, end: &str) -> String {
     let mut text = start.to_owned();
     for number in 0.. {
@@ -70,7 +71,7 @@ fn filled(start: &str, piece: impl Fn(usize) -> String, end: &str) -> String {
     text + end
 }
 
-/// Requests that take much memory to read, to evaluate, and to answer.
+/// Returns requests that take much memory to read, to evaluate, or to answer.
 fn requests() -> [(&'static str, String); 4] {
     let empty = with_string("", false);
     let split = |id: &str| {
@@ -92,9 +93,9 @@ fn requests() -> [(&'static str, String); 4] {
     ]
 }
 
-/// Sends a request on each connection, all at once, and reads the responses only
-/// when the server has them all. Says how many had each status, and the memory
-/// with all the bodies.
+/// Sends all but the last byte of each request concurrently and samples the server's
+/// resident memory in MiB. Sends the final bytes, waits five seconds, and counts the
+/// responses by status. A read failure counts as status 0.
 fn round(server: &Server, kinds: &[(&str, String)]) -> (BTreeMap<u16, usize>, u64) {
     let filler = "a".repeat(60_000);
     let mut held: Vec<TcpStream> = std::thread::scope(|scope| {
@@ -128,20 +129,21 @@ fn round(server: &Server, kinds: &[(&str, String)]) -> (BTreeMap<u16, usize>, u6
 #[ignore = "a measurement, for a release build on a quiet machine"]
 fn the_memory_of_the_worst_clients() {
     let requests = requests();
-    // One kind after the other, and then all at once.
+    // Each kind of request by itself, and then all kinds together.
     let all = [&requests[..1], &requests[1..2], &requests[2..3], &requests[3..], &requests[..]];
     for kinds in all {
         let arguments = ["--threads", "4", "--connections-per-address", "256", "--body-timeout", "60"];
         let server = Server::start(&folder_with(&policy()), &arguments);
         let names: Vec<&str> = kinds.iter().map(|(name, _)| *name).collect();
         println!("{names:?}: {} MiB", server.memory("VmRSS:"));
-        // Again, as memory that was given back isn't always used again.
+        // Repeats the round, because memory that was freed isn't always reused.
         let rounds = if kinds.len() > 1 { 20 } else { 4 };
         for _ in 0..rounds {
             let (statuses, bodies) = round(&server, kinds);
             let (now, most) = (server.memory("VmRSS:"), server.peak_memory());
             println!("  {bodies} MiB with all bodies, {now} at the end, {most} at most, {statuses:?}");
-            // The server has to see that they're gone, or it has no room for the next.
+            // The server must notice that the clients have disconnected. Otherwise, it
+            // has no room for the next round.
             std::thread::sleep(Duration::from_secs(2));
         }
     }

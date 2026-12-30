@@ -1,7 +1,7 @@
-//! The log from the outside: files, chains, and what happens when things go wrong.
+//! Tests of the public API: files, chains, and behavior after failures.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
-// What only the tests of TLS and HTTP use.
+// Some imports are only used by tests of TLS and HTTP.
 #![cfg_attr(not(feature = "http"), allow(unused_imports))]
 
 #[cfg(feature = "forward")]
@@ -21,7 +21,7 @@ mod loss;
 mod notices;
 mod queue;
 mod released;
-// The certificates of other systems aren't files that a test can take away.
+// On other systems, the certificates aren't files that a test can hide.
 #[cfg(all(target_os = "linux", feature = "http", feature = "syslog-tls"))]
 mod roots;
 #[cfg(any(feature = "http", feature = "syslog"))]

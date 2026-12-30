@@ -14,8 +14,12 @@ A file of cases has a line "D", a tab and a document, and then a line for each
 expression: the XPath version, the number of the context node, the expression, and
 the answer once there is one, with tabs between them. Nodes are numbered in
 document order from 0, the document, with the attributes of an element right after
-it. An answer is "x" with the numbers of nodes, "b" with a boolean, "n" with a
-number, "s" with a string, or "!" for an error.
+it. An answer is "x" with the numbers of nodes ("?" for a namespace node), "b" with a
+boolean, "n" with a number, "s" with a string, or "!" for an error, which can have
+details. For XPath 2.0, there are also "i" with an integer, "d" with a decimal, and "u"
+with an untyped value, and each item is in parentheses if there are several and not all
+are nodes. If there is no answer, Saxon's program writes "?" with the name of an
+exception, and this engine writes "stopped" if its budget ends.
 """
 
 import random
@@ -79,7 +83,9 @@ class Documents:
 
 
 class Expressions:
-    """Expressions by the type that XPath 1.0 gives them."""
+    """Generates random expressions. The methods `nodes`, `number`, `string`, `boolean`, and
+    `sequence` are named after the intended type of the result, and `any` chooses one of
+    these types. The evaluation can still give an error."""
 
     def __init__(self, rng, version):
         self.rng = rng
@@ -113,7 +119,8 @@ class Expressions:
         return step
 
     def namespaces(self):
-        """Never by itself, for the order of these nodes is open."""
+        """Returns a step that selects namespace nodes. Only used where their order doesn't
+    matter, such as in count(), because XPath leaves that order open."""
         return "namespace::" + self.rng.choice(["*", "p", "q", "r", "xml", "node()", "*[. = 'urn:r']"])
 
     def predicate(self, depth):
@@ -285,7 +292,8 @@ class Expressions:
 
 
 def count_nodes(xml):
-    """How many nodes a document has, itself and attributes included."""
+    """Returns the number of nodes of a generated document, including the document node and
+    attributes, but not namespace nodes."""
     text = re.sub(r"<!--.*?-->|<\?.*?\?>", "\x00", xml)
     names = re.findall(r"<([\w:]+)((?:\s+[\w:]+=\"[^\"]*\")*)\s*/?>", text)
     attributes = sum(len([a for a in re.findall(r"([\w:]+)=\"", tag) if not a.startswith("xmlns")]) for _, tag in names)
@@ -296,7 +304,8 @@ def count_nodes(xml):
 def generate(version, seed, documents, each):
     rng = random.Random(seed)
     if version == 1:
-        # Other engines read an exponent, and XPath 1.0 has none (3.7, 4.4).
+        # XPath 1.0 has no numbers with an exponent (3.7, 4.4), but other engines
+        # accept them.
         TEXTS.remove("1e2")
     for _ in range(documents):
         xml = Documents(rng).document()
@@ -310,7 +319,8 @@ def generate(version, seed, documents, each):
 
 
 def known(text, xml, answers):
-    """Why libxml2 answers a case in another way than the other engines."""
+    """Returns the likely reason why libxml2 and this engine answer a case differently, or
+    `None` if no known reason fits."""
     if "namespace::" in text and 'xmlns=""' in xml:
         return "xmlns=\"\" counts as a namespace node (5.4)"
     if re.search(r"\d\.\d{13}|\de[+-]\d", " ".join(answers)):
@@ -331,7 +341,7 @@ NAMESPACES = (
     'xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:p" xmlns:q="urn:q" '
     'xmlns:own="urn:own" xmlns:exsl="http://exslt.org/common" version="1.0"'
 )
-# Writes the path and the name of each node, in document order.
+# Writes the path and ID of each node, in document order.
 WALK = """
 <xsl:template match="node()|/" mode="walk"><xsl:param name="path"/>
   <xsl:value-of select="concat($path, ' ', generate-id(), ';')"/>
@@ -347,8 +357,9 @@ WALK = """
 
 
 def libxml2(lines):
-    """The cases with libxml2's answers. XPath alone starts from an element in
-    lxml, and a stylesheet from any node."""
+    """Yields the lines of the cases with libxml2's answers. Runs each expression in a
+    stylesheet, because lxml's own XPath functions can only start from an element, and a
+    stylesheet can start from any node."""
     from xml.sax.saxutils import quoteattr
 
     from lxml import etree
@@ -400,7 +411,9 @@ def libxml2(lines):
 
 
 def sample(documents, each):
-    """A small part of the cases, for the tests."""
+    """Prints a small part of the answered cases on standard input, for the tests: at most
+    `documents` documents, each with at most `each` cases. Leaves out long documents, long
+    expressions, and repeated expressions."""
     lines, kept, seen = [], 0, set()
     for line in sys.stdin:
         parts = line.rstrip("\n").split("\t")
@@ -412,7 +425,8 @@ def sample(documents, each):
                 return
             lines = [line.rstrip("\n")] if len(line) < 400 else []
         elif lines and len(lines) <= each and len(parts[2]) < 100 and parts[2] not in seen:
-            # Most paths select nothing, which says little.
+            # Most paths select nothing. These cases show little, so only some of
+            # them are kept.
             if parts[3] != "x" or len(seen) % 8 == 0:
                 lines.append(line.rstrip("\n"))
             seen.add(parts[2])

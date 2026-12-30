@@ -1,4 +1,5 @@
-//! How a record lies in a spool: a frame, which shows whether it was damaged.
+//! The format of a record in a spool: a frame with a checksum, which shows whether the frame
+//! was damaged.
 
 use std::io::{self, BufReader, Read as _, Seek as _, SeekFrom};
 use std::ops::Range;
@@ -10,14 +11,15 @@ use crate::event::to_hex;
 use crate::primitives::{Unready, sha256};
 use crate::{RecordId, Severity, Text, Trace};
 
-/// Bytes of a frame before its rest.
+/// The bytes of a frame's head: the length of the rest, and its checksum.
 const HEAD: usize = 12;
-/// Bytes of the rest before the type.
+/// The bytes between the head and the record's type.
 const FIXED: usize = 16 + 8 + 1 + 25 + 8 + 1;
-/// Longer than the longest record in any format.
+/// More than the longest record in any format.
 const LONGEST: usize = 16 << 20;
 
-/// Appends a record's frame. If its check can't be made, what is appended is no frame.
+/// Appends the frame of a record to `out`. On an error, `out` ends in an incomplete frame, so
+/// the caller must discard it.
 pub(super) fn encode(out: &mut Vec<u8>, item: &Item) -> Result<(), Unready> {
     let start = out.len();
     out.extend_from_slice(&[0; HEAD]);
@@ -27,7 +29,7 @@ pub(super) fn encode(out: &mut Vec<u8>, item: &Item) -> Result<(), Unready> {
     out.push(item.severity as u8);
     out.extend_from_slice(&item.trace.map_or([0; 25], Trace::to_bytes));
     out.extend_from_slice(&item.tells.to_be_bytes());
-    // The catalog bounds the names of types.
+    // The catalog limits a type's name to fewer bytes, so nothing is cut in practice.
     let kind = item.kind.as_str().as_bytes();
     let kind = &kind[..kind.len().min(255)];
     out.push(u8::try_from(kind.len()).unwrap_or(u8::MAX));
@@ -41,8 +43,8 @@ pub(super) fn encode(out: &mut Vec<u8>, item: &Item) -> Result<(), Unready> {
     Ok(())
 }
 
-/// The next frame, and its length. `None` if there's no whole one, and an error if that
-/// can't be told.
+/// Reads the next frame, and returns its record and length. Returns `None` if the frame is
+/// incomplete or damaged, and an error if reading fails or the FIPS module can't check it.
 fn decode(reader: &mut impl io::Read) -> io::Result<Option<(Item, u64)>> {
     let mut head = [0; HEAD];
     let mut whole = |bytes: &mut [u8]| match reader.read_exact(bytes) {
@@ -91,33 +93,35 @@ fn item(rest: &[u8]) -> Option<Item> {
     })
 }
 
-/// Reads the frames of a segment, those after a damaged place too.
+/// Reads the frames of a segment, and continues after a damaged place.
 pub(super) struct Frames {
     reader: BufReader<DiskFile>,
-    /// Up to where it was read.
+    /// The position up to which the file was read.
     pub at: u64,
-    /// The damaged places, and how many records were in them, one at least in each.
+    /// The damaged places, and how many records each seems to have contained (at least one).
     pub damaged: Vec<(Range<u64>, u64)>,
     budget: u64,
 }
 
-/// The most bytes that are searched for the next frame at once.
+/// The most bytes that a single search for the next frame reads.
 const SEARCHED: u64 = 64 << 20;
-/// Bytes that are searched first, as most damage is small.
+/// The bytes that the first search reads. It's small, because most damage is small.
 const FIRST_WINDOW: u64 = 256 << 10;
-/// The most bytes that are read and hashed in searches in one file. A file can be made so
-/// that each place in it looks like the beginning of a long frame.
+/// About the most bytes that searches read and hash in one file. A file could be crafted so that
+/// each position in it looks like the start of a long frame.
 const BUDGET: u64 = 1 << 30;
 
 enum Found {
-    /// Where one begins.
+    /// The position where a frame begins.
     Frame(usize),
-    /// Or what may be one ends behind the bytes, and they aren't the last ones.
+    /// There's no frame, or a possible frame extends past the bytes that were read, and the
+    /// file has more bytes.
     Nothing,
     GaveUp,
 }
 
-/// Whether what follows a head can be the rest of a frame, by what is quick to see.
+/// Returns whether the bytes after a head could be the rest of a frame. This is a fast check
+/// without the checksum.
 fn looks_like_one(rest: &[u8]) -> bool {
     let Some((fixed, rest)) = rest.split_at_checked(FIXED) else {
         return false;
@@ -139,7 +143,8 @@ impl Frames {
         })
     }
 
-    /// The next record, and the length of its frame. `None` at the end.
+    /// Returns the next record and the length of its frame, or `None` at the end. Skips
+    /// damaged places and adds them to `damaged`.
     pub fn next(&mut self) -> io::Result<Option<(Item, u64)>> {
         if let Some((item, size)) = decode(&mut self.reader)? {
             self.at += size;
@@ -165,7 +170,8 @@ impl Frames {
                 Found::Nothing if last => break (rest.len(), None),
                 Found::Nothing => {}
                 Found::GaveUp => {
-                    // No spool that this crate wrote is like that, however damaged.
+                    // The budget is used up, which isn't expected in a spool that this crate wrote,
+                    // even if it's damaged. The rest of the file counts as damaged.
                     let end = self.reader.seek(SeekFrom::End(0))?.max(from + 1);
                     self.damaged.push((from..end, records_in(&rest)));
                     self.at = end;
@@ -180,9 +186,10 @@ impl Frames {
         Ok(frame)
     }
 
-    /// Looks for a whole frame behind the first byte.
+    /// Searches for a complete frame after the first byte. `last` means that the search can't
+    /// read more bytes.
     fn search(&mut self, bytes: &[u8], last: bool) -> Result<Found, Unready> {
-        // The first byte of a length is 0, which no record in any format has.
+        // The first byte of a frame's length is 0, and no format has that byte in a record.
         for at in (1..bytes.len()).filter(|at| bytes[*at] == 0) {
             let Some((head, rest)) = bytes[at..].split_first_chunk::<HEAD>() else {
                 break;
@@ -208,14 +215,15 @@ impl Frames {
         Ok(Found::Nothing)
     }
 
-    /// Goes back over the last frame.
+    /// Moves the position back to the start of the last frame, whose length is `size`.
     pub fn back(&mut self, size: u64) -> io::Result<()> {
         self.at -= size;
         self.reader.seek(SeekFrom::Start(self.at)).map(|_| ())
     }
 }
 
-/// How many records were in a damaged place, as far as their lengths tell: one at least.
+/// Returns how many records a damaged place contained, as far as the lengths of the frames
+/// show, and at least one.
 fn records_in(mut bytes: &[u8]) -> u64 {
     let mut records = 1;
     while let Some((length, _)) = bytes.split_first_chunk() {
@@ -223,7 +231,7 @@ fn records_in(mut bytes: &[u8]) -> u64 {
         if !(FIXED..=LONGEST).contains(&length) {
             break;
         }
-        // Another one has to have room behind it.
+        // Another frame must fit into the bytes after this one.
         match bytes.get(HEAD + length..) {
             Some(rest) if rest.len() >= HEAD + FIXED => bytes = rest,
             _ => break,
@@ -233,14 +241,16 @@ fn records_in(mut bytes: &[u8]) -> u64 {
     records
 }
 
-/// What `position` has in it: the number of a segment and the byte in it.
+/// Returns the content of the file `position`: the number of a segment, a position in bytes in the
+/// segment, and a checksum.
 pub(super) fn position(number: u64, at: u64) -> Result<String, Unready> {
     let text = format!("{number}:{at}");
     let check = to_hex(&sha256(&[text.as_bytes()])?[..8]);
     Ok(format!("{text}:{check}\n"))
 }
 
-/// Reads it. One that isn't whole is none, and records are sent twice.
+/// Parses the content of the file `position`. Returns `None` if it's incomplete or damaged.
+/// Some records are then sent twice.
 pub(super) fn read_position(text: &str) -> Result<Option<(u64, u64)>, Unready> {
     let mut parts = text.trim_end().split(':');
     let mut number = || parts.next()?.parse().ok();
@@ -273,7 +283,8 @@ mod tests {
         encode(&mut frame, &item).unwrap();
         let (read, size) = decode(&mut &frame[..]).unwrap().unwrap();
         assert_eq!(size, frame.len() as u64);
-        // Were it refused, these would have to be told again.
+        // If the receiver refuses this record and no file keeps it, the lost records that it
+        // reports must be reported again.
         assert_eq!(read.tells, 90);
         assert_eq!((read.id, read.time), (item.id, item.time));
         assert_eq!((read.kind(), read.bytes()), (item.kind(), item.bytes()));
@@ -324,18 +335,19 @@ mod tests {
 
     #[test]
     fn a_file_that_looks_like_frames_everywhere_costs_no_more_than_its_budget() {
-        // At every fourth byte begins what may be one of 96 bytes, and only its checksum
-        // tells that it isn't.
+        // Every fourth byte looks like the start of a frame with 96 bytes after its head, and only
+        // the checksum shows that it isn't one.
         let mut bytes = 96_u32.to_be_bytes().repeat(16 << 10);
         let frame = frame(7, 10);
         bytes.extend(&frame);
         let len = bytes.len() as u64;
         let mut frames = open(&bytes);
         assert_eq!(all(&mut frames), [7]);
-        // The file is read once, and 24 times its length goes through the checksum.
+        // The file is read once, and 24 times its length is hashed.
         let spent = BUDGET - frames.budget;
         assert!((24 * len..26 * len).contains(&spent), "{spent} of {len}");
-        // The one at the end is the last that is checked. It's found if a byte is left for it.
+        // The frame at the end is checked last. It's found if at least one byte of the budget
+        // is left for it.
         let before = spent - (frame.len() - HEAD) as u64;
         for (budget, expected) in [(before + 1, &[7][..]), (before, &[]), (before / 2, &[])] {
             let mut frames = open(&bytes);
@@ -354,7 +366,7 @@ mod tests {
 
     #[test]
     fn what_follows_a_damaged_place_is_found() {
-        // Within the first window, over its end, and behind it.
+        // The damage ends inside the first window, across its end, or after it.
         let window = FIRST_WINDOW as usize;
         for bad in [1, 11, 5000, window - 100, window, window * 3] {
             for length in [10, 5000, window * 2] {
@@ -369,7 +381,8 @@ mod tests {
 
     #[test]
     fn a_frame_that_seems_to_go_on_hides_none_behind_it() {
-        // The head of a frame of 15 MiB, of which nothing else is there.
+        // The head and the first bytes of a frame of 15 MiB. The rest of that frame is
+        // missing.
         let long = frame(9, 15 << 20);
         let mut bytes = frame(1, 10);
         bytes.push(b'y');

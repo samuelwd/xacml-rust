@@ -1,5 +1,5 @@
-//! Sending records to a receiver: in batches, again after a failure, and through a
-//! spool on the disk if wanted.
+//! Sends records to a receiver, in batches, with retries, and optionally through a spool on
+//! the disk.
 
 #[cfg(any(feature = "http", feature = "syslog"))]
 mod address;
@@ -40,8 +40,8 @@ use refused::RefusedFile;
 pub use spool::Spool;
 use spool::Spooled;
 
-/// Sends records to a receiver that the crate has no destination for. Batches, retries, and
-/// the spool are the same as for the others.
+/// Sends records to a receiver for which the crate has no destination. Batches, retries,
+/// and the spool work as for the other destinations.
 ///
 /// ```
 /// use std::time::Duration;
@@ -62,81 +62,89 @@ use spool::Spooled;
 /// let destination = Destination::transport(Topic).name("topic");
 /// ```
 pub trait Transport: Send + 'static {
-    /// Called once, when the log starts. An error stops the start: a setting that can
-    /// never work, such as a format that the receiver doesn't know. A receiver that
-    /// can't be reached is no error.
+    /// Called once, before the log starts. An error stops the start. Return one for a
+    /// setting that can never work, such as a format that the receiver doesn't support, but
+    /// not for a receiver that can't be reached.
     ///
     /// # Errors
     ///
-    /// What is wrong with the settings, without a credential.
+    /// Returns a text that says what is wrong with the settings. It must not contain a
+    /// credential.
     fn prepare(&mut self, _service: &Service, _format: Format) -> Result<(), String> {
         Ok(())
     }
 
-    /// Sends records, at least one, and says what became of them. It may block for
-    /// as long as the timeout.
+    /// Sends at least one record, and returns what happened to the records. It may block
+    /// for as long as `timeout`.
     fn send(&mut self, records: &[Item], timeout: Duration) -> Delivery;
 
-    /// Called now and then while there's nothing to send, for a transport that can find
-    /// out later that records which it reported as taken were lost, and send them again.
+    /// Called regularly while there's nothing to send. A transport can use it if it finds
+    /// out later that records were lost after it had reported them as taken, and send those
+    /// records again.
     ///
     /// # Errors
     ///
-    /// Why it can't send them now. It's called again.
+    /// Returns the reason if the records can't be sent now. The method is called again
+    /// later.
     fn idle(&mut self, _timeout: Duration) -> Result<(), Trouble> {
         Ok(())
     }
 
-    /// Records that it reported as taken, and gave up on since the last call.
+    /// Returns how many records the transport reported as taken and has given up since the
+    /// last call.
     #[doc(hidden)]
     fn lost(&mut self) -> u64 {
         0
     }
 
-    /// The same at the end, with those that it would have sent again.
+    /// Returns the same number at the end, including the records that the transport would
+    /// have sent again.
     #[doc(hidden)]
     fn lost_at_the_end(&mut self) -> u64 {
         0
     }
 }
 
-/// What became of the records that were sent.
+/// What happened to the records that were sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Delivery {
-    /// The receiver has them all.
+    /// The receiver has all records.
     Taken,
-    /// One fate for each record, in the same order.
+    /// The fate of each record, in the order of the records.
     Each(Vec<Fate>),
-    /// The receiver has none, or it isn't known: send them again later, after this
-    /// time at the earliest.
+    /// The receiver has none of the records, or it isn't known whether it has them.
+    /// They're sent again after the sender's own wait or after this time, whichever is
+    /// longer. A time above an hour counts as an hour.
     Again(Trouble, Option<Duration>),
-    /// The receiver failed, perhaps over what is in a record. They're sent again
-    /// like [`Again`](Delivery::Again), and in smaller batches, until one fails alone. That
-    /// one is set aside and tried by itself, and refused if it fails 12 times while the
-    /// receiver takes others.
+    /// The receiver failed, possibly because of a record's content. The records are sent
+    /// again as with [`Again`](Delivery::Again), but in smaller batches, until a record
+    /// fails alone. That record is set aside and tried separately. It's refused if it fails
+    /// 12 times while the receiver takes other records.
     Failed(Trouble),
-    /// The receiver refused the batch as a whole, for its size or for what is in a
-    /// record. It's sent again in halves until the record is found.
+    /// The receiver refused the whole batch, because of its size or a record's content. The
+    /// batch is sent again in halves until the record is found.
     Refused,
 }
 
-/// What became of one record.
+/// What happened to a single record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Fate {
-    /// The receiver has it.
+    /// The receiver has the record.
     Taken,
-    /// The receiver has no time for it. Send it again later. It's never refused for that.
+    /// The receiver is too busy for the record. The record is sent again later, and is
+    /// never refused for this reason.
     Again(Trouble),
-    /// The receiver failed, perhaps over what is in the record. It's set aside and tried
-    /// by itself, and refused if it fails 12 times while the receiver takes others.
+    /// The receiver failed, possibly because of the record's content. The record is set
+    /// aside and tried separately. It's refused if it fails 12 times while the receiver
+    /// takes other records.
     Failed(Trouble),
-    /// The receiver will never take it.
+    /// The receiver will never take the record.
     Refused,
 }
 
-/// The settings of a destination that isn't on this machine.
+/// The settings of a destination that sends to a receiver.
 pub(crate) struct Remote {
     transport: Box<dyn Transport>,
     pub spool: Option<Spool>,
@@ -163,7 +171,7 @@ impl Remote {
     }
 }
 
-/// A remote destination whose files are open.
+/// A remote destination whose files are open and whose threads haven't started.
 pub(crate) struct Forwarder {
     remote: Remote,
     spool: Option<Arc<Spooled>>,
@@ -252,11 +260,11 @@ enum Source<'s> {
     Spool(&'s Spooled),
 }
 
-/// How long to wait for records before looking around.
+/// How long to wait for records before other work is done, such as retries.
 const LOOK: Duration = Duration::from_millis(500);
 
 impl Source<'_> {
-    /// The records that an earlier run set aside.
+    /// Returns the records that an earlier run set aside.
     fn set_aside_before(&self) -> Vec<Item> {
         match self {
             Source::Queue(_) => Vec::new(),
@@ -264,9 +272,10 @@ impl Source<'_> {
         }
     }
 
-    /// The next records, or none in this time. `None` at the end.
+    /// Returns the next records, or an empty list if none arrive within `look`. Returns
+    /// `None` at the end.
     fn next(&self, settings: &Remote, state: &State, look: Duration) -> Option<Vec<Item>> {
-        // A JSON array has one byte more than its elements and their commas.
+        // A JSON array has one byte more than its elements with a separator each.
         let most_bytes = settings.batch_bytes.saturating_sub(1);
         match self {
             Source::Spool(spool) => {
@@ -297,7 +306,7 @@ impl Source<'_> {
         }
     }
 
-    /// A few more records, if there are some now.
+    /// Returns a few more records, if some are available now.
     fn more(&self, state: &State) -> Vec<Item> {
         match self {
             Source::Queue(queue) => queue.pop(8, 1 << 20, Duration::ZERO),
@@ -312,7 +321,7 @@ impl Source<'_> {
         }
     }
 
-    /// Until when the rest is to be sent, once the log shuts down.
+    /// Returns the deadline for sending the remaining records, once the log shuts down.
     fn closing(&self) -> Option<Instant> {
         match self {
             Source::Queue(queue) => queue.closing(),

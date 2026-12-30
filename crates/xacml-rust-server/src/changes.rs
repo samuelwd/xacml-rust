@@ -1,5 +1,5 @@
-//! Notices that files have changed, by asking for them at times. That works for
-//! network folders and for the links of a Kubernetes volume too.
+//! Detects changed files by checking them at intervals. This also works for network
+//! folders and for the links in a Kubernetes volume.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,11 +13,12 @@ use crate::load::{Failure, FailureKind, Part};
 use crate::loads::{LONGEST, Loads};
 use crate::server::Server;
 
-/// Where a file is, its length, and its time, or `None` if it can't be read. Of a
-/// folder it's the place alone: its time changes with files that don't count.
+/// The canonical path, file length, and modification time if available. `None` means
+/// the path couldn't be resolved or its metadata couldn't be read. For folders, keep
+/// only the path because unrelated files can change the folder's modification time.
 type Stamp = Option<(PathBuf, Option<(u64, Option<SystemTime>)>)>;
 
-/// The files of a part, as they are now.
+/// The state of all files of a part at one time.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Seen(Vec<(PathBuf, Stamp)>);
 
@@ -50,37 +51,39 @@ impl Seen {
 }
 
 fn stamp(path: &Path) -> Stamp {
-    // A volume is replaced as a whole: a link then leads to another place.
+    // Kubernetes replaces a volume as a whole: a link then leads to another place.
     let real = path.canonicalize().ok()?;
     let data = real.metadata().ok()?;
     let of_file = (!data.is_dir()).then(|| (data.len(), data.modified().ok()));
     Some((real, of_file))
 }
 
-/// After so many looks in a row that each saw something new, the files are loaded
-/// as they are, or whoever keeps changing one could hold off a new `Deny`.
+/// After this many checks in a row that each found a new change, the files are loaded as
+/// they are. Otherwise, someone who keeps changing a file could prevent a new `Deny`
+/// from taking effect.
 const MOST_RESTLESS: u32 = 5;
-/// The most looks between two tries of a load that fails.
+/// The maximum delay before a failed load is tried again, in checks that find no change.
 const LONGEST_WAIT: u32 = 60;
 
-/// Why the files are loaded.
+/// The reason for a load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reason {
     Changed,
-    /// They changed, and change again with each look.
+    /// The files changed, and changed again at each check.
     Restless,
-    /// The last load failed, maybe for a reason that is gone.
+    /// The last load failed. The cause may be gone.
     Failed,
 }
 
-/// Decides after each look whether to load.
+/// Decides after each check whether to load.
 struct Watch<S> {
-    /// What the last load saw, and the last look.
+    /// The state of the files at the last load, and at the last check.
     loaded: S,
     last: S,
-    /// The looks in a row that saw something else than `loaded`.
+    /// The number of checks in a row that found a state other than `loaded`.
     changed: u32,
-    /// The looks since a load that failed, and how many to wait for the next.
+    /// `waited` counts checks matching `loaded` since the last load attempt. `wait`
+    /// is the number of such checks required before retrying a failed load.
     waited: u32,
     wait: u32,
 }
@@ -90,8 +93,10 @@ impl<S: Clone + PartialEq> Watch<S> {
         Watch { last: loaded.clone(), loaded, changed: 0, waited: 0, wait: 1 }
     }
 
-    /// Two looks in a row must see the same, so that files that are still being
-    /// written aren't loaded.
+    /// Takes the state of the files from a new check, and returns the reason if the files must be
+    /// loaded now. A change is loaded when two checks in a row find the same state, so that files
+    /// that are still being written aren't loaded. After `MOST_RESTLESS` checks in a row that find
+    /// a change, the files are loaded even if they keep changing.
     fn look(&mut self, now: S, has_failed: bool) -> Option<Reason> {
         let reason = if now != self.loaded {
             self.changed += 1;
@@ -115,7 +120,8 @@ impl<S: Clone + PartialEq> Watch<S> {
     }
 }
 
-/// Reloads a part after each change since `loaded`, and after a load that failed.
+/// Reloads a part after each change since `loaded`, and tries again after a load that
+/// failed.
 pub(crate) async fn watch(server: Arc<Server>, loads: Arc<Loads>, loaded: Seen, every: Duration) {
     let part = loads.part;
     let mut watch = Watch::new(loaded);
@@ -126,8 +132,9 @@ pub(crate) async fn watch(server: Arc<Server>, loads: Arc<Loads>, loaded: Seen, 
         let now = match timeout(LONGEST, &mut look).await {
             Ok(now) => now,
             Err(_) => {
-                // Storage that doesn't answer keeps a change from being seen. The look
-                // goes on, and the load after it says whether all is well again.
+                // Changes can't be detected while the storage doesn't answer, so this
+                // counts as a failed load. The check continues, and the next load shows
+                // whether the storage works again.
                 loads.record(false);
                 let failure =
                     Failure::new(FailureKind::Timeout, "the files can't be compared, as the storage doesn't answer");
@@ -141,7 +148,7 @@ pub(crate) async fn watch(server: Arc<Server>, loads: Arc<Loads>, loaded: Seen, 
         if reason == Reason::Restless {
             server.events.report(&Event::Restless(part));
         }
-        // It reports what fails.
+        // The load reports its own errors.
         let _ = Arc::clone(&server).load(Arc::clone(&loads)).await;
     }
 }
@@ -153,14 +160,16 @@ mod tests {
     use super::*;
     use crate::config::{Command, read};
 
-    /// The looks at which there's a load.
+    /// Returns the numbers of the checks after which the files are loaded, with the
+    /// reasons.
     fn loads(looks: impl IntoIterator<Item = (u32, bool)>) -> Vec<(u32, Reason)> {
         let mut watch = Watch::new(0);
         let looks = (1..).zip(looks);
         looks.filter_map(|(at, (now, has_failed))| Some((at, watch.look(now, has_failed)?))).collect()
     }
 
-    /// Each part has its own files, and a new one is seen by its place, length and time.
+    /// Each part watches only its own files. A new file is detected by its path, length,
+    /// or time.
     #[test]
     fn each_part_sees_its_own_files() {
         let folder = std::env::temp_dir().join(format!("xacml-server-changes-{}", std::process::id()));
@@ -212,7 +221,8 @@ mod tests {
             let before = look();
             std::fs::remove_file(path(name)).unwrap();
             assert_eq!(changed(&before), [part], "{name}, as it's gone");
-            // Two files with the same length and time, and a link that moves.
+            // Two files with the same length and time, and a link that moves from one to
+            // the other.
             write("one", "1", then);
             write("other", "2", then);
             symlink(path("one"), path(name)).unwrap();
@@ -231,7 +241,7 @@ mod tests {
     fn a_change_is_loaded_when_it_rests() {
         assert_eq!(loads([0, 1, 1, 1, 1].map(|now| (now, false))), [(3, Reason::Changed)]);
         assert_eq!(loads([1, 2, 3, 3, 4, 0, 0].map(|now| (now, false))), [(4, Reason::Changed), (7, Reason::Changed)]);
-        // One that was taken back is none.
+        // A change that is undone before the next check isn't loaded.
         assert_eq!(loads([1, 0, 1, 0].map(|now| (now, false))), []);
     }
 
@@ -244,7 +254,7 @@ mod tests {
     fn a_failed_load_is_tried_again() {
         let at: Vec<u32> = loads((0..300).map(|_| (0, true))).into_iter().map(|(at, _)| at).collect();
         assert_eq!(at, [1, 3, 7, 15, 31, 63, 123, 183, 243]);
-        // A change comes first, and the waits start again.
+        // A change is loaded before the next attempt is due, and resets the wait.
         let looks = [(0, true), (0, true), (0, true), (1, true), (1, true), (1, true), (1, false), (1, false)];
         let failed = Reason::Failed;
         assert_eq!(loads(looks), [(1, failed), (3, failed), (5, Reason::Changed), (6, failed)]);

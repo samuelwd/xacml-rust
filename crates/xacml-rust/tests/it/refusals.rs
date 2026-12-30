@@ -1,4 +1,4 @@
-//! What is refused when a policy or a request is read.
+//! Tests what is refused when a policy or request is read.
 
 use xacml_rust::{Combining, Decision, Limits, LoadErrorKind, Pdp, PolicyDocument, Request, StatusCode, category};
 
@@ -49,7 +49,8 @@ fn what_is_not_known_is_refused() {
             "<PolicyDefaults><XPathVersion>http://www.w3.org/TR/xpath-31</XPathVersion></PolicyDefaults><Target/>",
             LoadErrorKind::Unsupported,
         ),
-        // What an engine should read is lost in a description.
+        // A `<Description>` can't have elements or attributes, which the engine
+        // would otherwise ignore.
         ("<Target/>", "<Description><Target/></Description><Target/>", LoadErrorKind::Syntax),
         ("</Rule>", "<Description><Condition/></Description></Rule>", LoadErrorKind::Syntax),
         ("</Rule>", "<Description Effect=\"Deny\"/></Rule>", LoadErrorKind::Syntax),
@@ -93,7 +94,8 @@ fn a_type_error_is_found_before_any_request() {
         assert_eq!(kind(&condition(&wrong)), LoadErrorKind::Type, "{wrong}");
     }
     assert_eq!(kind(&condition(&typed("boolean", "maybe"))), LoadErrorKind::Syntax);
-    // The older names of the higher-order functions load with what they took.
+    // The names from version 1.0 of the higher-order functions load with the
+    // arguments of that version.
     assert!(load(&condition(&apply("any-of", &[EQUAL, &string("a"), &bag]))).is_ok());
     assert!(load(&condition(&apply("any-of-any", &[EQUAL, &bag, &bag]))).is_ok());
     assert_eq!(kind(&condition(&apply("string-guess", &[]))), LoadErrorKind::Unsupported);
@@ -154,7 +156,7 @@ fn limits_hold() {
     }
     assert_eq!(kind(&condition(&deep)), LoadErrorKind::Limit);
 
-    // Deep by way of variables, though each expression is flat.
+    // The depth comes from variables, although each expression is flat.
     let mut variables =
         format!(r#"<VariableDefinition VariableId="v0">{}</VariableDefinition>"#, typed("boolean", "true"));
     for index in 1..300 {
@@ -168,9 +170,9 @@ fn limits_hold() {
     assert_eq!(load_with(&condition(&string("a")), many_nodes), Some(LoadErrorKind::Limit));
 }
 
-/// The parts of X.500 names and the steps and predicates of XPaths take far
-/// more memory than their text, so each counts as a node, in each document
-/// apart.
+/// The parts of X.500 names and the steps and predicates of XPaths take far more
+/// memory than their text, so each one counts as a node. Each document is counted
+/// separately.
 #[test]
 fn the_parts_of_values_count_as_nodes() {
     const NAME: &str = "urn:oasis:names:tc:xacml:1.0:data-type:x500Name";
@@ -179,15 +181,15 @@ fn the_parts_of_values_count_as_nodes() {
     let name = |parts: usize| {
         format!(r#"<AttributeValue DataType="{NAME}">{}</AttributeValue>"#, ["a=b"; 40][..parts].join(","))
     };
-    // Of one part, and twice of three: a step, a predicate and the step in
-    // it, and three steps.
+    // Paths that repeat 1 or 3 parts: a step; a step, a predicate, and the step in
+    // it; and three steps.
     let step = |count: usize| ["a", "a[b]", ".//a"].map(|step| (step, [step; 40][..count].join("/")));
     let path =
         |path: &str| format!(r#"<AttributeValue DataType="{PATH}" XPathCategory="{subject}">{path}</AttributeValue>"#);
     let selector = |path: &str| {
         format!(r#"<AttributeSelector Category="{subject}" Path="{path}" DataType="{STRING}" MustBePresent="false"/>"#)
     };
-    // The least limit with which it is read.
+    // Returns the lowest node limit with which the document is accepted.
     let least = |read: &dyn Fn(Limits) -> Result<(), bool>| {
         let limited = |nodes| {
             let mut limits = Limits::policies();
@@ -230,9 +232,9 @@ fn the_parts_of_values_count_as_nodes() {
     assert_eq!(of_request(&name(31)), of_request(&name(1)) + 30);
     assert_eq!(of_policies(&[&bag(&name(31))]), of_policies(&[&bag(&name(1))]) + 30);
     assert_eq!(of_request(&(name(11) + &name(21))), of_request(&(name(1) + &name(1))) + 30);
-    // Two documents with as many as one.
+    // Two documents need no higher limit than one.
     assert_eq!(of_policies(&[&bag(&name(31)), &bag(&name(31))]), of_policies(&[&bag(&name(31))]));
-    // One goes on with its own after a policy that it refers to.
+    // After a policy that it refers to, a document continues with its own count.
     let after_a_reference = |parts: usize| {
         let refers = "<PolicyIdReference>other</PolicyIdReference>";
         let own = policy("own", "deny-overrides", &rule("Permit", &bag(&name(parts))));
@@ -275,7 +277,8 @@ fn a_request_that_cannot_be_read_is_indeterminate() {
     }
 }
 
-/// Core spec 5.12 and 5.13: the newest version that fits, by number.
+/// Core spec 5.12 and 5.13: a reference finds the newest version that matches,
+/// compared by number.
 #[test]
 fn a_reference_finds_the_newest_version_that_fits() {
     let version = |version: &str, effect: &str| {
@@ -298,11 +301,12 @@ fn a_reference_finds_the_newest_version_that_fits() {
     for wrong in ["+1.9", "1.+.x", "1.+.9", "", "1.", "1.9 "] {
         assert_eq!(decide(&format!(" Version=\"{wrong}\""), &both), Err(LoadErrorKind::Syntax), "{wrong:?}");
     }
-    // Each reference may compare them all.
+    // The number of parts is limited, because each reference can compare all
+    // versions.
     let numbers = |count: usize| ["1"].repeat(count).join(".");
     assert_eq!(decide("", &[(&numbers(16), "Permit")]), Ok(Decision::Permit));
     assert_eq!(decide("", &[(&numbers(17), "Permit")]), Err(LoadErrorKind::Limit));
-    // Which of these two is meant cannot be told.
+    // It would be ambiguous which of these two policies is meant.
     for same in ["1.0", "01.0", "1.00", "001.0"] {
         assert_eq!(decide("", &[("1.0", "Permit"), (same, "Deny")]), Err(LoadErrorKind::Syntax), "{same}");
     }
@@ -344,7 +348,8 @@ fn a_request_has_nothing_that_is_passed_over() {
     }
 }
 
-/// A fault that quotes a long text is kept for each reference to it.
+/// An error message that quotes a long text would be stored for each reference to
+/// the policy.
 #[test]
 fn a_message_is_never_long() {
     let long = "x".repeat(100_000);
@@ -360,7 +365,7 @@ fn a_message_is_never_long() {
     assert!(message.len() < 1000 && message.contains("xxx"), "{message}");
 }
 
-/// An error says which of the documents it is in, also when another refers to
+/// An error names the document that it's in, even if another document refers to
 /// that one.
 #[test]
 fn an_error_names_its_document() {
@@ -388,8 +393,8 @@ fn an_error_names_its_document() {
     assert!(builder(&["<a/>"], &[]).to_string().contains("<a> in no namespace"));
 }
 
-/// XML has four characters of white space (2.3), and the schema's types take
-/// no other from the ends of a value.
+/// XML has four white space characters (2.3), and the schema's types ignore no
+/// others at the ends of a value.
 #[test]
 fn a_space_that_is_not_of_xml_is_text() {
     let load = |xml: &str| load(xml).map(drop).map_err(|error| error.kind);

@@ -1,24 +1,25 @@
-//! The feature `fips`: everything cryptographic is asked of the OpenSSL FIPS module that
-//! the host has made its process's default, through the `openssl` crate. Nothing here
-//! falls back to another implementation, and nothing changes the process's OpenSSL
-//! settings.
+//! The implementation for the feature `fips`: SHA-256, HMAC-SHA-256, and random numbers
+//! from the OpenSSL FIPS module, through the `openssl` crate. The host program must have
+//! made the module the default provider of its process. This code never falls back to
+//! another implementation, and never changes the process's OpenSSL settings.
 //!
-//! Digests and HMAC keys are asked for with `MODULE`, and a new key is made where another
-//! one is held that was asked for in the same way. The `openssl` crate has no such call for
-//! the MAC itself: that goes where the process's default sends it. That is why `check`
-//! asks, before each operation, whether the default is the module, and whether anything but
-//! the module could answer for the kind of key at hand.
+//! Digests and HMAC keys are requested from the module by name, with the properties in
+//! `MODULE`. A new Ed25519 key is generated from an existing key that the module holds,
+//! which keeps the generation in the module. For the HMAC operation, the `openssl` crate
+//! has no function that takes properties: OpenSSL selects the provider by the process's
+//! defaults. Before each operation, `check` therefore verifies that the module is the
+//! default, and that no other provider has the kind of key that the operation uses.
 //!
-//! One thing it can't see: an OpenSSL engine that the host has made the default for an algorithm.
-//! OpenSSL then asks the engine, even for a digest that was asked for with `MODULE`.
+//! `check` doesn't detect an OpenSSL engine that the host program has made the default for
+//! an algorithm. OpenSSL then uses the engine, even for a digest requested with `MODULE`.
 //!
-//! `openssl::rand` isn't used. Its numbers come from what the host set as its generator,
-//! which can be outside the module although every check passes: `RAND_set_rand_method`,
-//! or `random` and `random_provider` in the configuration.
+//! `openssl::rand` isn't used, because the host program can replace its generator with one
+//! outside the module, and `check` would still pass. It can do so with
+//! `RAND_set_rand_method`, or with `random` and `random_provider` in the configuration.
 
-// SipHash with a key of one's own. The standard library has no other way to it.
 use std::ffi::CStr;
 use std::hash::Hasher as _;
+// The only type in the standard library that computes SipHash with a given key.
 #[expect(deprecated, reason = "`DefaultHasher` takes no key")]
 use std::hash::SipHasher;
 
@@ -31,45 +32,47 @@ use zeroize::Zeroizing;
 
 use super::Unready;
 
-/// What an algorithm must have to be asked for by name.
+/// Requests an algorithm from the FIPS module itself.
 const MODULE: &str = "provider=fips,fips=yes";
 const MODULE_C: &CStr = c"provider=fips,fips=yes";
 
-/// Every provider but the module. The process's default properties go with every question,
-/// so this finds what could answer in the module's place.
+/// Matches every provider except the module. OpenSSL also applies the process's default
+/// properties, so this finds a provider that could be selected instead of the module.
 const OTHERS: &str = "provider!=fips";
 const OTHERS_C: &CStr = c"provider!=fips";
 
-/// Why the module can't be used, for the host's operator.
+/// The reason why the module can't be used, as text for the operator of the host program.
 pub type Why = String;
 
 /// The kinds of keys that this library uses.
 const KEYS: [KeyType; 2] = [KeyType::HMAC, KeyType::ED25519];
 
-/// Whether the module can be used for everything here. A digest of nothing proves that it
-/// works.
+/// Checks that the module can be used for every operation in this file. It also computes
+/// the digest of an empty message, to test that the module works.
 pub fn ready() -> Result<(), Unready> {
     check(&KEYS)?;
     sha256(&[]).map(|_| ())
 }
 
-/// Whether what this process asks OpenSSL for by name alone comes from a FIPS module, and
-/// only what is approved there:
+/// Checks that OpenSSL selects the FIPS module, and only its approved algorithms, when an
+/// algorithm is requested without properties. Returns the module's SHA-256.
 ///
-/// - SHA-256 by name alone must be what the module gives when it is asked itself.
-/// - MD5, which no module has, must be refused by name alone. So must X25519, which
-///   OpenSSL's module has and does not approve. Both are when `fips=yes` is the default
-///   property.
-/// - No other provider may have SHA-256 or these kinds of keys and call them approved, and
-///   no method that the host has set for such a key may answer in a provider's place.
-///   OpenSSL's own does not, so that one may be loaded too. The kinds are enough: OpenSSL
-///   makes a MAC only in a provider that has the kind of the key too.
+/// - SHA-256 requested without properties must be the same object as the module's SHA-256.
+/// - MD5 requested without properties must be refused, because no FIPS module has it. The same
+///   applies to X25519, unless the module offers it as approved. OpenSSL's module has it but
+///   doesn't mark it as approved. Both are refused if `fips=yes` is a default property of the
+///   process.
+/// - No other provider may have SHA-256 or one of `kinds` with `fips=yes`, and the host
+///   program may not have set a method of its own for one of `kinds`. OpenSSL's `default`
+///   provider doesn't state `fips=yes`, so it can be loaded too.
 ///
-/// Returns the module's SHA-256.
+/// The HMAC operation of another provider needs no check: OpenSSL computes a MAC only with
+/// a provider that also has HMAC keys.
 fn check(kinds: &[KeyType]) -> Result<Md, Unready> {
     #[cfg(test)]
     fault::count()?;
-    // What the host's own calls left on this thread would be read as an answer.
+    // `is_unsupported` reads the first error in this thread's OpenSSL queue. Errors that
+    // the host program left there would be mistaken for the result of a request below.
     drop(ErrorStack::get());
     let module = Md::fetch(None, "SHA256", Some(MODULE)).map_err(|errors| {
         let why = "no OpenSSL provider named `fips` is loaded and working";
@@ -107,8 +110,8 @@ fn check(kinds: &[KeyType]) -> Result<Md, Unready> {
     Ok(module)
 }
 
-/// Whether no other provider has this kind of key. It is asked for with a key that is right
-/// for each kind, as this library would ask.
+/// Returns whether no other provider that OpenSSL could select has this kind of key. Tests it by
+/// creating a key from `BASE`, which is valid for both kinds, with the module excluded.
 fn is_the_modules(kind: KeyType) -> bool {
     if kind == KeyType::HMAC {
         is_unsupported(PKey::private_key_from_raw_bytes_ex(
@@ -127,7 +130,8 @@ fn is_the_modules(kind: KeyType) -> bool {
     }
 }
 
-/// OpenSSL's codes and its own words for them, which hold nothing of a record.
+/// Formats at most four OpenSSL errors, each as its code and OpenSSL's reason. Neither
+/// contains data from a record.
 fn codes(errors: &ErrorStack) -> String {
     let one = |error: &openssl::error::Error| {
         let reason = error.reason().unwrap_or("no reason");
@@ -141,7 +145,7 @@ fn codes(errors: &ErrorStack) -> String {
     }
 }
 
-/// Lets one of the next checks on this thread fail.
+/// Makes a later call of `check` on this thread fail, for the tests.
 #[cfg(test)]
 pub mod fault {
     use std::cell::Cell;
@@ -152,12 +156,13 @@ pub mod fault {
         static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
     }
 
-    /// After so many that go well. `None` ends it.
+    /// Makes one check fail after `checks` successful ones. `None` cancels a failure that
+    /// hasn't happened yet.
     pub fn after(checks: Option<u32>) {
         LEFT.set(checks);
     }
 
-    /// Whether it hasn't come yet.
+    /// Whether a failure is set and hasn't happened yet.
     pub fn is_ahead() -> bool {
         LEFT.get().is_some()
     }
@@ -176,8 +181,9 @@ pub mod fault {
     }
 }
 
-/// Whether OpenSSL says that no provider has the algorithm. A provider that has it and can't
-/// take in a key fails later and for another reason, so it is seen too.
+/// Whether a request failed because no matching provider has the algorithm. If a provider has
+/// the algorithm but rejects the key, OpenSSL reports another reason, and this returns
+/// `false`.
 fn is_unsupported<T>(asked: Result<T, ErrorStack>) -> bool {
     asked.is_err_and(|errors| {
         let first = errors.errors().first();
@@ -193,7 +199,8 @@ fn is_refused(name: &str, properties: Option<&str>) -> bool {
     is_unsupported(Md::fetch(None, name, properties))
 }
 
-/// A step of the module's that nothing its caller gives can make fail.
+/// Converts the error of an operation that no valid input can make fail, so the module itself
+/// must have failed.
 fn stopped(errors: ErrorStack) -> Unready {
     Unready(format!("an operation failed ({})", codes(&errors)))
 }
@@ -202,7 +209,7 @@ fn cut() -> Unready {
     Unready("an operation gave a part of its result".into())
 }
 
-/// Every hash and MAC here has 32 bytes. Anything else is no answer of the module's.
+/// Returns the hash or MAC if OpenSSL wrote all of its 32 bytes, and an error otherwise.
 fn whole(length: usize, bytes: [u8; 32]) -> Result<[u8; 32], Unready> {
     if length == bytes.len() {
         Ok(bytes)
@@ -211,7 +218,7 @@ fn whole(length: usize, bytes: [u8; 32]) -> Result<[u8; 32], Unready> {
     }
 }
 
-/// SHA-256 of these parts, one after another.
+/// Returns the SHA-256 of the concatenated parts.
 pub fn sha256(parts: &[&[u8]]) -> Result<[u8; 32], Unready> {
     let digest = check(&[])?;
     let mut bytes = [0; 32];
@@ -227,20 +234,22 @@ pub fn sha256(parts: &[&[u8]]) -> Result<[u8; 32], Unready> {
     whole(length, bytes)
 }
 
-/// The encoding of Ed25519's base point, which is a valid public key. As a key for HMAC it is
-/// 32 bytes like any.
+/// The encoding of Ed25519's base point, which is a valid Ed25519 public key. Any 32 bytes
+/// are a valid HMAC key, so `is_the_modules` uses it for both kinds.
 const BASE: [u8; 32] = {
     let mut base = [0x66; 32];
     base[0] = 0x58;
     base
 };
 
-/// 32 random bytes from the module's own generator: a new Ed25519 key, which the module
-/// draws there (FIPS 186-5, 7.8.1, and A.2.3). They are cleared when they go.
+/// Returns 32 random bytes from the module's own generator, and overwrites them on drop.
+///
+/// The bytes are the private key of a new Ed25519 key pair, which the module takes from its
+/// generator (FIPS 186-5, 7.8.1 and A.2.3).
 fn random() -> Result<Zeroizing<Vec<u8>>, Unready> {
     check(&[KeyType::ED25519])?;
-    // `PKey::generate_ed25519` would go by the default properties. A context for a key that
-    // the module holds stays there.
+    // `PKey::generate_ed25519` would select a provider by the default properties. A context
+    // made from a key that the module holds generates the new key in the module too.
     let made = || {
         let held =
             PKey::public_key_from_raw_bytes_ex(None, KeyType::ED25519, Some(MODULE_C), &BASE)?;
@@ -256,15 +265,17 @@ fn random() -> Result<Zeroizing<Vec<u8>>, Unready> {
     }
 }
 
-/// The shortest key that the module takes: 112 bits (SP 800-131A).
+/// The length of the shortest HMAC key that is accepted here: 112 bits (SP 800-131A).
 const SHORTEST: usize = 14;
 
-/// A key for HMAC-SHA-256. OpenSSL holds it, and clears it when the last clone goes.
+/// A key for HMAC-SHA-256. OpenSSL holds the bytes, and overwrites them when the last clone is
+/// dropped.
 #[derive(Clone)]
 pub struct MacKey(PKey<Private>);
 
 impl MacKey {
-    /// `None` for a key that the module refuses for its length.
+    /// Returns `Ok(None)` if the key is shorter than `SHORTEST`. If the module can't be used,
+    /// returns that error, whatever the key's length.
     pub fn new(key: &[u8]) -> Result<Option<Self>, Unready> {
         check(&[KeyType::HMAC])?;
         if key.len() < SHORTEST {
@@ -289,9 +300,11 @@ impl MacKey {
     }
 }
 
-/// Turns a counter into numbers that don't tell how far it is, by SipHash with a random
-/// key from the module. That has no security function, so it goes on when the module is
-/// gone: a record of that needs an ID too.
+/// Maps a counter to numbers that don't reveal its value, with SipHash and a random key from
+/// the module.
+///
+/// The numbers have no security function, so `number` doesn't check the module. Records
+/// therefore still get IDs after the module has failed.
 #[expect(deprecated, reason = "`DefaultHasher` takes no key")]
 pub struct Scatter(SipHasher);
 

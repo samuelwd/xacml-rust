@@ -1,6 +1,6 @@
 [package]
 name = "audit-log"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -11,10 +11,11 @@ keywords = ["audit", "siem", "syslog", "ocsf", "opa"]
 categories = ["authentication", "development-tools::debugging"]
 
 [package.metadata.docs.rs]
-# All but `fips`, which takes the place of `digests`.
+# All features except `fips`, which can't be combined with `digests`.
 features = ["decision", "ecs", "cef", "leef", "elasticsearch", "ocsf", "otlp", "splunk", "syslog-tls"]
 
-# Written out, as this crate moves to a repository of its own.
+# # Written out here instead of inherited from the workspace, because this crate moves to a
+# repository of its own.
 [lints.rust]
 missing_docs = "deny"
 unsafe_code = "forbid"
@@ -27,11 +28,11 @@ todo = "deny"
 
 [features]
 default = ["digests"]
-# SHA-256 and HMAC-SHA-256 by the RustCrypto crates. A build has this or `fips`.
+# SHA-256 and HMAC-SHA-256 from the RustCrypto crates. A build needs this or `fips`.
 digests = ["dep:hmac", "dep:sha2"]
-# The same, and random numbers, by an OpenSSL FIPS module that the host has made its
-# process's default provider. A build with `digests` or a destination with TLS fails
-# (docs/fips.md).
+# SHA-256, HMAC-SHA-256, and random numbers from an OpenSSL FIPS module, which the host
+# program must have made the default provider of its process. Can't be combined with
+# `digests` or a feature that uses TLS (docs/fips.md).
 fips = ["dep:openssl"]
 # The record of an authorization decision, and OPA's decision log event.
 decision = []
@@ -58,15 +59,16 @@ rustls-platform-verifier = { version = "0.7.1", optional = true }
 openssl = { version = "0.10.83", optional = true }
 serde_json = "1.0.150"
 sha2 = { version = "0.11", features = ["zeroize"], optional = true }
-# To find out that a syslog receiver is gone: the standard library has no TCP_USER_TIMEOUT.
+# # The standard library can't set TCP_USER_TIMEOUT, which detects a syslog receiver that's
+# gone.
 socket2 = { version = "0.6", features = ["all"], optional = true }
 zeroize = "1.9"
-# ~: the address rule and the hiding of credentials use its `unversioned` module, which a
-# minor release may change.
+# # The requirement uses ~ because the address rule and the hiding of credentials rely on
+# ureq's `unversioned` module, which can change in a minor release.
 ureq = { version = "~3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider"], optional = true }
 
-# Cases of other projects' tests, apart from our own. Those with HTTP or TLS are left out of
-# a build without them.
+# # Test cases from other projects. The cases that need HTTP or TLS are only built with the
+# matching features.
 [[test]]
 name = "ported"
 required-features = ["cef", "decision", "ecs", "leef", "ocsf", "syslog"]
@@ -76,7 +78,7 @@ name = "cost"
 harness = false
 required-features = ["decision", "ocsf"]
 
-# Real receivers in containers.
+# # Tests against real receivers in containers.
 [[test]]
 name = "live"
 path = "tests/live/main.rs"
@@ -87,7 +89,7 @@ libc = "0.2"
 
 [dev-dependencies]
 httpdate = "1.0.3"
-# The tests make digests of their own, in both builds.
+# The tests compute expected digests with `hmac` and `sha2`, also in a build with `fips`.
 hmac = "0.13"
 jsonschema = { version = "0.60", default-features = false }
 log = "0.4"

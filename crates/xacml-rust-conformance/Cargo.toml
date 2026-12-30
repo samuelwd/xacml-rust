@@ -1,6 +1,6 @@
 [package]
 name = "xacml-rust-conformance"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,8 @@ description = "Runs the OASIS XACML 3.0 conformance suite against xacml-rust"
 workspace = true
 
 [features]
-# Also asks each request in JSON.
+# Also checks each response in JSON, and runs each request that can be written
+# in JSON.
 json = ["dep:serde_json", "xacml-rust/json"]
 
 [dependencies]

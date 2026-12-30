@@ -1,11 +1,13 @@
-//! What is counted before a document is parsed is what the parser finds.
+//! Tests that `check_tags` counts attributes correctly and enforces the limits
+//! on nesting, attributes, and namespace declarations before parsing.
 
 use std::fmt::Write;
 
 use super::*;
 use crate::generate::Random;
 
-/// A random document, and what it holds at most.
+/// A random document, with the total number of attributes and elements, and the
+/// most attributes, namespaces, and levels at any one element.
 #[derive(Default)]
 struct Made {
     text: String,
@@ -16,7 +18,7 @@ struct Made {
     elements: u32,
 }
 
-/// Things that look like tags and attributes, and are not.
+/// Text that looks like tags or attributes, and isn't.
 const NOISE: [&str; 6] = [
     "<!-- <a x='1' xmlns:q=\"r\"> - >' -->",
     "<![CDATA[<a b=\"1\"><a>]] >]]>",
@@ -33,7 +35,8 @@ impl Made {
         let mut parts: Vec<String> = Vec::new();
         for index in 0..attributes {
             let value = *random.pick(&[&"\"\"", &"'>'", &"\"/>\"", &"'\" x=1 xmlns=2 \"'", &"\" ' xmlns:z='1' \""]);
-            // Not one of a namespace, though its value or its name says so.
+            // The attribute isn't a namespace declaration, though its value or name
+            // looks like one.
             let name = *random.pick(&[&"a", &"b.xmlns", &"x-mlns"]);
             let equals = *random.pick(&[&"=", &" =", &"= ", &" \n = "]);
             parts.push(format!("{name}{index}{equals}{value}"));
@@ -87,11 +90,11 @@ fn the_limits_hold_exactly_what_a_document_has() {
             Limits { depth: made.depth - 1, ..exact },
             Limits { attributes: made.attributes.wrapping_sub(1), ..exact },
             Limits { namespaces: made.namespaces.wrapping_sub(1), ..exact },
-            // The document itself is a node too.
+            // The document itself counts as a node too.
             Limits { nodes: made.all as u32 + made.elements - 1, ..exact },
         ];
         for (at, limits) in less.iter().enumerate() {
-            // With none of them there is no fewer.
+            // If the document has none, there is no lower limit to test.
             if [1, made.attributes, made.namespaces, 1][at] > 0 {
                 assert_eq!(check(limits), Err(LoadErrorKind::Limit), "{at} of {}", made.text);
             }
@@ -99,7 +102,7 @@ fn the_limits_hold_exactly_what_a_document_has() {
     }
 }
 
-/// What is no XML is for the parser to say, and nothing may panic.
+/// The parser must refuse invalid XML, and never panic.
 #[test]
 fn what_is_not_xml_is_refused_by_the_parser() {
     let mut random = Random(5);
@@ -129,8 +132,8 @@ fn no_limit_is_deeper_than_the_stack() {
     assert_eq!(parse(&nested(DEEPEST + 1), &limits).unwrap_err().kind, LoadErrorKind::Limit);
 }
 
-/// The parser handles each attribute as it reads it, so a tag with no end is
-/// held to the limits too.
+/// The parser processes each attribute as it reads it, so the limits must also hold
+/// for a tag that has no end.
 #[test]
 fn a_tag_that_never_ends_has_limits() {
     let limits = Limits::requests();
@@ -143,7 +146,7 @@ fn a_tag_that_never_ends_has_limits() {
             assert_eq!(kind(&tag(limit / 2)), LoadErrorKind::Xml, "{one} {start} {end}");
         }
     }
-    // Half of them on the element around it.
+    // Half of the declarations are on the outer element.
     let half = many(limits.namespaces / 2, " xmlns:aN=''");
     assert_eq!(kind(&format!("<b{half}><a{half} xmlns=''")), LoadErrorKind::Limit);
     assert_eq!(kind(&format!("<b{half}><a{half}")), LoadErrorKind::Xml);
@@ -162,8 +165,8 @@ fn the_name_of_a_namespace_has_a_longest() {
     }
 }
 
-/// Only `xmlns` and `xmlns:` before a name declare one (Namespaces in XML,
-/// section 3).
+/// Only the attributes `xmlns` and `xmlns:<name>` declare a namespace (Namespaces
+/// in XML, section 3).
 #[test]
 fn a_name_that_begins_as_a_declaration_is_none() {
     let limits = Limits { namespaces: 2, ..Limits::policies() };
@@ -176,7 +179,7 @@ fn a_name_that_begins_as_a_declaration_is_none() {
     assert_eq!(error.kind, LoadErrorKind::Limit);
 }
 
-/// A namespace is copied once, however many values use it.
+/// The name of a namespace is copied once, however many values use it.
 #[test]
 fn a_namespace_is_kept_once() {
     let xml = format!("<a xmlns:p='{}'><b/><c xmlns:p='{}'/></a>", "u".repeat(100), "v".repeat(100));

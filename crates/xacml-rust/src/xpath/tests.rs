@@ -15,10 +15,12 @@ fn content(xml: &str) -> Content {
     Content::read(roxmltree::Document::parse(&xml).unwrap().root_element()).unwrap()
 }
 
-/// The value of any expression from a node, as text: `b true`, `n 1.5`,
-/// `s text`, nodes as `x 1 2` by their numbers, and `!` for an error. In XPath
-/// 2.0 an integer is `i 1`, a decimal `d 1.5`, a text with no type `u text`, and
-/// what is a list of others `(b true)(n 1.5)`.
+/// Evaluates an expression from a node, and returns its value as text: `b true` for
+/// a boolean, `n 1.5` for a double, `s text` for a string, `x 1 2` for nodes by
+/// their numbers, and `!` with a message for an error. XPath 2.0 also has `i 1` for
+/// an integer, `d 1.5` for a decimal, `u text` for an untyped value, and `(b
+/// true)(n 1.5)` for a sequence of several items. If the budget ends, the text is
+/// `stopped`.
 fn evaluate(version: Version, text: &str, content: &Content, from: usize, budget: &Budget) -> String {
     let mut parts = Parts::unlimited();
     let (expression, _) = match Parser::read(text, version, &mut namespaces, &mut parts) {
@@ -53,9 +55,9 @@ fn evaluate(version: Version, text: &str, content: &Content, from: usize, budget
     }
 }
 
-/// An answer without what another engine may write in another way: how many
-/// digits a double has, how many a division of decimals gives, and whether a
-/// decimal that is whole is called an integer.
+/// Normalizes an answer for the comparison with another engine. Engines can differ
+/// in the number of digits of a double, in the number of digits of a decimal
+/// quotient, and in whether a whole decimal is called an integer.
 fn alike(answer: &str) -> Vec<String> {
     let part = |part: &str| match part.trim_matches(['(', ')']).split_once(' ') {
         Some(("n", number)) => format!("n {:?}", number.parse::<f64>().unwrap()),
@@ -68,10 +70,13 @@ fn alike(answer: &str) -> Vec<String> {
     answer.split_inclusive(')').map(part).collect()
 }
 
-/// Compares this engine with another over the cases of a file: `D` and a
-/// document, then a case in each line, which is the version, the number of the
-/// context node, the expression and the other's answer. A case with no answer
-/// is printed with this engine's.
+/// Compares this engine with another engine over the cases of a file, whose fields
+/// are separated by tabs. A line that starts with `#` is skipped. A line with the
+/// first field `D` sets the document. Every other line is a case, with these
+/// fields: the XPath version, the number of the context node, the expression, and
+/// the answer of the other engine. A case without an answer is printed with this
+/// engine's answer. Returns the number of cases that were compared, and a
+/// description of each difference.
 fn compare(cases: &str) -> (usize, Vec<String>) {
     let mut document = content("<none/>");
     let mut xml = "";
@@ -109,7 +114,7 @@ fn libxml2_and_saxon_agree() {
     }
 }
 
-/// With `XPATH_CASES` the cases of that file.
+/// Compares the cases of the file that `XPATH_CASES` names, if it's set.
 #[test]
 fn other_engines_agree() {
     let Ok(file) = std::env::var("XPATH_CASES") else { return };
@@ -125,7 +130,7 @@ fn other_engines_agree() {
 
 const SHELVES: &str = r#"<!--top--><p:shelf xmlns:p="urn:p" xml:lang="en-GB" xml:id="s"><book n="1" xml:id="b1">Emma<by>Austen</by></book><book n="2" xml:id="b2" p:n="x">Dune</book><p:book n="10"/><!--note--><?go now?>end</p:shelf><?after?>"#;
 
-/// The answers of a version from the document node, for each expression.
+/// Asserts the result of each expression, evaluated from the document node.
 fn answers(version: Version, xml: &str, cases: &[(&str, &str)]) {
     let document = content(xml);
     for (text, expected) in cases {
@@ -148,11 +153,12 @@ fn second(xml: &str, cases: &[(&str, &str)]) {
     answers(Version::Two, xml, cases);
 }
 
-/// The numbers of the nodes of `SHELVES`: 0 the document, 1 the comment, 2 the
-/// shelf with its attributes 3 and 4, 5 the first book with 6 and 7, 8 its text,
-/// 9 `by` with its text 10, 11 the second book with 12 to 14, 15 its text, 16
-/// the third with 17, 18 the comment, 19 the instruction, 20 the text and 21 the
-/// last instruction.
+/// The nodes of `SHELVES` have these numbers: 0 is the document, 1 the first
+/// comment, 2 the shelf with its attributes 3 and 4, 5 the first book with its
+/// attributes 6 and 7, 8 its text, 9 `by` with its text 10, 11 the second book with
+/// its attributes 12 to 14, 15 its text, 16 the third book with its attribute 17,
+/// 18 the second comment, 19 the processing instruction `go`, 20 the last text, and
+/// 21 the processing instruction `after`.
 #[test]
 fn section_2_1_location_steps() {
     in_both(
@@ -201,7 +207,7 @@ fn section_2_2_axes() {
             ("//@n/preceding-sibling::node()", "x"),
             ("//by/following::node()", "x 11 15 16 18 19 20 21"),
             ("//by/following::node()[2]", "x 15"),
-            // What comes after an attribute is also what is in its element.
+            // The content of an attribute's element also follows the attribute.
             ("//book[1]/@n/following::node()", "x 8 9 10 11 15 16 18 19 20 21"),
             ("//book[2]/@n/following::node()[1]", "x 15"),
             ("//by/preceding::node()", "x 1 8"),
@@ -223,7 +229,7 @@ fn section_2_3_node_tests() {
     in_both(
         SHELVES,
         &[
-            // A name with no prefix is in no namespace.
+            // A name without a prefix is in no namespace.
             ("//book", "x 5 11"),
             ("//p:book", "x 16"),
             ("//p:*", "x 2 16"),
@@ -275,12 +281,16 @@ fn section_2_4_predicates() {
             ("//book[@n > 1]", "x 11"),
             ("//book[by='Austen' and @n=1]", "x 5"),
             ("//*[count(ancestor::*) = 2]", "x 9"),
-            // Reverse axes count from the nearest, parentheses from the first.
+            // A predicate on a reverse axis counts from the nearest node. A
+            // predicate on the parenthesized axis result counts from the first
+            // node in document order.
             ("//by/ancestor::*[2]", "x 2"),
             ("(//by/ancestor::*)[2]", "x 5"),
         ],
     );
-    // Only in XPath 1.0 are many digits still a position.
+    // XPath 1.0 reads every number as a double. In XPath 2.0, this number is an
+    // integer, and it's too large for the 64 bits that this engine supports. A
+    // predicate after `.` or `..` is valid only in XPath 2.0.
     first(SHELVES, &[("//book[99999999999999999999]", "x"), ("//book/.[1]", "!"), ("//book/..[1]", "!")]);
     second(SHELVES, &[("//book[99999999999999999999]", "!"), ("//book/.[1]", "x 5 11"), ("//by/..[1]", "x 5")]);
 }
@@ -328,7 +338,7 @@ fn section_3_1_basics_and_3_2_function_calls() {
             ("string ( //by )", "s Austen"),
         ],
     );
-    // Only XPath 1.0 has functions with no namespace.
+    // Functions have no namespace in XPath 1.0, so `fn:count` is an error there.
     first(SHELVES, &[("fn:count(//by)", "!"), ("''''", "!"), ("()", "!"), ("1, 2", "!"), ("count(1)", "!")]);
     second(
         SHELVES,
@@ -361,7 +371,7 @@ fn section_3_3_node_sets() {
         &[
             ("(1)[1]", "i 1"),
             ("//book/(by)", "x 9"),
-            // From the document, for each node before it.
+            // The absolute path is evaluated for each node before it.
             ("//by/(/p:shelf/@xml:lang)", "x 3"),
             ("//by/(//book)/@n", "x 6 12"),
             ("//book/string()", "(s EmmaAusten)(s Dune)"),
@@ -370,13 +380,16 @@ fn section_3_3_node_sets() {
     );
 }
 
-/// "It is true if and only if there is a node" for each kind of operand.
+/// Compares a node-set with a number, a string, or another node-set: "It is true if
+/// and only if there is a node" (or a pair of nodes) for which the comparison is
+/// true. In a comparison with a boolean, the whole node-set becomes a boolean.
 #[test]
 fn section_3_4_booleans() {
     first(
         SHELVES,
         &[
-            // A node-set and a node-set, a number, a string, a boolean.
+            // Compares a node-set with a node-set, a number, a string, and a
+            // boolean.
             ("//book/@n = //p:book/@n", "b false"),
             ("//book/@n != //book/@n", "b true"),
             ("//by != //by", "b false"),
@@ -393,7 +406,7 @@ fn section_3_4_booleans() {
             ("//none != true()", "b true"),
             ("//none < true()", "b true"),
             ("//by = true()", "b true"),
-            // No node-set.
+            // Neither operand is a node-set.
             ("true() = 'a'", "b true"),
             ("1 = '1'", "b true"),
             ("1 = '1.0'", "b true"),
@@ -401,7 +414,8 @@ fn section_3_4_booleans() {
             ("'b' > 'a'", "b false"),
             ("'10' > '9'", "b true"),
             ("true() > false()", "b true"),
-            // Left to right.
+            // Operators of the same precedence are evaluated from left to right.
+            // `>` binds tighter than `=`, and `and` tighter than `or`.
             ("3 > 2 > 1", "b false"),
             ("1 = 1 = 1", "b true"),
             ("0 = 2 > 1", "b false"),
@@ -416,7 +430,7 @@ fn section_3_4_booleans() {
         SHELVES,
         &[
             ("//book/@n = //p:book/@n", "b false"),
-            // Two values with no type are texts.
+            // Two untyped values are compared as strings.
             ("//book[2]/@n < //p:book/@n", "b false"),
             ("//book[2]/@n > //p:book/@n", "b true"),
             ("//book/@n = 2", "b true"),
@@ -469,7 +483,8 @@ fn section_3_5_numbers() {
             ("--1", "n 1.0"),
             ("- - - 1", "n -1.0"),
             ("-//p:book/@n", "n -10.0"),
-            // `|` binds closer, so this is of the first node of both.
+            // `|` binds more tightly, so the minus applies to the first node of the
+            // union.
             ("-//by|//book/@n", "n -1.0"),
             ("-//by|//book[2]/@n", "n NaN"),
             ("//book/@n + 1", "n 2.0"),
@@ -481,7 +496,7 @@ fn section_3_5_numbers() {
             ("1e3", "!"),
         ],
     );
-    // XPath 2.0, 3.4, with functions 6.2.
+    // XPath 2.0, 3.4, and functions, 6.2.
     second(
         SHELVES,
         &[
@@ -527,8 +542,8 @@ fn section_3_5_numbers() {
     );
 }
 
-/// The rules for `*` and for a name where an operator may be, and the longest
-/// token.
+/// Tests the rules for `*` and names where an operator can occur, and that the
+/// longest possible token is read.
 #[test]
 fn section_3_7_lexical_structure() {
     let xml = "<div and='1' or='2' a-b='3'><mod>4</mod><div>5</div></div>";
@@ -614,7 +629,8 @@ fn section_4_1_node_set_functions() {
             ("id(('b1','b2'))", "x 5 11"),
         ],
     );
-    // The first with an ID has it, and one that is no name is none.
+    // If two elements have the same ID, the first is returned. A value that isn't a
+    // name isn't an ID.
     let ids = "<a xml:id='1'><b xml:id=' x '/><c xml:id='x'/><d id='y'/></a>";
     in_both(ids, &[("id('x')", "x 3"), ("id('1')", "x"), ("id('y')", "x")]);
 }
@@ -640,7 +656,7 @@ fn section_4_2_string_functions() {
             ("substring-before('a', 'b')", "s "),
             ("substring-after('abc', '')", "s abc"),
             ("substring-before('abc', '')", "s "),
-            // The examples of the recommendation.
+            // These are examples from the XPath 1.0 recommendation.
             ("substring('12345', 2, 3)", "s 234"),
             ("substring('12345', 2)", "s 2345"),
             ("substring('12345', 1.5, 2.6)", "s 234"),
@@ -788,7 +804,7 @@ fn section_4_4_number_functions() {
 }
 
 /// XPath 1.0, 5.4: an element has a namespace node for each prefix in scope,
-/// `xml` among them, and `xmlns=""` takes one away.
+/// including `xml`. `xmlns=""` removes the default namespace.
 #[test]
 fn section_5_4_namespace_nodes() {
     let xml =
@@ -830,18 +846,20 @@ fn section_5_4_namespace_nodes() {
             ("count(//namespace::r/self::node())", "n 1.0"),
             ("count(//namespace::r/descendant-or-self::node())", "n 1.0"),
             ("//namespace::r = 'urn:r'", "b true"),
-            // Before the attributes of the element, and after it.
+            // Namespace nodes come after their element and before its attributes.
             ("name((//namespace::* | //@x | //*)[last()])", "s x"),
         ],
     );
 }
 
-/// Of the namespaces declared around `<Content>`, those that names in it use.
+/// Of the namespaces that are declared around `<Content>`, only those that names in
+/// the content use are in scope.
 #[test]
 fn namespaces_from_around_the_content() {
     for (xml, count) in [
         (r#"<Content xmlns="urn:d" xmlns:p="urn:p" xmlns:unused="urn:u"><p:a xmlns=""><b/></p:a></Content>"#, "n 2.0"),
-        // Declared within it, so it counts though no name has it.
+        // The content declares this prefix itself, so it counts even though no name
+        // uses it.
         (r#"<Content xmlns:p="urn:p"><a xmlns:p="urn:p"><b/></a></Content>"#, "n 2.0"),
         (r#"<Content xmlns:p="urn:p"><a><b xmlns:p="urn:other" p:c=""/></a></Content>"#, "n 2.0"),
     ] {
@@ -851,7 +869,7 @@ fn namespaces_from_around_the_content() {
     }
 }
 
-/// A prefix that begins as the local part does, or is the same.
+/// The prefix can start with the same letters as the local part, or equal it.
 #[test]
 fn prefixes_are_told_from_local_parts() {
     let xml = r#"<ab:a xmlns:ab="urn:p" xmlns:a="urn:q" ab:a="1" a="2" a:a="3"><a:a/><a/><ab:ab/></ab:a>"#;
@@ -859,7 +877,7 @@ fn prefixes_are_told_from_local_parts() {
     second(xml, &[(names, "(s ab:a)(s a:a)(s a)(s ab:ab)(s ab:a)(s a)(s a:a)")]);
 }
 
-/// XPath 2.0, beyond what 1.0 has too.
+/// Tests the parts of XPath 2.0 that XPath 1.0 doesn't have.
 #[test]
 fn what_only_xpath_2_has() {
     second(
@@ -880,7 +898,7 @@ fn what_only_xpath_2_has() {
             ("(1, 2, 3)[. > 1]", "(i 2)(i 3)"),
             ("(1, 2, 3)[2]", "i 2"),
             ("(//by, //book)[1]", "x 9"),
-            // In the order of the sequence, not of the document.
+            // The names are in the order of the sequence, not in document order.
             ("(//by, //book)/name()", "(s by)(s book)(s book)"),
             ("(1, 2)/a", "!"),
             ("(1, 2)[a]", "!"),
@@ -888,13 +906,16 @@ fn what_only_xpath_2_has() {
             ("(1, 2)[//a = 1]", "!"),
             ("//book/(by, 1)", "!"),
             ("//book/position()", "(i 1)(i 2)"),
-            // A path that finds nothing gives no value that is not a node.
+            // A path that finds nothing has no value that isn't a node, so it's
+            // valid as an operand.
             ("//book | //none/1", "x 5 11"),
             ("//book | //by/1", "!"),
             ("//book except //none/string()", "x 5 11"),
             ("//none/1/a", "x"),
             ("//by/1/a", "!"),
-            // Nothing makes nothing, whatever the other operand is (3.4).
+            // If an operand is empty, the result is empty, even if the other one is
+            // a string or a boolean (3.4). An operand with several items is still an
+            // error.
             ("//none * 'a'", "x"),
             ("true() - //none", "x"),
             ("2 * 'a'", "!"),
@@ -924,7 +945,7 @@ fn what_only_xpath_2_has() {
             ("root(//by)", "x 0"),
         ],
     );
-    // What it has and this engine does not, by name.
+    // The error for an unsupported part of XPath 2.0 names that part.
     for (text, name) in [
         ("//by instance of element()", "instance"),
         ("1 cast as xs:string", "cast"),
@@ -965,7 +986,7 @@ fn only_nodes_are_selected() {
     assert!(parse("//a/1", Some(Version::Two)).is_err());
     let document = content(SHELVES);
     let select = |text: &str| parse(text, Some(Version::Two)).unwrap().select(&document, 0, &Budget::new(1000));
-    // In document order, each once.
+    // The nodes are in document order without duplicates.
     assert_eq!(select("(//by, //book, //by)").unwrap(), [5, 9, 11]);
     assert_eq!(select("()").unwrap(), [0; 0]);
     let code = |text: &str| select(text).err().map(|failure| failure.status().unwrap().code);
@@ -974,7 +995,8 @@ fn only_nodes_are_selected() {
     assert_eq!(code("if (//by + 1) then //by else ()"), Some(crate::StatusCode::ProcessingError));
 }
 
-/// An expression with no version declared is read when it means the same in both.
+/// An expression without a declared version is accepted only if it means the same
+/// in both versions.
 #[test]
 fn an_expression_with_no_version() {
     for text in ["//a", "a/b[1]/@c", "//a[b='c']/..", "/a[b[2]]", "ancestor::a[1]", "//comment()"] {
@@ -1000,7 +1022,7 @@ fn an_expression_has_limits() {
         }
         let long = |length: usize| parse(&"a".repeat(length), Some(version));
         assert!(long(4096).is_ok() && long(4097).is_err());
-        // Each step, predicate, operator and value counts as a node.
+        // Each step, predicate, operator, and value counts as one part.
         let parts =
             |text: &str, count: usize| XPath::parse(text, Some(version), &mut namespaces, &mut Parts::new(count));
         for (text, count) in [("a/b[c]", 4), ("a[1 + 2 = 3]", 7), ("a[not(b or c)]", 6), ("a | b", 3), ("//a", 2)] {
@@ -1012,8 +1034,8 @@ fn an_expression_has_limits() {
     assert!(parse(&loops(9), Some(Version::Two)).is_err());
 }
 
-/// The longest and the deepest expressions are read, evaluated and freed on a
-/// small stack.
+/// The longest and most deeply nested expressions can be parsed, evaluated, and
+/// freed on a small stack.
 #[test]
 fn no_expression_takes_much_of_the_stack() {
     let level = |inner: &str| format!("(a|b[1<2 and 1=1 or 1+1*-{inner}])");
@@ -1040,8 +1062,8 @@ fn no_expression_takes_much_of_the_stack() {
         .unwrap();
 }
 
-/// What is read through, built and kept takes steps, also where no node is
-/// found.
+/// Visiting nodes, building text, and storing values all cost steps, even if no
+/// node is found.
 #[test]
 fn what_is_read_through_counts() {
     let many = content(&format!("<a>{}</a>", "<b/>".repeat(1000)));
@@ -1072,8 +1094,7 @@ fn what_is_read_through_counts() {
     }
 }
 
-/// Core spec 7.1.1: how a text is spelt in Unicode makes no difference to any
-/// function.
+/// Core spec 7.1.1: the Unicode form of a text makes no difference to any function.
 #[test]
 fn every_operation_takes_one_form_of_a_text() {
     let xml = "<a b='caf\u{e9}'>cafe\u{301}<i>e</i>\u{301}</a>";
@@ -1093,7 +1114,7 @@ fn every_operation_takes_one_form_of_a_text() {
     second(xml, &[("string-length(a)", "i 5"), ("string-join(('e', '\u{301}'), '')", "s \u{e9}")]);
 }
 
-/// Here an accent is even in another element than its letter.
+/// In some cases, the accent is even in a different element than its letter.
 #[test]
 fn a_text_equals_one_that_is_spelt_in_another_way() {
     for (inside, wanted, equal) in [
@@ -1109,7 +1130,8 @@ fn a_text_equals_one_that_is_spelt_in_another_way() {
         ("", "\u{e9}", false),
     ] {
         let document = content(&format!("<a><b>{inside}</b></a>"));
-        // As a path of its own kind, and as an expression.
+        // The first is parsed as `Predicate::Equals`, and the second as a general
+        // expression.
         for text in [format!("/a[b='{wanted}']"), format!("/a['{wanted}'=b]")] {
             let path = parse(&text, Some(Version::One)).unwrap();
             assert_eq!(!path.select(&document, 0, &Budget::new(1000)).unwrap().is_empty(), equal, "{text}");
@@ -1128,7 +1150,7 @@ fn a_node_has_a_path_back_to_it() {
         assert_eq!(path.select(&document, 0, &Budget::new(1000)).unwrap(), [node], "{text}");
         assert_eq!(parse(&text, Some(Version::One)).unwrap(), path);
     }
-    // Writing it counts the nodes before it.
+    // Finding the position of the node costs a step for each sibling before it.
     let many = content(&format!("<a>{}</a>", "<b/>".repeat(1000)));
     let budget = Budget::new(10_000);
     assert!(XPath::to_node(&many, many.nodes.len() - 1, &budget).unwrap().1.ends_with("/node()[1000]"));

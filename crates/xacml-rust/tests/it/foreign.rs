@@ -1,6 +1,6 @@
-//! An attribute of another namespace is never taken for XACML's own of the
-//! same name, in no place of a policy or a request. The schema (core spec
-//! B.1) gives XACML's attributes no namespace.
+//! Tests that an attribute in another namespace is never read as the XACML
+//! attribute with the same name, anywhere in a policy or request. In the schema
+//! (core spec B.1), XACML's attributes have no namespace.
 
 use std::fs;
 
@@ -9,12 +9,14 @@ use xacml_rust::{Decision, Limits, LoadError, Pdp, Request};
 
 use crate::support::{STRING, XACML, load, policy, set, string, subject};
 
-/// Declares `x` as a namespace of its own, and `same` as XACML's.
+/// Declares the prefix `x` for a namespace of its own, and `same` for the namespace
+/// of XACML.
 fn declared(xml: &str) -> String {
     xml.replacen(" xmlns=", &format!(" xmlns:x=\"urn:x\" xmlns:same=\"{XACML}\" xmlns="), 1)
 }
 
-/// A rule that XACML has as a Deny, or as none, must not permit.
+/// An `Effect` in another namespace must not make a rule permit if its own `Effect`
+/// is Deny or missing.
 #[test]
 fn a_foreign_effect_is_no_effect() {
     let decide = |rule: &str| {
@@ -34,7 +36,8 @@ fn a_foreign_effect_is_no_effect() {
     }
 }
 
-/// What a check in front of the engine reads as a note must not be a role.
+/// Another program that checks the request first could read this attribute's ID as
+/// `note`. The engine must then not read it as `role`.
 #[test]
 fn a_foreign_attribute_id_is_no_attribute_id() {
     let admin = format!(
@@ -68,7 +71,9 @@ fn a_foreign_attribute_id_is_no_attribute_id() {
     ] {
         assert_eq!(decide(id, &string), Decision::Indeterminate, "{id}");
     }
-    // The schema lets a value have any attribute more. It changes nothing.
+    // The schema allows an `<AttributeValue>` to have attributes of other namespaces.
+    // They change nothing, and don't replace a missing `DataType`. Only `xsi:type`
+    // and `xsi:nil` are refused.
     let other = "x:DataType=\"http://www.w3.org/2001/XMLSchema#integer\"";
     for (value, decision) in [
         (format!("{other} {string}"), Decision::Permit),
@@ -82,8 +87,8 @@ fn a_foreign_attribute_id_is_no_attribute_id() {
 
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
-/// XML Schema part 1, 2.6: any element may say where a schema is, which
-/// changes nothing. To be of another type, or empty, is refused.
+/// XML Schema part 1, 2.6: any element can have a hint at the location of a schema,
+/// which changes nothing. `xsi:type` and `xsi:nil` are refused.
 #[test]
 fn a_hint_at_the_schema_changes_nothing() {
     let with = |attribute: &str| {
@@ -100,7 +105,9 @@ fn a_hint_at_the_schema_changes_nothing() {
     assert!(with("xml:id=\"a\"").is_err());
 }
 
-/// A policy set and a request with every element that this engine reads.
+/// Returns a policy set and a request that together have most of the elements that
+/// this engine reads. `<Content>` is missing, because `with_foreign_attribute`
+/// changes no document that has it.
 fn every_element() -> (String, String) {
     let xpath = "<XPathVersion>http://www.w3.org/TR/1999/REC-xpath-19991116</XPathVersion>";
     let value = string("a");
@@ -158,7 +165,8 @@ fn build(xml: &str) -> Result<Pdp, LoadError> {
     Pdp::builder().root(xml).reference(policy("q", "deny-overrides", "")).build()
 }
 
-/// Every start tag, each with XACML's own names in other namespaces.
+/// Adds an attribute with one of XACML's own names in another namespace to a start
+/// tag, for many choices of the tag, the name, and the value.
 #[test]
 fn no_element_takes_a_foreign_attribute() {
     let limits = Limits::requests();
@@ -180,7 +188,7 @@ fn no_element_takes_a_foreign_attribute() {
         let is_request = xml.contains("<Request ");
         let read = |xml: &str| Request::from_xml(xml, &limits).map(|request| format!("{request:?}"));
         for choice in 0..1000_u64 {
-            // Spread over the tags, the names and the values.
+            // Spreads the choices over the tags, names, and values.
             let choice = choice.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 8;
             let Some((element, changed)) = with_foreign_attribute(xml, choice) else { break };
             if is_request && element == "AttributeValue" {
@@ -196,7 +204,8 @@ fn no_element_takes_a_foreign_attribute() {
     assert!(refused > 10_000 && ignored > 1000, "{refused} refused, {ignored} ignored");
 }
 
-/// An XPath gives an attribute of a namespace only when it asks for it.
+/// An unprefixed XPath name test selects an attribute without a namespace.
+/// A prefixed name test selects the attribute in the prefix's namespace.
 #[test]
 fn content_keeps_the_namespace_of_an_attribute() {
     let xpath =

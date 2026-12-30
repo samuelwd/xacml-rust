@@ -1,4 +1,4 @@
-//! Records that a receiver will never take, on the disk.
+//! Stores the records that a receiver will never take.
 
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ pub(super) struct RefusedFile {
     most: u64,
     file: Option<DiskFile>,
     len: u64,
-    /// The last line has no end: a write was cut short.
+    /// Whether the last line is incomplete because a write was cut short.
     begun: bool,
     _lock: disk::Lock,
 }
@@ -34,8 +34,9 @@ impl RefusedFile {
         Ok(refused)
     }
 
-    /// Makes sure that the file is the one at the path, as it was left. An operator who
-    /// dealt with the records may have moved, removed, or emptied it.
+    /// Opens the file again if the file at the path is a different one or has another
+    /// length. An operator may have moved, removed, or emptied it after handling the
+    /// records.
     fn look(&mut self) -> io::Result<()> {
         if let Some(file) = &self.file
             && file.is_at(&self.path)
@@ -56,7 +57,8 @@ impl RefusedFile {
         Ok(())
     }
 
-    /// Writes a record. `false` if the disk doesn't have it.
+    /// Writes a record. Returns `false` if the file has no room for it, or if the
+    /// record may not be on the disk.
     pub fn write(&mut self, destination: &str, item: &Item) -> bool {
         self.try_write(destination, item).unwrap_or(false)
     }
@@ -84,7 +86,7 @@ impl RefusedFile {
         if result.is_ok() {
             (self.len, self.begun) = (after, false);
         } else if written > 0 && file.cut_to(self.len).is_err() {
-            // Looks at it anew before the next one.
+            // The next call opens the file again and checks its end.
             self.file = None;
         }
         result.map(|()| true)

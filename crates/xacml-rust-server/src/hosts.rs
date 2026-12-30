@@ -1,6 +1,6 @@
-//! For which host a request is. A web page can point a name of its own at the
-//! loopback address (DNS rebinding), and a browser then takes this server for a
-//! part of the page's site. The name in the request gives it away.
+//! Checks which host a request is for. A web page can point a name of its own at
+//! the loopback address (DNS rebinding), and a browser then treats this server as
+//! part of the page's site. The name in the request reveals this.
 
 use std::net::{IpAddr, Ipv6Addr};
 
@@ -12,15 +12,17 @@ use crate::config::Config;
 use crate::server::Side;
 use crate::socket::Address;
 
-/// The names that a listener answers to.
+/// The host names that a listener accepts.
 pub(crate) struct Hosts {
-    /// `None` if any name will do.
+    /// `None` if any name is accepted.
     names: Option<Vec<String>>,
 }
 
 impl Hosts {
-    /// Another machine that reaches a listener needs no rebinding, so there names
-    /// count only if the settings have some. No browser reaches a Unix socket.
+    /// On a loopback address, names are always checked. An attacker who reaches a
+    /// listener from another machine doesn't need rebinding, so on other addresses
+    /// names are checked only if the settings list some. A browser can't reach a
+    /// Unix socket.
     pub fn of(config: &Config, side: Side) -> Self {
         let address = match side {
             Side::Decisions => Some(&config.listen),
@@ -35,17 +37,19 @@ impl Hosts {
         Hosts { names }
     }
 
-    /// 400 for a request without exactly one valid `Host` (RFC 9112, section 3.2),
-    /// and 421 for one with another name (RFC 9110, section 15.5.20).
+    /// Returns 400 for a request without exactly one valid `Host` (RFC 9112,
+    /// section 3.2), and 421 for a request with a host name that isn't accepted
+    /// (RFC 9110, section 15.5.20).
     pub fn check(&self, headers: &HeaderMap, target: &Uri) -> Result<(), StatusCode> {
         let mut values = headers.get_all(HOST).iter();
         let (Some(value), None) = (values.next(), values.next()) else { return Err(StatusCode::BAD_REQUEST) };
         let host = match value.as_bytes() {
-            // Valid if the target has no authority.
+            // An empty `Host` is valid if the target has no authority.
             b"" => None,
             bytes => Some(Authority::try_from(bytes).map_err(|_| StatusCode::BAD_REQUEST)?),
         };
-        // The target of an absolute URI comes before the header (section 3.2.2).
+        // The authority in an absolute target takes precedence over the header
+        // (section 3.2.2), so both are checked.
         let both = [host.as_ref(), target.authority()];
         if !both.iter().flatten().all(|authority| is_plain(authority)) {
             return Err(StatusCode::BAD_REQUEST);
@@ -59,8 +63,8 @@ impl Hosts {
     }
 }
 
-/// Whether there's nothing beside the host but a port. `Authority` takes
-/// `[::1].evil.example` and `localhost:evil.example` too.
+/// Returns whether an authority consists only of a host and an optional port.
+/// `Authority` also accepts `[::1].evil.example` and `localhost:evil.example`.
 fn is_plain(authority: &Authority) -> bool {
     let rest = authority.as_str().strip_prefix(authority.host());
     rest.is_some_and(|rest| match rest.strip_prefix(':') {
@@ -69,7 +73,8 @@ fn is_plain(authority: &Authority) -> bool {
     })
 }
 
-/// An address can't be rebound, and `localhost` is no name of the DNS.
+/// Returns whether a host is accepted. IP addresses can't be rebound, and
+/// `localhost` isn't resolved by DNS.
 fn is_known(host: &str, names: &[String]) -> bool {
     let is_address = match host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
         Some(inner) => inner.parse::<Ipv6Addr>().is_ok(),
@@ -113,7 +118,7 @@ mod tests {
         assert_eq!(check(own, "http://localhost/pdp", &["evil.example"]), 421);
     }
 
-    /// Each listener goes by its own address.
+    /// Each listener uses the rule for its own address.
     #[test]
     fn a_listener_on_the_loopback_address_knows_its_names() {
         let settings = "--policies /p --listen 0.0.0.0:80 --insecure-listen --admin-listen 127.0.0.1:81";
@@ -135,7 +140,7 @@ mod tests {
             for wrong in ["[::1].evil.example", "[::1]evil.example", "localhost:evil.example", "localhost:80:80"] {
                 assert_eq!(check(names, "/pdp", &[wrong]), 400, "{wrong}");
                 let target = format!("http://{wrong}/pdp");
-                // Hyper refuses the others.
+                // `Uri` already refuses the others.
                 if target.parse::<Uri>().is_ok() {
                     assert_eq!(check(names, &target, &["localhost"]), 400, "{wrong}");
                 }

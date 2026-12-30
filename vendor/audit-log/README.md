@@ -100,7 +100,7 @@ Measured on three cores of an Intel Xeon Platinum 8375C on December 25, 2026, wi
 audit-log = { version = "0.2", features = ["decision", "ocsf", "syslog-tls"] }
 ```
 
-The default feature `digests` has SHA-256 and HMAC-SHA-256 by the RustCrypto crates. With `default-features = false`, add `digests` or [`fips`](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md).
+The default feature `digests` provides SHA-256 and HMAC-SHA-256 with the RustCrypto crates. With `default-features = false`, add `digests` or [`fips`](https://github.com/samuelwd/audit-log-rust/blob/main/docs/fips.md).
 
 A server that makes decisions, with a chained file that it can't do without, and a SIEM:
 

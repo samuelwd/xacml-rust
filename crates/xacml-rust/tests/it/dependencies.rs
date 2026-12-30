@@ -1,11 +1,12 @@
-//! The library has no cryptography, and no package that makes random numbers.
+//! Tests that the library depends on no package with cryptography or random number
+//! generation.
 
 use std::collections::BTreeSet;
 use std::process::Command;
 
-/// Every package that the library is built from, with all its features and on
-/// every platform. None does cryptography or makes random numbers. Before you
-/// add one, check that this is true of it too: `docs/security.md` says so.
+/// All dependencies of the library, with all features and on every platform. None has
+/// cryptography or random number generation, as `docs/security.md` states. Check a new
+/// package for both before you add it here.
 const KNOWN: [&str; 23] = [
     "aho-corasick",
     "autocfg",
@@ -32,12 +33,12 @@ const KNOWN: [&str; 23] = [
     "zmij",
 ];
 
-/// The packages that a member of the workspace is built from, those of its
-/// build scripts and macros too, and not those of its tests alone.
+/// Returns the names of all dependencies of a workspace member, including those of build
+/// scripts and macros, but not those that only tests use.
 fn packages(of: &str, more: &[&str]) -> BTreeSet<String> {
     let output = Command::new(env!("CARGO"))
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .args(["tree", "--locked", "--offline", "-p", of, "-e", "normal,build", "--prefix", "none", "-f", "{p}"])
+        .args(["tree", "--locked", "-p", of, "-e", "normal,build", "--prefix", "none", "-f", "{p}"])
         .args(more)
         .output()
         .expect("cargo runs");
@@ -55,11 +56,13 @@ fn unknown(packages: &BTreeSet<String>) -> Vec<&str> {
 fn the_library_has_no_cryptography() {
     let found = packages("xacml-rust", &["--all-features", "--target", "all"]);
     assert_eq!(unknown(&found), [""; 0], "check that a new package has no cryptography, then add it to the list");
-    // A list with more on it than there is would let one of them in unseen.
+    // A package that is no longer used must leave the list. Otherwise it could be added
+    // again later without a check.
     assert_eq!(found.len(), KNOWN.len(), "the list has packages that are gone: {found:?}");
 }
 
-/// The same search over the server, which has TLS and checks signatures.
+/// Tests that the search works: it must find the cryptography of `xacml-rust-server`,
+/// which has TLS and verifies signatures.
 #[test]
 fn the_search_finds_cryptography_where_there_is_some() {
     let found = packages("xacml-rust-server", &[]);

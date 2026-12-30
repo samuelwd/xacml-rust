@@ -1,6 +1,6 @@
-//! Requests and responses in JSON (JSON Profile of XACML 3.0, version 1.1).
-//! Section numbers are the profile's. Beside these, `differential.rs` and the
-//! conformance suite ask each of their requests in JSON too.
+//! Tests requests and responses in JSON (JSON Profile of XACML 3.0, version 1.1).
+//! Section numbers refer to the profile. In addition, `differential.rs` and the
+//! conformance suite also send each of their requests in JSON.
 
 mod numbers;
 
@@ -26,7 +26,8 @@ fn of_xml(xml: &str) -> Request {
     Request::from_xml(xml, &Limits::requests()).unwrap_or_else(|status| panic!("{}", status.message))
 }
 
-/// The values of an attribute whose members beside its identifier are these.
+/// Returns the values of an attribute that has these members in addition to its
+/// identifier.
 fn values(members: &str) -> Result<Vec<Value>, StatusCode> {
     let request = read(&format!(
         r#"{{"Request":{{{VERSION},"Resource":[{{"Attribute":[{{"AttributeId":"a",{members}}}]}}]}}}}"#
@@ -35,7 +36,8 @@ fn values(members: &str) -> Result<Vec<Value>, StatusCode> {
     Ok(request.groups[0].attributes[0].values().to_vec())
 }
 
-/// Everything that a request can have.
+/// A request with most members of the profile: categories by name and by identifier,
+/// content, an XPath expression, and several decisions.
 const WHOLE: &str = r#"{"Request": {
     "ReturnPolicyIdList": true,
     "CombinedDecision": false,
@@ -75,7 +77,7 @@ const WHOLE: &str = r#"{"Request": {
     ]}
 }}"#;
 
-/// The same, written by hand in XML.
+/// The expected request is the same one, written by hand in XML.
 #[test]
 fn every_part_of_a_request_is_what_it_is_in_xml() {
     let xml = format!(
@@ -111,8 +113,8 @@ fn every_part_of_a_request_is_what_it_is_in_xml() {
     assert_eq!(format!("{:#?}", read(WHOLE).unwrap()), format!("{:#?}", of_xml(&xml)));
 }
 
-/// Table 7, as members and as identifiers. Table 5 and table 7 write one of
-/// them in two ways.
+/// Table 7, with each name as a member and as an identifier. Tables 5 and 7 spell
+/// one of the names differently.
 #[test]
 fn a_short_name_is_its_category() {
     for (name, uri) in [
@@ -141,7 +143,8 @@ fn a_short_name_is_its_category() {
             assert_eq!(read(&json).err(), Some(StatusCode::SyntaxError), "{json}");
         }
     }
-    // The one that has two names has both in either's member, and no other does.
+    // Each spelling of `CodeBase` is accepted in the member with the other
+    // spelling. No other name is.
     for (member, id, is_right) in [
         ("CodeBase", "Codebase", true),
         ("Codebase", "CodeBase", true),
@@ -156,8 +159,8 @@ fn a_short_name_is_its_category() {
     assert_eq!(request.groups[0].category, "resource", "short names have an upper case");
 }
 
-/// A `DataType` by its identifier and by its short name; and what a value may
-/// be then.
+/// Tests a `DataType` that is given by its identifier or by its short name, and
+/// which JSON values each type accepts.
 #[test]
 fn a_type_that_is_given_is_the_type() {
     for (data, json, text) in [
@@ -218,8 +221,9 @@ fn a_type_that_is_given_is_the_type() {
     }
 }
 
-/// With its feature `arbitrary_precision`, `serde_json` hands a number on as
-/// an object with this one member, and a raw value as one with the other.
+/// With its feature `arbitrary_precision`, `serde_json` represents a number as an
+/// object with the first of these members. It represents a raw value as an object
+/// with the second one.
 #[test]
 fn no_object_passes_for_a_number() {
     for name in ["$serde_json::private::Number", "$serde_json::private::RawValue"] {
@@ -241,16 +245,16 @@ fn no_object_passes_for_a_number() {
     }
 }
 
-/// Writes a member in another way, given its name and its value.
+/// Returns a member in another form. The arguments are its name and its value.
 type Rewrite = fn(&str, &str) -> String;
 
-/// The member of this number is written in another way.
+/// Changes one member of a document. `left` counts the members before it.
 struct Change {
     left: usize,
     what: Rewrite,
 }
 
-/// Writes a document with one change to one of its members.
+/// Returns the document with the change applied to one of its members.
 fn changed(json: &Json, change: &mut Change) -> String {
     match json {
         Json::Array(all) => {
@@ -269,9 +273,10 @@ fn changed(json: &Json, change: &mut Change) -> String {
     }
 }
 
-/// Every member of every object: a second one, whichever comes last and
-/// however its name is written; one with another name; a `null` (3.2.4); and a
-/// value of another kind.
+/// Changes every member of every object in several ways. The member occurs twice,
+/// with its name written in the same way or with an escape. It has another name
+/// before it or instead of its own. It has the value `null` (3.2.4), or a value of
+/// another kind.
 #[test]
 fn a_member_comes_once_and_is_known() {
     let whole: Json = serde_json::from_str(WHOLE).unwrap();
@@ -299,7 +304,7 @@ fn a_member_comes_once_and_is_known() {
             assert!(message(&json).contains(expected), "{}\n{json}", message(&json));
         }
     }
-    // The members that must be there.
+    // Members that are required.
     for (name, count) in [
         ("Request", 1),
         ("AttributeId", 4),
@@ -326,7 +331,8 @@ fn a_member_comes_once_and_is_known() {
     }
 }
 
-/// 3.2.3: an empty array is the same as none, but where one is needed.
+/// 3.2.3: an empty array is the same as a missing one, except where the array is
+/// required.
 #[test]
 fn empty_arrays_and_defaults() {
     let request = read(
@@ -343,7 +349,8 @@ fn empty_arrays_and_defaults() {
         r#"{"Request":{"Category":[]}}"#,
         r#"{"Request":{"Resource":[{}],"MultiRequests":{"RequestReference":[]}}}"#,
         r#"{"Request":{"Resource":[{}],"MultiRequests":{}}}"#,
-        // Version 1.0 of the profile let one object stand for an array of one.
+        // Version 1.0 of the profile allowed an object in place of an array with
+        // one element.
         r#"{"Request":{"Resource":{}}}"#,
         r#"{"Request":{"Resource":[{"Attribute":{"AttributeId":"a","Value":1}}]}}"#,
         r#"{"Request":{"Category":[{}]}}"#,
@@ -363,7 +370,8 @@ fn empty_arrays_and_defaults() {
     ] {
         assert_eq!(read(wrong).err(), Some(StatusCode::SyntaxError), "{wrong}");
     }
-    // A reference to nothing is an error of its own decision, as in XML.
+    // A reference to a missing category is an error only for its own decision, as
+    // in XML.
     let json = r#"{"Request":{"Resource":[{"Id":"a"}],"MultiRequests":{"RequestReference":[
         {"ReferenceId":["a"]},{"ReferenceId":["b"]},{"ReferenceId":[]},{}]}}}"#;
     let response = load(&policy("p", "deny-overrides", &rule("Permit", ""))).unwrap().respond_to_json(json).unwrap();
@@ -372,12 +380,12 @@ fn empty_arrays_and_defaults() {
     assert_eq!(decisions, [Permit, Indeterminate, Indeterminate, Indeterminate]);
 }
 
-/// A string is one of XML's characters, whatever is made of it, and is the
-/// text that its escapes stand for.
+/// Every string can only have the characters that XML allows, and its escapes are
+/// decoded.
 #[test]
 fn a_string_is_text() {
     assert_eq!(values(r#""Value":"\u00e9\ud83d\ude00\"\\\/\t\n""#), Ok(vec!["é😀\"\\/\t\n".into()]));
-    // Nothing is taken from the ends of a string, or normalized.
+    // Spaces at the ends of a string are kept, and nothing is normalized.
     assert_eq!(values("\"Value\":\" a \u{a0}\"").unwrap()[0].to_string(), " a \u{a0}");
     assert_eq!(values(r#""Value":"a\r\nb""#).unwrap()[0].to_string(), "a\r\nb");
     for wrong in [r"\ud83d", r"\ude00", r"\ud83d\ud83d", r"\ud83da", r"\ude00\ud83d", r"\u0000", r"\u0001", r"\ufffe"] {
@@ -392,7 +400,7 @@ fn a_string_is_text() {
             assert_eq!(read(&json).err(), Some(StatusCode::SyntaxError), "{json}");
         }
     }
-    // Beside others that need no second look, and the other way round.
+    // Tests strings that need decoding next to strings that don't.
     let of = |list: &[&str]| Ok(list.iter().map(|text| (*text).into()).collect::<Vec<Value>>());
     assert_eq!(values("\"Value\": [ \"a\" ,\t\"\"\r,\n\"é 😀\" ] "), of(&["a", "", "é 😀"]));
     assert_eq!(values(r#""Value":["a","b\u0063\"","d"]"#), of(&["a", "bc\"", "d"]));
@@ -426,7 +434,7 @@ fn with_content(content: &str) -> String {
     format!(r#"{{"Request":{{"AccessSubject":[{{"Content":{content}}}]}}}}"#)
 }
 
-/// 4.2.3, with the profile's own example.
+/// 4.2.3, with the example from the profile.
 #[test]
 fn content_is_xml_or_base64() {
     let condition = apply(
@@ -464,17 +472,17 @@ fn content_is_xml_or_base64() {
         "&lt;a/&gt;",
         "<!DOCTYPE a><a/>",
         "<!DOCTYPE a [<!ENTITY b \"c\">]><a>&b;</a>",
-        // It has to bring its own namespaces.
+        // The content must declare its own namespaces.
         "<x:a/>",
-        // As XML would be, one in Base64 is whole and as the standard has it.
+        // Base64 must be complete and in the standard form.
         &base64[..40],
         &format!("{base64}\n"),
         &base64.replace('=', ""),
     ] {
         assert_eq!(decide(wrong), syntax, "{wrong}");
     }
-    // What says that it is in another encoding than UTF-8, or is, would be
-    // read as other characters than it has.
+    // Content in Base64 is refused if it declares an encoding other than UTF-8 or
+    // uses one, because it would be read as the wrong characters.
     use base64::Engine;
     let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     let unsupported = (Decision::Indeterminate, StatusCode::ProcessingError);
@@ -488,7 +496,7 @@ fn content_is_xml_or_base64() {
     let utf_16: Vec<u8> = format!("\u{feff}{xml}").encode_utf16().flat_map(u16::to_le_bytes).collect();
     assert_eq!(decide(&encode(&utf_16)), unsupported);
     assert_eq!(decide(&encode(b"<a>\xe9</a>")), unsupported);
-    // A string is text already, whatever it says.
+    // A string is already decoded, so the encoding that it declares has no effect.
     assert_eq!(decide(&declared("encoding=\"ISO-8859-1\"")), (Decision::Permit, StatusCode::Ok));
 }
 
@@ -520,16 +528,17 @@ fn the_namespaces_of_an_xpath_are_as_in_xml() {
     ] {
         assert_eq!(value(&format!("{a},{wrong}")), syntax, "{wrong}");
     }
-    // A prefix with no namespace makes no XPath, as in XML.
+    // An XPath with an undeclared prefix is an error, as in XML.
     assert_eq!(value(r#"{"Prefix":"b","Namespace":"urn:a"}"#), Err(StatusCode::ProcessingError));
     assert_eq!(value(&format!(r#"{a},{{"Prefix":"b","Namespace":"{long}"}}"#)), Err(StatusCode::ProcessingError));
-    // Table 5: an XPath needs the version, and each version has to be known.
+    // Table 5: a request with an XPath needs the version, and the version must be a
+    // known one.
     let whole: String = WHOLE.lines().filter(|line| !line.contains("XPathVersion")).collect();
     assert!(message(&whole).contains("XPathVersion"));
     assert_eq!(read(&WHOLE.replace("REC-xpath-19991116", "other")).err(), Some(StatusCode::ProcessingError));
 }
 
-/// The limits of an XML request, with the same meanings.
+/// The limits have the same meaning as for a request in XML.
 #[test]
 fn limits_hold() {
     let with = |change: fn(&mut Limits)| {
@@ -542,20 +551,21 @@ fn limits_hold() {
     assert_eq!(small.len(), 83);
     assert_eq!(with(|limits| limits.document_bytes = 83)(small), Ok(()));
     assert_eq!(with(|limits| limits.document_bytes = 82)(small), limit);
-    // Two objects, an array and an object, the same again, the identifier, and
-    // an array of three.
+    // The outer object, the request, an array, and an object. Then again an array
+    // and an object, the identifier, and an array of three values.
     assert_eq!(with(|limits| limits.nodes = 11)(small), Ok(()));
     assert_eq!(with(|limits| limits.nodes = 10)(small), limit);
     assert_eq!(with(|limits| limits.depth = 7)(small), Ok(()));
     assert_eq!(with(|limits| limits.depth = 6)(small), limit);
-    // What a string has within it is no value.
+    // Brackets and commas inside a string don't count.
     let quoted = small.replace("\"b\"", r#""[[[[[,,:\"{{{\\""#);
     assert_eq!(with(|limits| (limits.nodes, limits.depth) = (11, 7))(&quoted), Ok(()));
 
-    // The nodes of contents, the parts of names and those of XPaths are all
-    // counted together with the values.
+    // The nodes of contents, the parts of names, and the parts of XPaths are all
+    // counted together with the JSON values.
     let content = r#"{"Request":{"Resource":[{"Content":"<a b='c'>d<e/></a>"},{"Content":"<a b='c'>d<e/></a>"}]}}"#;
-    // 7 values, and twice a document, an attribute, two elements and a text.
+    // 7 JSON values, and for each content a document, an attribute, two elements,
+    // and a text.
     assert_eq!(with(|limits| limits.nodes = 17)(content), Ok(()));
     assert_eq!(with(|limits| limits.nodes = 16)(content), limit);
     let parts = |data: &str, value: &str| {
@@ -570,14 +580,14 @@ fn limits_hold() {
     assert_eq!(with(|limits| limits.nodes = 16)(&paths), Ok(()));
     assert_eq!(with(|limits| limits.nodes = 15)(&paths), limit);
 
-    // An exponent makes a number that is longer than its text.
+    // A number with an exponent can be longer than its text.
     let long = small.replace("[\"b\",1,true]", "[1e7,1e4095,1e16]");
     assert_eq!(with(|limits| limits.nodes = 11 + 511 + 2)(&long), Ok(()));
     assert_eq!(with(|limits| limits.nodes = 11 + 511 + 1)(&long), limit);
     let many = small.replace("[\"b\",1,true]", &format!("[{}1]", "1e4095,".repeat(400)));
     assert_eq!(with(|_| ())(&many), limit);
 
-    // Those of XML hold within a content.
+    // The limits for XML also apply to content.
     let deep = |depth: usize| with_content(&("<a>".repeat(depth) + &"</a>".repeat(depth)));
     assert_eq!(with(|_| ())(&deep(100)), Ok(()));
     assert_eq!(with(|_| ())(&deep(101)), limit);
@@ -595,7 +605,7 @@ fn limits_hold() {
     assert_eq!(with(|_| ())(&namespaces(128)), Ok(()));
     assert_eq!(with(|_| ())(&namespaces(129)), limit);
 
-    // Nothing here calls itself, however deep it goes.
+    // The parser isn't recursive, so a deep document can't overflow the stack.
     for piece in ["[", "{\"a\":", "{\"Request\":", "[{\"Value\":"] {
         let deep = piece.repeat(100_000);
         assert_eq!(read(&deep).err(), Some(StatusCode::ProcessingError));
@@ -613,7 +623,8 @@ fn values_of(value: &str) -> String {
     format!(r#"{{"Request":{{"Resource":[{{"Attribute":[{{"AttributeId":"a","Value":{value}}}]}}]}}}}"#)
 }
 
-/// No text makes it panic, and what it accepts is JSON to another reader too.
+/// The parser never panics, and every text that it accepts is also valid for
+/// another JSON parser.
 #[test]
 fn whatever_is_accepted_is_json() {
     let mut state = 1_u64;
@@ -642,7 +653,7 @@ fn whatever_is_accepted_is_json() {
     assert!((500..25_000).contains(&accepted), "{accepted}");
 }
 
-/// A request that can't be read is an answer, as in XML.
+/// A request that can't be read gives a response, as in XML.
 #[test]
 fn what_cannot_be_read_is_indeterminate() {
     let mut limits = Limits::requests();
@@ -657,7 +668,7 @@ fn what_cannot_be_read_is_indeterminate() {
     assert_eq!(ask(good), (Decision::Permit, StatusCode::Ok));
     assert_eq!(ask("{"), (Decision::Indeterminate, StatusCode::SyntaxError));
     assert_eq!(ask(&(good.to_owned() + &" ".repeat(200))), (Decision::Indeterminate, StatusCode::ProcessingError));
-    // It says where, and never quotes all of a long text.
+    // The message says where the error is, and never quotes a long text in full.
     let long = "x".repeat(100_000);
     for json in [
         format!(r#"{{"{long}":1}}"#),
@@ -675,7 +686,7 @@ fn what_cannot_be_read_is_indeterminate() {
     );
 }
 
-/// The members of a result, in full (5.2).
+/// Compares a complete result with the members that 5.2 defines.
 #[test]
 fn a_response_has_every_part() {
     let designator = subject("team", false);
@@ -727,7 +738,7 @@ fn a_response_has_every_part() {
     serde_json::from_str::<Json>(&json).unwrap();
 }
 
-/// 5.2.3, and the message with it.
+/// 5.2.3, together with the message.
 #[test]
 fn a_missing_attribute_is_named_in_json() {
     let designator = format!(
@@ -746,8 +757,8 @@ fn sent_back(request: &Request) -> Response {
     load(&policy("p", "deny-overrides", "")).unwrap().respond(request).unwrap()
 }
 
-/// What an evaluation leaves out, or puts in place of several results, is so
-/// in JSON too (4.2.1, and the server's clock of `CurrentTime::System`).
+/// Attributes that the evaluation leaves out, and one combined result for several,
+/// are the same in JSON as in XML (4.2.1, and `CurrentTime::System`).
 #[test]
 fn a_combined_result_and_the_time_of_the_server_are_as_in_xml() {
     let json = r#"{"Request":{"CombinedDecision":true,"Resource":[{},{}],"Environment":[{"Attribute":[
@@ -766,8 +777,8 @@ fn a_combined_result_and_the_time_of_the_server_are_as_in_xml() {
     }
 }
 
-/// The attributes of a response are written as those of a request (5.2.1): so
-/// they can be read as one.
+/// The attributes of a response have the same form as those of a request (5.2.1),
+/// so they can be sent as a request again.
 #[test]
 fn what_is_sent_back_can_be_asked_again() {
     let mut json = WHOLE.replace("\"AttributeId\"", "\"IncludeInResult\": true, \"AttributeId\"");
@@ -785,7 +796,7 @@ fn what_is_sent_back_can_be_asked_again() {
     }
 }
 
-/// Doubles that the profile has no way to write, and the longest response.
+/// Doubles that the profile can't represent, and the maximum length of a response.
 #[test]
 fn what_json_cannot_hold_is_not_written() {
     let send = |value: Value| {
@@ -805,7 +816,7 @@ fn what_json_cannot_hold_is_not_written() {
         let written = &json["Response"][0]["Category"][0]["Attribute"][0]["Value"][0];
         assert_eq!(written.to_string().parse::<f64>().unwrap().to_bits(), number.to_bits());
     }
-    // Each quotation mark is two bytes.
+    // Each quotation mark is written as two bytes.
     assert!(send(Value::string(&"\"".repeat(8_000_000))).is_ok());
     assert!(send(Value::string(&"\"".repeat(8_400_000))).unwrap_err().contains("longer than"));
 }

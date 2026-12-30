@@ -1,10 +1,11 @@
-//! The functions of core spec A.3: which identifiers there are, and what
-//! types each takes and gives. A policy's functions are looked up here once,
-//! when it is loaded; [`crate::apply`] is what they do.
+//! The functions of core spec A.3: their identifiers, and the types of their
+//! parameters and results. The functions of a policy are looked up here once,
+//! when the policy is loaded. [`crate::evaluate`] and [`crate::apply`] evaluate
+//! them.
 
 use crate::datatype::DataType;
 
-/// The type of an expression: one value, or a bag of them.
+/// The type of an expression: one value, or a bag of values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Type {
     pub data: DataType,
@@ -26,8 +27,9 @@ impl std::fmt::Display for Type {
 }
 
 impl Type {
-    /// As a message names it, "an integer" or "a bag of integer". Some names
-    /// begin with a letter that is spoken with a vowel first.
+    /// Returns the type with an article for a message, such as "an integer" or
+    /// "a bag of integer". `x500Name` and `rfc822Name` also get "an", because
+    /// their first letters are spoken with a vowel.
     fn with_article(self) -> String {
         let an = !self.bag && self.data.short_name().starts_with(['a', 'i', 'x', 'r']);
         format!("{} {self}", if an { "an" } else { "a" })
@@ -51,7 +53,8 @@ pub(crate) enum Arithmetic {
     Modulo,
 }
 
-/// A function that takes single values, all of them, and gives one.
+/// A function that takes only single values, always uses all of them, and
+/// returns one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scalar {
     Equal(DataType),
@@ -75,11 +78,12 @@ pub(crate) enum Scalar {
     DateSubtractMonths,
     TimeInRange,
     Concatenate,
-    /// A URI, then the strings to put after it.
+    /// The arguments are a URI, and then the strings to append to it.
     UriConcatenate,
     FromString(DataType),
     StringFrom(DataType),
-    /// These three take a string first, then the string or URI looked in.
+    /// The first argument of these three functions is the string to look for.
+    /// The second is the string or URI to search.
     StartsWith(DataType),
     EndsWith(DataType),
     Contains(DataType),
@@ -139,26 +143,27 @@ pub(crate) enum Function {
     Bag(BagFunction, DataType),
     HigherOrder(HigherOrder),
     XPath(XPathFunction),
-    /// One of the program's own, by its place in the PDP's list.
+    /// A custom function, by its index in the list of the PDP.
     Custom(u16),
 }
 
-/// What a function takes: so many arguments, each of its type, or one kind
-/// of argument repeated.
+/// The parameters of a function: a fixed list of types, or one type that can be
+/// repeated.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parameters {
     Exactly(Vec<Type>),
     AtLeast(usize, Type),
-    /// One of the first type, then at least so many of the second.
+    /// One argument of the first type, and then at least this many of the
+    /// second type.
     OneThen(Type, usize, Type),
 }
 
 const PREFIX: &str = "urn:oasis:names:tc:xacml:";
 
 impl Function {
-    /// Finds a function by its whole identifier, the version included. Of the
-    /// ones that A.4 plans to deprecate all but the three XPath functions are
-    /// known. `access-permitted` is not.
+    /// Finds a function by its whole identifier, including the version. All
+    /// functions that section A.4 lists for deprecation are supported, except
+    /// the three XPath functions. `access-permitted` isn't supported.
     pub fn from_uri(uri: &str) -> Option<Self> {
         let (version, name) = uri.strip_prefix(PREFIX)?.split_once(":function:")?;
         match version {
@@ -169,9 +174,10 @@ impl Function {
         }
     }
 
-    /// The parameters and the result; `None` for a higher-order function,
-    /// whose types depend on the function it is given, and for one that only
-    /// [`Extensions`](crate::extension::Extensions) knows.
+    /// Returns the parameters and the result type. Returns `None` for a
+    /// higher-order function, whose types depend on the function passed to it,
+    /// and for a custom function, whose types only
+    /// [`Extensions`](crate::extension::Extensions) has.
     pub fn signature(self) -> Option<(Parameters, Type)> {
         match self {
             Function::Scalar(function) => Some(function.signature()),
@@ -188,14 +194,14 @@ impl Function {
     }
 }
 
-/// The types that have the functions `equal`, `is-in` and the sets under the
-/// prefix 1.0. The two durations have theirs under 3.0 too, and the ones here
-/// are the older names that A.4 lists.
+/// Returns whether `equal`, `is-in`, and the set functions of this type have
+/// the prefix 1.0. For the two durations, these are the older names that
+/// section A.4 lists. They also have names with the prefix 3.0.
 fn has_version_1(data: DataType) -> bool {
     !matches!(data, DataType::IpAddress | DataType::DnsName | DataType::XPathExpression | DataType::Custom(_))
 }
 
-/// Splits `date-bag-size` into the type and the rest.
+/// Splits a name such as `date-bag-size` into the type and the rest.
 fn typed(name: &str) -> Option<(DataType, &str)> {
     let (data, rest) = name.split_once('-')?;
     Some((DataType::from_short_name(data)?, rest))
@@ -211,7 +217,7 @@ fn comparison(name: &str) -> Option<Comparison> {
     }
 }
 
-/// The names that [`of_type`] knows.
+/// The names that [`of_type`] accepts.
 pub(crate) const NAMES_OF_A_TYPE: [&str; 10] = [
     "equal",
     "one-and-only",
@@ -225,7 +231,7 @@ pub(crate) const NAMES_OF_A_TYPE: [&str; 10] = [
     "set-equals",
 ];
 
-/// `equal`, the bag and the set functions of one type.
+/// Returns `equal`, or a bag or set function, for one type.
 pub(crate) fn of_type(data: DataType, name: &str) -> Option<Function> {
     if name == "equal" {
         return Some(Function::Scalar(Scalar::Equal(data)));
@@ -272,7 +278,8 @@ fn version_1(name: &str) -> Option<Function> {
         "and" => return Some(Function::Logic(Logic::And)),
         "n-of" => return Some(Function::Logic(Logic::NOf)),
         "not" => return Some(Function::Logic(Logic::Not)),
-        // Older names, of A.4. The higher-order ones took fewer arguments; what loads an expression holds them to that.
+        // Older names, listed in A.4. The higher-order functions took fewer
+        // arguments then, which `ExpressionLoader::apply` checks.
         "dateTime-add-dayTimeDuration"
         | "dateTime-add-yearMonthDuration"
         | "dateTime-subtract-dayTimeDuration"
@@ -378,7 +385,7 @@ impl Scalar {
         let (parameters, result) = match self {
             Scalar::Equal(data) | Scalar::Compare(_, data) => (vec![data, data], Boolean),
             Scalar::EqualIgnoreCase => (vec![String, String], Boolean),
-            // `add` and `multiply` take two or more (A.3.2).
+            // `add` and `multiply` take two or more arguments (A.3.2).
             Scalar::Integers(Arithmetic::Add | Arithmetic::Multiply) => {
                 return (Parameters::AtLeast(2, one(Integer)), one(Integer));
             }
@@ -441,7 +448,8 @@ impl BagFunction {
 }
 
 impl Parameters {
-    /// Checks the arguments' types; the text says what does not fit.
+    /// Checks the types of the arguments. The error is a description of the
+    /// first problem.
     pub fn check(&self, arguments: &[Type]) -> Result<(), String> {
         let expected = |index: usize| match self {
             Parameters::Exactly(types) => types.get(index).copied(),
@@ -475,7 +483,8 @@ impl Parameters {
 mod tests {
     use super::*;
 
-    /// Every identifier of core spec 10.2.8, but the one that is refused.
+    /// Checks every identifier of core spec 10.2.8. Only `access-permitted`
+    /// isn't supported.
     #[test]
     fn every_function_of_the_specification_is_known() {
         let table = include_str!("../tests/data/functions.txt");

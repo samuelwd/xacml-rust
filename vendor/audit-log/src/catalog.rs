@@ -1,4 +1,4 @@
-//! The events that an application declares.
+//! The types of events that an application declares.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -8,13 +8,13 @@ use serde_json::Value;
 
 use crate::{Text, secrets};
 
-/// What an event is about, from which the formats for security tools choose
-/// their class, category, and type.
+/// What an event is about. The formats for security tools derive their class,
+/// category, and type from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Category {
-    /// Someone was allowed to do something, or refused. An authorization
-    /// decision, a caller without a valid certificate.
+    /// Someone was allowed or refused something: for example, an authorization
+    /// decision, or a caller without a valid certificate.
     Access,
     /// Something was created.
     Create,
@@ -37,14 +37,14 @@ pub enum Category {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[non_exhaustive]
 pub enum Severity {
-    /// Informational. In syslog 6.
+    /// Informational. Severity 6 (informational) in syslog.
     #[default]
     Info,
-    /// In syslog 5, notice.
+    /// Severity 5 (notice) in syslog.
     Low,
-    /// In syslog 4, warning.
+    /// Severity 4 (warning) in syslog.
     Medium,
-    /// In syslog 3, error.
+    /// Severity 3 (error) in syslog.
     High,
 }
 
@@ -76,7 +76,7 @@ pub(crate) enum FieldKind {
 }
 
 impl Field {
-    /// A text of at most `longest` bytes. A longer one is cut.
+    /// A text of at most `longest` bytes. Longer texts are cut.
     #[must_use]
     pub fn text(name: impl Into<Text>, longest: usize) -> Self {
         Field {
@@ -116,9 +116,11 @@ impl Field {
         }
     }
 
-    /// Leaves the value out unless the operator lists its path,
-    /// `/details/<name>`, with [`Privacy::allow`](crate::Privacy::allow) or
-    /// [`Privacy::hash`](crate::Privacy::hash).
+    /// Leaves the value out, unless a path of
+    /// [`Privacy::allow`](crate::Privacy::allow),
+    /// [`Privacy::hash`](crate::Privacy::hash), or
+    /// [`Privacy::mask`](crate::Privacy::mask) covers `/details/<name>`. The last two
+    /// replace the value.
     #[must_use]
     pub fn private(mut self) -> Self {
         self.private = true;
@@ -170,21 +172,21 @@ impl EventType {
         }
     }
 
-    /// Sets the category ([`Category::Other`] without it).
+    /// Sets the category ([`Category::Other`] by default).
     #[must_use]
     pub fn category(mut self, category: Category) -> Self {
         self.category = category;
         self
     }
 
-    /// Sets the severity ([`Severity::Info`] without it).
+    /// Sets the severity ([`Severity::Info`] by default).
     #[must_use]
     pub fn severity(mut self, severity: Severity) -> Self {
         self.severity = severity;
         self
     }
 
-    /// Adds a detail that it may have.
+    /// Adds a detail that events of this type can have.
     #[must_use]
     pub fn field(mut self, field: Field) -> Self {
         self.fields.push(field);
@@ -326,22 +328,24 @@ impl fmt::Display for CatalogError {
 impl std::error::Error for CatalogError {}
 
 impl Catalog {
-    /// A catalog of these types.
+    /// Creates a catalog of these types.
     ///
     /// # Errors
     ///
-    /// A type or a field has a name that isn't allowed or is there twice, a field
-    /// has no bound, or two types declare a field of one name with different kinds
-    /// of values, which an index such as Elasticsearch's can't take.
+    /// Returns an error if a name or a title isn't allowed, a type has more than 32
+    /// fields, a field's bounds are outside the limits, or a name occurs twice: that of
+    /// a type, or that of a field in the same type. Also returns an error if two types
+    /// declare a field with the same name and different kinds of values. An index such
+    /// as Elasticsearch's can't store different kinds of values in one field.
     pub fn new(types: impl IntoIterator<Item = EventType>) -> Result<Self, CatalogError> {
         Catalog::default().with(types)
     }
 
-    /// Adds types.
+    /// Adds types to the catalog.
     ///
     /// # Errors
     ///
-    /// As [`Catalog::new`].
+    /// Returns the same errors as [`Catalog::new`].
     pub fn with(
         mut self,
         types: impl IntoIterator<Item = EventType>,
@@ -385,7 +389,7 @@ impl Catalog {
         }
     }
 
-    /// With the types that the crate writes by itself.
+    /// Adds the types of events that the log writes about itself.
     pub(crate) fn complete(mut self) -> Result<Self, CatalogError> {
         for event in own::types() {
             self.add(event)?;
@@ -401,7 +405,8 @@ impl Catalog {
         self.types.keys().cloned().collect()
     }
 
-    /// The fields of all types that have this name, or of any name.
+    /// Returns the fields with this name in all types, or all fields if `name` is
+    /// `None`.
     pub(crate) fn fields(&self, name: Option<&str>) -> impl Iterator<Item = &Field> {
         self.types
             .values()
@@ -410,7 +415,7 @@ impl Catalog {
     }
 }
 
-/// The events of the log itself.
+/// The types of events that the log writes about itself.
 pub(crate) mod own {
     use super::{Category, EventType, Field, Severity};
 

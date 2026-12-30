@@ -1,4 +1,4 @@
-//! The server as its clients meet it: the real program, over real sockets.
+//! Tests the server as its clients use it: the real program, over real sockets.
 
 mod audit;
 mod authzen;

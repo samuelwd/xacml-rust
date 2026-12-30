@@ -1,4 +1,5 @@
-//! Values of every type in XML and in JSON.
+//! Tests that values are read the same from XML and from JSON, for every type
+//! except XPath expressions.
 
 use crate::datatype::DataType;
 use crate::generate::{OWN_TYPES, TEXTS};
@@ -17,15 +18,17 @@ fn request(values: &[(DataType, &str)]) -> String {
     )
 }
 
-/// Every text of every type alone, all of a type together, and all of all.
-/// `compare_requests` fails when one is read as another value, in any way to
-/// write it.
+/// Tests each text of each type alone, all texts of a type together, and all
+/// texts of all types together, in many ways to write them in JSON.
+/// `compare_requests` fails if a value is read differently in XML and in JSON.
+/// Texts that one of the formats doesn't support are only tested alone.
 #[test]
 fn every_value_is_the_same_in_xml_and_in_json() {
     let limits = Limits::requests();
     let mut compared = 0;
     let mut compare = |values: &[(DataType, &str)]| {
-        // The last bit says how an integer is written.
+        // The numbers select a `Style`: bits 0 to 6 in all combinations, first
+        // without and then with bit 8, which writes integers with an exponent.
         for way in (0..128).chain(256..384) {
             let json =
                 compare_requests(&request(values), &limits, &*OWN_TYPES, way).unwrap_or_else(|error| panic!("{error}"));
@@ -44,13 +47,14 @@ fn every_value_is_the_same_in_xml_and_in_json() {
         compare(&kept);
         all.extend(kept);
     }
-    // One after the other of each type.
+    // Sorting by length mixes the types, so that most values are next to values
+    // of other types.
     all.sort_by_key(|(_, text)| text.len());
     compare(&all);
     assert!(compared > 256 * 150, "{compared}");
 }
 
-/// The texts that a type does not allow are refused in both.
+/// Tests that a text that isn't valid for its type is rejected in both formats.
 #[test]
 fn a_wrong_value_is_refused_in_json_too() {
     for (data, text) in [

@@ -1,4 +1,4 @@
-//! `splunk_output`, with a stand-in that answers as Splunk's documentation says.
+//! `splunk_output`, with a stand-in that answers as Splunk's documentation describes.
 
 use std::time::Duration;
 
@@ -51,7 +51,7 @@ fn sent(log: &AuditLog, count: u64) {
     });
 }
 
-/// What the receiver got of one event.
+/// Returns the request that the receiver gets for one event.
 fn one() -> Request {
     let (server, folder) = (Http::new(None, |_, _| success()), Folder::new());
     let log = auditor(splunk(&server, &folder));
@@ -65,7 +65,8 @@ fn the_event_endpoint_receives_the_json_envelope() {
     let request = one();
     assert!(request.path.starts_with("/services/collector/event"));
     let envelope = envelopes(&request).remove(0);
-    // Differs: the source is the service, and the source type is this crate's.
+    // Differs: the source is the name of the service, and the source type is this
+    // crate's default.
     assert_eq!(
         (&envelope["source"], &envelope["host"]),
         (&json!("myapp"), &json!("prod-01"))
@@ -130,8 +131,8 @@ fn hec_retryable_code_retries_with_backoff() {
 
 #[test]
 fn hec_stop_and_alert_code_stops_the_output() {
-    // Differs: it says so in the status and tries again, so that a mended token or
-    // index needs no restart.
+    // Differs: the status shows the error, and the request is sent again. After the
+    // token or the index is corrected, no restart is needed.
     for (status, number, trouble) in [(403, 4, Trouble::Unauthorized), (400, 7, Trouble::Settings)]
     {
         let server = Http::new(None, move |request, _| {
@@ -152,7 +153,7 @@ fn hec_stop_and_alert_code_stops_the_output() {
 
 #[test]
 fn hec_code_24_surfaces_as_a_capacity_warning_metric_not_an_error() {
-    // Differs: there's no metric for the queue of Splunk.
+    // Differs: there's no metric for Splunk's queue.
     let (server, folder) = (Http::new(None, |_, _| code(200, 24)), Folder::new());
     let log = auditor(splunk(&server, &folder));
     give(&log, 1);
@@ -166,8 +167,8 @@ fn hec_code_24_surfaces_as_a_capacity_warning_metric_not_an_error() {
 
 #[test]
 fn http_413_drops_the_batch_and_increments_the_drop_metric() {
-    // Differs: the batch is halved until each part fits, and only a record that is too
-    // large by itself is refused.
+    // Differs: the batch is halved until each part fits. Only a record that is too large
+    // by itself is refused.
     let server = Http::new(None, |_, request| {
         if envelopes(request).len() > 2 {
             code(413, 0)
@@ -221,8 +222,9 @@ fn close_flushes_the_remaining_batch_before_returning() {
 
 #[test]
 fn ack_mode_best_effort_sends_the_channel_header_on_every_hec_post() {
-    // Differs: the channel is a parameter of the URL, as Splunk's documentation has it
-    // too, and always sent: whether the token asks for acknowledgments, its answer says.
+    // Differs: the channel is a parameter of the URL, which Splunk's documentation also
+    // describes. It's always sent, because only Splunk's answer shows whether the token
+    // uses acknowledgments.
     let request = one();
     let channel = request.path.split_once("channel=").unwrap().1;
     assert_eq!(
@@ -231,7 +233,8 @@ fn ack_mode_best_effort_sends_the_channel_header_on_every_hec_post() {
     );
 }
 
-/// Answers with the number of the request as its acknowledgment.
+/// Returns a server that uses the number of each request as the ID of its
+/// acknowledgment.
 fn acknowledges(confirmed: impl Fn(usize) -> bool + Send + 'static) -> Http {
     Http::new(None, move |number, request| {
         if request.path.contains("/ack") {

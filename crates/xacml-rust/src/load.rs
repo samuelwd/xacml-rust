@@ -1,4 +1,4 @@
-//! Loading policies and policy sets, and following their references.
+//! Loads policies and policy sets, and resolves their references.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -44,14 +44,14 @@ pub enum BrokenReferences {
     Indeterminate,
 }
 
-/// A document to load, and what errors call it.
+/// A document to load, and its name in error messages.
 #[derive(Clone)]
 pub(crate) struct Source<'d> {
     pub document: &'d Document<'d>,
     pub from: PolicyDocument,
 }
 
-/// A policy that references can lead to.
+/// A policy that references can resolve to.
 struct Entry<'d> {
     source: Source<'d>,
     name: PolicyName,
@@ -65,7 +65,8 @@ enum State {
     Refused(LoadError),
 }
 
-/// A loaded policy, how deep it goes, and what is known of it.
+/// A loaded policy, how deeply its policies are nested, and what is known about
+/// it before a request.
 #[derive(Clone)]
 pub(crate) struct Loaded {
     pub node: PolicyNode,
@@ -77,29 +78,32 @@ pub(crate) struct Loader<'d> {
     shared: Shared<'d>,
     broken: BrokenReferences,
     library: Vec<Entry<'d>>,
-    /// Where in the library the versions of each policy and set are, the
-    /// oldest first, by the identifier: the policies first.
+    /// The index in `library` of each version of a policy, by the ID and then
+    /// by the version, oldest first. The first map is for policies, and the
+    /// second for policy sets.
     versions: [HashMap<Text, BTreeMap<Vec<u64>, usize>>; 2],
-    /// How many policies deep the loader is now.
+    /// How deeply the policy that is being loaded is nested.
     nesting: usize,
-    /// How many versions may still be held to the patterns of references.
+    /// How many versions can still be compared with the version patterns of
+    /// references.
     comparisons_left: usize,
     pub indexer: Indexer,
 }
 
-/// The most numbers in a version, or in a pattern for one. The specification
-/// has no limit, and each reference may compare them all.
+/// Maximum number of parts in a version or a version pattern. The specification
+/// has no limit, and each reference may have to compare all parts.
 const MAX_NUMBERS: usize = 16;
-/// How often all the references of one load may compare a version with what
-/// they ask for. Each takes the first that fits, from the newest on.
+/// Maximum number of versions that all references of one load can compare with
+/// their patterns. Each reference checks the versions from the newest to the
+/// oldest and stops at the first match.
 const MAX_COMPARISONS: usize = 10_000_000;
 
-/// `\d+`, which `parse` alone would also find in `+1`.
+/// Parses `\d+`. `parse` alone would also accept `+1`.
 fn number(text: &str) -> Option<u64> {
     if text.bytes().all(|byte| byte.is_ascii_digit()) { text.parse().ok() } else { None }
 }
 
-/// `(\d+\.)*\d+` (core spec 5.12).
+/// Parses a version: `(\d+\.)*\d+` (core spec 5.12).
 pub(crate) fn version_numbers(text: &str) -> Result<Vec<u64>, (LoadErrorKind, String)> {
     if text.split('.').nth(MAX_NUMBERS).is_some() {
         return Err((LoadErrorKind::Limit, format!("a version of more than {MAX_NUMBERS} numbers")));
@@ -108,21 +112,21 @@ pub(crate) fn version_numbers(text: &str) -> Result<Vec<u64>, (LoadErrorKind, St
     numbers.ok_or_else(|| (LoadErrorKind::Syntax, format!("the version {}", quoted(text))))
 }
 
-/// The version of a policy or set.
+/// Returns the version of a policy or policy set.
 pub(crate) fn version(node: Node<'_, '_>) -> Result<Vec<u64>, LoadError> {
     version_numbers(required(node, "Version")?).map_err(|(kind, message)| fail(node, kind, message))
 }
 
 /// A version pattern: `((\d+|\*)\.)*(\d+|\*|\+)` (core spec 5.13).
 struct VersionPattern {
-    /// `None` for `*`: any one number.
+    /// `None` stands for `*`, which matches any one number.
     parts: Vec<Option<u64>>,
-    /// Whether a `+` follows them: one number at least, and any after it.
+    /// Whether the pattern ends with `+`, which matches one or more numbers.
     goes_on: bool,
 }
 
 impl VersionPattern {
-    /// `None` for what is no pattern, and for one of too many parts.
+    /// Returns `None` if the text isn't a valid pattern or has too many parts.
     fn read(text: &str) -> Option<Self> {
         if text.split('.').nth(MAX_NUMBERS).is_some() {
             return None;
@@ -136,7 +140,8 @@ impl VersionPattern {
         Some(VersionPattern { parts: parts.split('.').map(part).collect::<Option<_>>()?, goes_on })
     }
 
-    /// On which side of the pattern a version is, "equal" when it fits.
+    /// Returns `Equal` if the version matches the pattern, `Less` if the
+    /// version is earlier than the pattern, and `Greater` if it's later.
     fn compare(&self, version: &[u64]) -> Ordering {
         for (number, wanted) in version.iter().zip(&self.parts) {
             match wanted {
@@ -160,8 +165,8 @@ pub(crate) struct Accepted {
 }
 
 impl Accepted {
-    /// `value` gives the attribute of each name. The error is a pattern that is
-    /// none.
+    /// Reads the version patterns of a reference. `value` returns the attribute
+    /// with a name. Returns an error if a pattern isn't valid.
     pub fn read<'t>(value: impl Fn(&str) -> Option<&'t str>) -> Result<Self, String> {
         let pattern = |name: &str| {
             let Some(text) = value(name) else { return Ok(None) };
@@ -179,7 +184,7 @@ impl Accepted {
     }
 }
 
-/// The identifier in a reference, and the versions that it accepts.
+/// Returns the ID in a reference, and the versions that the reference accepts.
 pub(crate) fn read_reference(node: Node<'_, '_>) -> Result<(Text, Accepted), LoadError> {
     only_attributes(node, &["Version", "EarliestVersion", "LatestVersion"])?;
     let id = trim(&text_only(node)?).into();
@@ -196,9 +201,9 @@ pub(crate) fn policy_name(node: Node<'_, '_>) -> Result<PolicyName, LoadError> {
     Ok(PolicyName { is_set, id: required(node, id)?.into(), version: required(node, "Version")?.into() })
 }
 
-/// `MaxDelegationDepth` limits who may issue policies under this one (core
-/// spec 5.1). It then changes nothing here, where a policy with an issuer is
-/// refused.
+/// Checks `MaxDelegationDepth`, which limits delegation, meaning who can issue
+/// policies under this one (core spec 5.1). Otherwise, the attribute has no
+/// effect, because policies with an issuer aren't supported.
 fn delegation_depth(node: Node<'_, '_>) -> Result<(), LoadError> {
     match attribute(node, "MaxDelegationDepth") {
         Some(depth) if trim(depth).parse::<u64>().is_err() => {
@@ -208,7 +213,8 @@ fn delegation_depth(node: Node<'_, '_>) -> Result<(), LoadError> {
     }
 }
 
-/// The children of a policy or set may come only in the schema's order.
+/// Checks that the children of a policy, policy set, or rule are in the order
+/// of the schema.
 struct Order {
     last: usize,
 }
@@ -223,7 +229,9 @@ impl Order {
     }
 }
 
-/// The policies of a set: for a reference, whether it is to a set.
+/// The child policies of a policy set. The second value is `None` for a policy
+/// in the document. For a reference, it's whether the reference is to a policy
+/// set.
 type Below<'d> = Vec<(Node<'d, 'd>, Option<bool>)>;
 
 impl<'d> Loader<'d> {
@@ -237,7 +245,7 @@ impl<'d> Loader<'d> {
         self.shared.table.finish()
     }
 
-    /// Adds a policy that references may name.
+    /// Adds a policy that references can resolve to.
     pub fn add(&mut self, source: &Source<'d>) -> Result<(), LoadError> {
         self.entry(source).map_err(|error| error.within(source.from.clone()))
     }
@@ -246,8 +254,9 @@ impl<'d> Loader<'d> {
         let root = source.document.root_element();
         let (name, version) = (policy_name(root)?, version(root)?);
         let versions = self.versions[usize::from(name.is_set)].entry(name.id.clone()).or_default();
-        // By number, for 1.0 and 01.0 are one version (5.12). Which of two
-        // was meant cannot be told.
+        // Compares versions by number, because 1.0 and 01.0 are the same
+        // version (5.12). If two policies had the same version, a reference to
+        // it would be ambiguous.
         if versions.insert(version, self.library.len()).is_some() {
             return Err(syntax(
                 root,
@@ -258,8 +267,8 @@ impl<'d> Loader<'d> {
         Ok(())
     }
 
-    /// Loads every policy of the library, so that a fault in one nothing
-    /// refers to is found too.
+    /// Loads every policy of the library, so that errors are also found in
+    /// policies that nothing refers to.
     pub fn load_library(&mut self) -> Result<(), LoadError> {
         for index in 0..self.library.len() {
             if let Err(error) = self.library_policy(index)
@@ -289,8 +298,8 @@ impl<'d> Loader<'d> {
                 let document = self.library[index].source.document;
                 let nesting = self.nesting;
                 let mut loaded = self.document(document);
-                // In its place: this is one of the functions that go deep, and
-                // the stack has little room to spare.
+                // Changes the error in place to save stack space. This function
+                // is part of a deep recursion.
                 if let Err(error) = &mut loaded {
                     error.document.get_or_insert_with(|| self.library[index].source.from.clone());
                 }
@@ -304,7 +313,7 @@ impl<'d> Loader<'d> {
         }
     }
 
-    /// Loads the policy or set of a whole document.
+    /// Loads the policy or policy set in a document.
     pub fn document(&mut self, document: &'d Document<'d>) -> Result<Loaded, LoadError> {
         let outer = self.indexer.enter(document.input_text().len());
         let parts = self.shared.namespaces.put_parts(None);
@@ -392,9 +401,9 @@ impl<'d> Loader<'d> {
         Ok(Policy { name: Arc::new(policy), target, combining, variables, rules, duties, index: None })
     }
 
-    /// Loads a set with all below it. This goes as deep as the policies do, so
-    /// what needs much of the stack is in functions of its own, which return
-    /// before it goes on.
+    /// Loads a policy set and all policies in it. This function calls itself
+    /// for nested policy sets, so everything that needs much stack space is in
+    /// separate functions, which return before the recursion continues.
     fn policy_set(&mut self, node: Node<'d, 'd>, outer_xpath: Option<Version>) -> Result<Loaded, LoadError> {
         let (mut set, xpath, below) = self.set_alone(node, outer_xpath)?;
         let mut outlooks = Vec::with_capacity(below.len());
@@ -412,8 +421,9 @@ impl<'d> Loader<'d> {
         Ok(Loaded { node: PolicyNode::Set(Arc::new(set)), depth, outlook })
     }
 
-    /// Loads a set without its policies, and gives the XPath version that is
-    /// declared for them and where they are.
+    /// Loads a policy set without its child policies. Returns the set, the
+    /// XPath version declared for the child policies, and the elements of the
+    /// child policies.
     fn set_alone(
         &mut self,
         node: Node<'d, 'd>,
@@ -467,7 +477,7 @@ impl<'d> Loader<'d> {
         Ok((set, xpath, below))
     }
 
-    /// Follows a reference to the newest version that fits (5.10, 5.13).
+    /// Resolves a reference to the newest version that it accepts (5.10, 5.13).
     fn reference(&mut self, node: Node<'_, '_>, is_set: bool) -> Result<Loaded, LoadError> {
         let loaded = match self.find(node, is_set)? {
             Ok(index) => self.library_policy(index),
@@ -480,8 +490,10 @@ impl<'d> Loader<'d> {
         }
     }
 
-    /// The place in the library of what a reference names. The outer error is
-    /// of the reference, and the inner one that it names nothing.
+    /// Returns the index in `library` of the policy that a reference resolves
+    /// to. The outer error means that the reference itself is invalid or a
+    /// limit was exceeded. The inner error means that no policy matches the
+    /// reference.
     fn find(&mut self, node: Node<'_, '_>, is_set: bool) -> Result<Result<usize, LoadError>, LoadError> {
         let (id, accepted) = read_reference(node)?;
         let versions = self.versions[usize::from(is_set)].get(&id).into_iter().flatten();
@@ -503,8 +515,9 @@ impl<'d> Loader<'d> {
         } else {
             format!("no version of {} that was loaded fits the reference to it", quoted(&id))
         };
-        // Finding the line reads the document, and very many references may be
-        // broken.
+        // `fail` searches the document for the line number. With
+        // `Indeterminate`, very many references can be broken, so the line is
+        // left out.
         Ok(Err(match self.broken {
             BrokenReferences::Refuse => fail(node, LoadErrorKind::Reference, message),
             BrokenReferences::Indeterminate => LoadError::new(LoadErrorKind::Reference, message),
@@ -512,8 +525,8 @@ impl<'d> Loader<'d> {
     }
 }
 
-/// What takes the place of a policy that a reference does not find. Nothing is
-/// known of it, so it is always evaluated.
+/// Returns the replacement for a policy that a reference can't resolve to. Its
+/// outlook is empty, so an index never skips it.
 fn broken(error: &LoadError) -> Loaded {
     let status = Status::processing(format!("a policy reference does not resolve: {error}"));
     Loaded { node: PolicyNode::Broken(status), depth: 1, outlook: Outlook::default() }
@@ -523,9 +536,9 @@ fn unknown_algorithm(node: Node<'_, '_>, uri: &str) -> LoadError {
     fail(node, LoadErrorKind::Unsupported, format!("the combining algorithm {uri:?} is not known"))
 }
 
-/// Parts of the schema this engine does not support are refused by name:
-/// `<PolicyIssuer>` belongs to the delegation profile, and no standard
-/// algorithm takes combiner parameters.
+/// Returns the error for an unexpected element. For elements of the schema that
+/// this engine doesn't support, the error says so: `<PolicyIssuer>` belongs to
+/// the delegation profile, and no standard algorithm uses combiner parameters.
 fn unknown_part(node: Node<'_, '_>, found: &str) -> LoadError {
     let known = ["PolicyIssuer", "CombinerParameters", "RuleCombinerParameters", "PolicyCombinerParameters"];
     if known.contains(&found) || found == "PolicySetCombinerParameters" {
@@ -604,7 +617,8 @@ mod tests {
         }
     }
 
-    /// The attributes and variables of all documents of a load count together.
+    /// The limits for attributes and variables apply to all documents of a load
+    /// together.
     #[test]
     fn a_load_has_one_limit_for_all_its_documents() {
         let document = |id: &str| {

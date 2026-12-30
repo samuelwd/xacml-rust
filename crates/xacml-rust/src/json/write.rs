@@ -1,4 +1,4 @@
-//! A response in JSON (section 5 of the profile).
+//! Writes a response in JSON (section 5 of the profile).
 
 use super::is_supported;
 use crate::error::InvalidValue;
@@ -52,13 +52,14 @@ impl Response {
     }
 }
 
-/// A JSON document in the making. It takes no more once it is too long.
+/// Writes a JSON document. Once the document is too long, nothing more is
+/// added.
 #[derive(Default)]
 struct Json {
     out: Writer,
-    /// Whether the next member or element comes after another.
+    /// Whether a comma is needed before the next member or element.
     is_next: bool,
-    /// A double that JSON cannot hold.
+    /// A double that the profile doesn't support, if there was one.
     wrong: Option<f64>,
 }
 
@@ -104,14 +105,14 @@ impl Json {
         self.is_next = false;
     }
 
-    /// What is JSON as it stands.
+    /// Writes text that is already valid JSON.
     fn plain(&mut self, text: &str) {
         self.separate();
         self.out.push(text);
     }
 
-    /// RFC 8259, 7: a quotation mark, a backslash and the control characters
-    /// have to be escaped.
+    /// Writes a string. Quotation marks, backslashes, and control characters
+    /// must be escaped (RFC 8259, 7).
     fn text(&mut self, text: &str) {
         self.separate();
         self.out.push("\"");
@@ -145,15 +146,16 @@ impl Json {
         }
     }
 
-    /// 3.3: a number and a Boolean as they are in JSON, an XPath expression as
-    /// an object, and any other value as its text.
+    /// Writes a value (3.3): a number or a Boolean as in JSON, an XPath
+    /// expression as an object, and any other value as a string.
     fn value(&mut self, value: &Value) {
         match value {
             Value::Double(number) if !is_supported(*number) => {
                 self.wrong = Some(*number);
                 self.plain("null");
             }
-            // The canonical form of a double always has a fraction.
+            // The canonical form of a double always has a fraction, so it can't
+            // be read as an integer.
             Value::Boolean(_) | Value::Integer(_) | Value::Double(_) => self.plain(&value.to_string()),
             Value::XPathExpression(path) => self.object(|out| {
                 out.member("XPathCategory", &path.category);
@@ -176,7 +178,7 @@ impl Json {
     }
 }
 
-/// 5.2.1.
+/// Writes a Result object (5.2.1).
 fn write_result(result: &Outcome, out: &mut Json) {
     out.object(|out| {
         out.member("Decision", result.decision.name());
@@ -208,7 +210,7 @@ fn write_result(result: &Outcome, out: &mut Json) {
     });
 }
 
-/// 5.2.2 to 5.2.4.
+/// Writes the members of a Status object (5.2.2 to 5.2.4).
 fn write_status(result: &Outcome, out: &mut Json) {
     let status = &result.status;
     if !status.message.is_empty() {
@@ -229,7 +231,7 @@ fn write_status(result: &Outcome, out: &mut Json) {
     }
 }
 
-/// 5.2.5 and 5.2.6.
+/// Writes obligations or advice (5.2.5 and 5.2.6).
 fn write_duties(name: &str, duties: &[Duty], out: &mut Json) {
     if duties.is_empty() {
         return;
@@ -256,7 +258,8 @@ fn write_duties(name: &str, duties: &[Duty], out: &mut Json) {
     });
 }
 
-/// 4.2.2 and 4.2.4, which a response has in the same form (5.2.1).
+/// Writes a Category object with its attributes (4.2.2 and 4.2.4). The format
+/// is the same in a response as in a request (5.2.1).
 fn write_category(group: &Attributes, out: &mut Json) {
     out.object(|out| {
         out.member("CategoryId", &group.category);

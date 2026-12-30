@@ -1,4 +1,4 @@
-//! A disk that is full or broken, for the files below a folder.
+//! Simulates a full or broken disk for the files below a folder.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,34 +7,35 @@ use std::sync::{Arc, Mutex};
 
 use crate::status::hold;
 
-/// What goes wrong in a folder. Nothing does at first.
+/// The faults of a folder. There are none at first.
 #[derive(Debug)]
 pub(crate) struct Faults {
-    /// Bytes that still fit. Beyond them a write is cut short, and then fails.
+    /// The free bytes. A write that needs more is cut short, and the next one fails.
     pub room: AtomicU64,
     /// How many of the next calls of `fdatasync` fail.
     pub bad_syncs: AtomicU32,
-    /// How many of them succeeded.
+    /// How many calls of `fdatasync` succeeded.
     pub syncs: AtomicU64,
     /// How many of the next reads fail.
     pub bad_reads: AtomicU32,
-    /// Nothing can be taken back, as in a file with the attribute `a`.
+    /// Whether files can't be shortened, as with the append-only attribute (`chattr
+    /// +a`).
     pub append_only: AtomicBool,
-    /// What the disk doesn't have, although a later `fdatasync` succeeded: Linux
-    /// forgets what one that failed was to write.
+    /// The content that a failed `fdatasync` lost. A later successful call doesn't
+    /// write it, because Linux drops the data that a failed call should have written.
     lost: Mutex<Lost>,
 }
 
 #[derive(Debug, Default)]
 struct Lost {
-    /// Up to here the disk has it, or never will.
+    /// The length up to which `fdatasync` was called, whether it succeeded or failed.
     settled: u64,
     ranges: Vec<(u64, u64)>,
 }
 
 static ALL: Mutex<Vec<(PathBuf, Arc<Faults>)>> = Mutex::new(Vec::new());
 
-/// The faults of a folder, from now on.
+/// Creates the faults of a folder, which apply to files that are opened afterward.
 pub(crate) fn at(folder: &Path) -> Arc<Faults> {
     let faults = Arc::new(Faults {
         room: AtomicU64::new(u64::MAX),
@@ -56,8 +57,8 @@ pub(super) fn of(path: &Path) -> Option<Arc<Faults>> {
 }
 
 impl Faults {
-    /// Whether a power failure now would lose what an `fdatasync` said is kept. For a
-    /// folder in which one file is synced.
+    /// Returns whether a power failure would lose content after a later `fdatasync`
+    /// succeeded. It only works for a folder in which a single file is synced.
     pub fn lost(&self) -> bool {
         !hold(&self.lost).ranges.is_empty()
     }

@@ -3,8 +3,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// A path into a record's own JSON form: a JSON Pointer (RFC 6901) in which a
-/// segment `*` stands for any one member or element.
+/// A path into a record's JSON form: a JSON Pointer (RFC 6901) in which a segment `*`
+/// stands for any single member or element.
 ///
 /// ```text
 /// path    = 1*("/" segment)
@@ -12,9 +12,9 @@ use std::str::FromStr;
 /// name    = *(character / "~0" / "~1" / "~2")
 /// ```
 ///
-/// `~0` is `~`, `~1` is `/`, and `~2` is `*`. In an array the name is the index.
-/// A path also covers everything below it. A `*` beside other characters is an
-/// error, as is a path of more than 512 bytes or 32 segments.
+/// `~0` is `~`, `~1` is `/`, and `~2` is `*`. In an array, the name is the index.
+/// A path also covers everything below it. A segment that has a `*` beside other
+/// characters is an error, as is a path of more than 512 bytes or 32 segments.
 ///
 /// ```
 /// use audit_log::Path;
@@ -41,9 +41,9 @@ const DEEPEST: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PathError {
-    /// It doesn't begin with `/`.
+    /// The text doesn't begin with `/`.
     NoSlash,
-    /// It has more than 512 bytes or 32 segments.
+    /// The text has more than 512 bytes or 32 segments.
     TooLong,
     /// A `*` that isn't a whole segment. Write `~2` for the character.
     PartialWildcard,
@@ -107,19 +107,19 @@ fn segment(text: &str) -> Result<Segment, PathError> {
     Ok(Segment::Name(name.into()))
 }
 
-/// Where a place stands to a path.
+/// How a path relates to a place in a record.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Relation {
-    /// The path covers the place: it's the same or above.
+    /// The path names the place itself or something above it.
     Covers,
-    /// The path leads to something below the place.
+    /// The path names something below the place.
     Below,
-    /// Neither.
+    /// The path names something else.
     Apart,
 }
 
 impl Path {
-    /// The names from the top, `None` for a `*`.
+    /// Returns the segments from the top, with `None` for a `*`.
     pub(crate) fn names(&self) -> Vec<Option<&str>> {
         let name = |segment| match segment {
             &Segment::Any => None,
@@ -128,7 +128,8 @@ impl Path {
         self.segments.iter().map(name).collect()
     }
 
-    /// How this path stands to the place that `place` names from the top.
+    /// Returns how this path relates to `place`, which lists the names from the
+    /// top.
     pub(crate) fn relation(&self, place: &[&str]) -> Relation {
         let same = self
             .segments
@@ -172,7 +173,7 @@ impl fmt::Debug for Path {
     }
 }
 
-/// The JSON Pointer of a place.
+/// Returns the JSON Pointer of a place.
 pub(crate) fn pointer(place: &[&str]) -> String {
     let mut text = String::new();
     for name in place {

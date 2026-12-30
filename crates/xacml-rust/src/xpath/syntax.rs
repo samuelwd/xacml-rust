@@ -1,10 +1,11 @@
-//! The parts of an expression, and the tables of what may be in one: XPath 1.0,
-//! sections 2 to 4, and the parts of XPath 2.0 that this engine has.
+//! The syntax tree of an expression, and the tables of names that can occur in one:
+//! XPath 1.0, sections 2 to 4, and the parts of XPath 2.0 that this engine
+//! supports.
 
 use super::number::Decimal;
 use crate::text::Text;
 
-/// The XPath that an expression is written in (core spec 5.5).
+/// The XPath version of an expression (core spec 5.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Version {
     One,
@@ -13,15 +14,15 @@ pub(crate) enum Version {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Test {
-    /// A name with its namespace, `None` for no namespace.
+    /// A name and its namespace, or `None` for no namespace.
     Name(Option<Text>, Text),
-    /// `*`, or `prefix:*` with its namespace.
+    /// `*`, or `prefix:*` with the namespace of the prefix.
     Any(Option<Text>),
-    /// `*:name`, of XPath 2.0.
+    /// `*:name`, only in XPath 2.0.
     Local(Text),
     Text,
     Comment,
-    /// `processing-instruction()`, with a target or without.
+    /// `processing-instruction()`, with or without a target.
     Instruction(Option<Text>),
     Node,
 }
@@ -32,7 +33,7 @@ pub(super) enum Axis {
     Attribute,
     Parent,
     Itself,
-    /// Also the `//` between two steps.
+    /// Also used for the `//` between two steps.
     DescendantOrSelf,
     Descendant,
     Ancestor,
@@ -44,7 +45,7 @@ pub(super) enum Axis {
     Namespace,
 }
 
-/// The axes by their names (XPath 1.0, 2.2).
+/// The names of the axes (XPath 1.0, 2.2).
 pub(super) const AXES: [(&str, Axis); 13] = [
     ("child", Axis::Child),
     ("attribute", Axis::Attribute),
@@ -65,10 +66,11 @@ pub(super) const AXES: [(&str, Axis); 13] = [
 pub(super) enum Predicate {
     Position(usize),
     Exists(Path),
-    /// The text is in the form to compare; see [`Text::compared`].
+    /// Whether a path selects a node with this text. The text is in the form to
+    /// compare; see [`Text::compared`].
     Equals(Path, Text),
-    /// Any other expression: a number is a position, all else is true or
-    /// false (XPath 1.0, 2.4).
+    /// Any other expression. A number is compared with the position, and any other
+    /// value is converted to a boolean (XPath 1.0, 2.4).
     Holds(Expr),
 }
 
@@ -98,9 +100,9 @@ pub(super) enum Operator {
     Multiply,
     Divide,
     Modulo,
-    // Of XPath 2.0 from here on.
+    // The rest are only in XPath 2.0.
     WholeDivide,
-    /// `eq` and the like, which compare one value with one.
+    /// `eq` and the other operators that compare single values.
     Value(Comparison),
     Is,
     Before,
@@ -120,39 +122,41 @@ pub(super) enum Comparison {
     GreaterOrEqual,
 }
 
-/// An expression. What a source may hold thousands of in a row is a list, so
-/// that the depth of this is that of the parentheses and brackets, some levels
-/// for each.
+/// An expression. Whatever an expression can have thousands of in a row, such as
+/// operands or steps, is a list, so the depth of this tree only grows with nesting:
+/// of parentheses, predicates, function calls, conditions, and bound variables.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Expr {
     Path(Path),
-    /// An expression, and what follows it after a `/`: a relative path, or in
-    /// XPath 2.0 any expression, which is evaluated for each node.
+    /// An expression and the parts after it, each of which follows a `/`: relative
+    /// paths, or in XPath 2.0 any expression, which is evaluated for each node.
     Through(Box<Expr>, Vec<Expr>),
     Filter(Box<Expr>, Vec<Predicate>),
     Union(Vec<Expr>),
     Or(Vec<Expr>),
     And(Vec<Expr>),
-    /// Operators of one precedence, from left to right.
+    /// Operators of the same precedence, evaluated from left to right.
     Chain(Box<Expr>, Vec<(Operator, Expr)>),
     Negative(Box<Expr>),
     Call(Function, Vec<Expr>),
-    /// In the form to compare; see [`Text::compared`].
+    /// A string literal, in the form to compare; see [`Text::compared`].
     Text(Text),
     Double(f64),
-    // Of XPath 2.0 from here on.
+    // The rest are only in XPath 2.0.
     Integer(i64),
     Decimal(Box<Decimal>),
-    /// A `+`, or an even number of `-`: the number itself.
+    /// An operand after a `+`, or after an even number of `-`. The value is the
+    /// number itself. XPath 1.0 also has this variant, for an operand such as `--1`.
     Positive(Box<Expr>),
-    /// `.` where it may be no node.
+    /// `.` where the context item might not be a node.
     Item,
-    /// A variable by how many others were bound after it.
+    /// A variable, given by the number of variables that were bound after it.
     Variable(usize),
     Sequence(Vec<Expr>),
-    /// `if`: the condition, then the two others.
+    /// `if`: the condition, the `then` branch, and the `else` branch.
     If(Box<[Expr; 3]>),
-    /// `for`: what the variable goes through, and what is made of each.
+    /// `for`: the items to go through, and the expression that is evaluated for
+    /// each.
     For(Box<[Expr; 2]>),
     Some(Box<[Expr; 2]>),
     Every(Box<[Expr; 2]>),
@@ -188,7 +192,7 @@ pub(super) enum Function {
     Floor,
     Ceiling,
     Round,
-    // XPath 2.0 functions.
+    // Functions of XPath 2.0.
     Abs,
     Average,
     Data,
@@ -207,24 +211,25 @@ pub(super) enum Function {
     UpperCase,
 }
 
-/// What is known of a value before it is there. In XPath 1.0 it is always
-/// known. In 2.0 `Any` may be a sequence of nodes, and the others are not.
+/// The type of an expression's value, as far as it's known before evaluation. In
+/// XPath 1.0 it's always known. In XPath 2.0, a value of type `Any` can still be a
+/// sequence of nodes. The types other than `Nodes` and `Any` can't have a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Type {
     Nodes,
     Boolean,
     Number,
     String,
-    /// What a path in XPath 2.0 ends in, such as `a/1`: no node, and maybe
-    /// nothing, which counts as no nodes.
+    /// The type of an XPath 2.0 path that ends in values, such as `a/1`. The value
+    /// has no nodes, but can be empty, which counts as an empty list of nodes.
     Values,
     Any,
 }
 
 pub(super) const MANY: usize = usize::MAX;
 
-/// The functions of XPath 1.0 with the fewest and the most arguments, and what
-/// they give (section 4). XPath 2.0 has them all.
+/// The functions of XPath 1.0 (section 4), each with its fewest and most arguments
+/// and the type of its result. XPath 2.0 has all of them.
 pub(super) const FUNCTIONS: [(&str, Function, usize, usize, Type); 27] = [
     ("last", Function::Last, 0, 0, Type::Number),
     ("position", Function::Position, 0, 0, Type::Number),
@@ -250,13 +255,13 @@ pub(super) const FUNCTIONS: [(&str, Function, usize, usize, Type); 27] = [
     ("lang", Function::Lang, 1, 1, Type::Boolean),
     ("number", Function::Number, 0, 1, Type::Number),
     ("sum", Function::Sum, 1, 1, Type::Number),
-    // In XPath 2.0 these give nothing for nothing.
+    // In XPath 2.0, these return nothing if the argument is empty.
     ("floor", Function::Floor, 1, 1, Type::Any),
     ("ceiling", Function::Ceiling, 1, 1, Type::Any),
     ("round", Function::Round, 1, 1, Type::Any),
 ];
 
-/// Those of XPath 2.0 alone, which are a part of its library.
+/// The supported functions that only XPath 2.0 has.
 pub(super) const LATER_FUNCTIONS: [(&str, Function, usize, usize, Type); 16] = [
     ("abs", Function::Abs, 1, 1, Type::Any),
     ("avg", Function::Average, 1, 1, Type::Any),
@@ -276,11 +281,12 @@ pub(super) const LATER_FUNCTIONS: [(&str, Function, usize, usize, Type); 16] = [
     ("upper-case", Function::UpperCase, 1, 1, Type::String),
 ];
 
-/// The namespace of the functions of XPath 2.0, which is also that of a name
-/// with no prefix (XPath and XQuery functions, 1.2).
+/// The namespace of the XPath 2.0 functions, and of a function name without a
+/// prefix (XPath and XQuery functions, 1.2).
 pub(super) const FUNCTION_NAMESPACE: &str = "http://www.w3.org/2005/xpath-functions";
 
-/// Words that XPath 2.0 has before a `(` and that are no function (A.3). The
-/// tests of a node by its type need a schema, or say no more than `*` does.
+/// Names that XPath 2.0 reserves before a `(`, so they can't be functions (A.3).
+/// They are tests of nodes and types that this engine doesn't support, and the
+/// parser says so in its error.
 pub(super) const LATER_TESTS: [&str; 7] =
     ["attribute", "document-node", "element", "empty-sequence", "item", "schema-attribute", "schema-element"];

@@ -1,4 +1,4 @@
-# The values that xacml-rust-server.yaml is rendered with, by deploy/render.sh.
+# The values with which deploy/render.sh renders xacml-rust-server.yaml.
 image:
   repository: registry.example.com/xacml-rust-server
 policies:

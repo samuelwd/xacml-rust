@@ -1,5 +1,5 @@
-//! Requests for several decisions, answered by `respond` one by one and by
-//! `decide` not at all (Multiple Decision Profile, sections 3 and 5).
+//! Tests requests for several decisions. `respond` makes each decision, and
+//! `decide` refuses the request (Multiple Decision Profile, sections 3 and 5).
 
 use xacml_rust::{
     Attribute, Attributes, DataType, Decision, LookupError, Outcome, Pdp, Request, ResourceHierarchy, Scope,
@@ -30,8 +30,8 @@ fn permit_all() -> Pdp {
     Pdp::builder().root(policy("p", "deny-overrides", &rule("Permit", ""))).hierarchy(Folders).build().unwrap()
 }
 
-/// A request about a resource with content, and these attributes: each an
-/// identifier and what is within the `<Attribute>`.
+/// Returns a request about a resource with content and these attributes. Each
+/// attribute is given by its identifier and the XML inside the `<Attribute>`.
 fn about(attributes: &[(&str, String)]) -> Request {
     let attributes: String = attributes
         .iter()
@@ -63,10 +63,11 @@ fn answers(request: &Request) -> (Decision, Vec<Decision>) {
 fn decide_refuses_whatever_asks_for_several() {
     use Decision::{Indeterminate, Permit};
     for name in NODES {
-        // Also when there happens to be only one node.
+        // The request is refused even if the path selects only one node.
         assert_eq!(answers(&about(&[(name, nodes("/r"))])), (Indeterminate, vec![Permit]), "{name}");
         assert_eq!(answers(&about(&[(name, nodes("/r/n"))])), (Indeterminate, vec![Permit, Permit]), "{name}");
-        // By any type, for one that is not an XPath expression is an error.
+        // A value that isn't an XPath expression is an error for `respond`, and
+        // `decide` refuses the request because of the attribute's name alone.
         assert_eq!(answers(&about(&[(name, string("/r/n"))])), (Indeterminate, vec![Indeterminate]), "{name}");
     }
     let scoped = |scope: &str| about(&[(SCOPE, string(scope)), (RESOURCE_ID, string("top"))]);
@@ -76,20 +77,21 @@ fn decide_refuses_whatever_asks_for_several() {
     assert_eq!(answers(&scoped("immediate")), (Indeterminate, vec![Indeterminate]));
     let uri = r#"<AttributeValue DataType="http://www.w3.org/2001/XMLSchema#anyURI">Children</AttributeValue>"#;
     assert_eq!(answers(&about(&[(SCOPE, uri.into())])), (Indeterminate, vec![Indeterminate]));
-    // Of another category it is no scope of a resource.
+    // In another category, the attribute isn't the scope of a resource.
     assert_eq!(answers(&request(SCOPE, &["Children"])), (Permit, vec![Permit]));
 
     let mut reference = about(&[]);
     reference.groups[0].reference = Some("one".into());
     reference.references = vec![vec!["one".into()]];
     assert_eq!(answers(&reference), (Indeterminate, vec![Permit]));
-    // One decision for several is still a request for several.
+    // A request for one combined decision is still a request for several.
     let mut combined = about(&[(NODES[0], nodes("/r/n"))]);
     combined.combined_decision = true;
     assert_eq!(answers(&combined), (Indeterminate, vec![Permit]));
 }
 
-/// To take the first of two could pass over the one that denies.
+/// A second selector, scope, or resource identifier is an error. If only the first
+/// were used, a resource for which the policy denies could be left out.
 #[test]
 fn what_may_come_once_is_refused_when_it_comes_twice() {
     let refused = |attributes: &[(&str, String)]| {
@@ -113,8 +115,8 @@ fn what_may_come_once_is_refused_when_it_comes_twice() {
     refused(&[(SCOPE, string("Children"))]);
 }
 
-/// Section 5: the result of what is wrong is "Indeterminate", and the others
-/// stay as they are, each in its place.
+/// Section 5: an invalid part gives "Indeterminate" for its own result only. The
+/// other results are unchanged and in their places.
 #[test]
 fn a_wrong_part_spoils_its_own_result_alone() {
     use Decision::{Deny, Indeterminate, Permit};
@@ -140,12 +142,12 @@ fn a_wrong_part_spoils_its_own_result_alone() {
         decisions(&by(&[&["a"], &["none"], &["b"], &["a", "none"], &[]])),
         [Permit, Indeterminate, Deny, Indeterminate, Indeterminate]
     );
-    // Two groups of one name are neither of them.
+    // If two groups have the same name, a reference to the name is invalid.
     let mut same = by(&[&["a"], &["b"]]);
     same.groups.push(same.groups[1].clone());
     assert_eq!(decisions(&same), [Permit, Indeterminate]);
 
-    // By category: one of the resources is asked about wrongly.
+    // By category: the request about one of the resources is invalid.
     let resource = |id: &str| {
         let mut group = Attributes::new(category::RESOURCE);
         group.attributes.extend(Attribute::new(SCOPE, vec!["Children".into()]));
@@ -192,8 +194,8 @@ fn a_permit_with_an_obligation_is_not_an_unconditional_one() {
     assert!(!outcome("Deny", "").is_unconditional_permit());
 }
 
-/// Core spec 5.48: "Indeterminate" lists them too, and only "NotApplicable"
-/// may have none.
+/// Core spec 5.48: an "Indeterminate" result also lists the policies that returned
+/// Permit or Deny.
 #[test]
 fn an_indeterminate_answer_lists_the_policies_that_applied() {
     let permits = policy("permits", "deny-overrides", &rule("Permit", ""));
@@ -217,8 +219,8 @@ fn both_ways_give_back_what_asks_to_be_in_the_result() {
     }
 }
 
-/// XML has no way to write some characters, which a value made in Rust or
-/// given by a provider can have.
+/// XML can't represent some characters, which a value that is created in Rust or
+/// returned by a provider can have.
 #[test]
 fn what_xml_cannot_hold_is_not_written() {
     let pdp = permit_all();
@@ -228,16 +230,16 @@ fn what_xml_cannot_hold_is_not_written() {
     assert!(error.to_string().contains(r"\u{1}"), "{error}");
     request.groups[0].attributes[0] = Attribute::new("team", vec![Value::string("a\t\u{FFFD}\u{10000}b")]).unwrap();
     assert!(pdp.respond(&request).unwrap().to_xml().is_ok());
-    // In a message, which is for a person alone, it is replaced.
+    // A status message is only for people, so the character is replaced there.
     let broken = Request::new().with(category::RESOURCE, SCOPE, [Value::string("\u{1}")]);
     let mut response = pdp.respond(&broken).unwrap();
     response.results[0].status.message = "\u{1}".into();
     assert!(response.to_xml().unwrap().contains('\u{FFFD}'));
 }
 
-/// What a response takes counts as it is written, and a response has a
-/// longest: a short request may have a text of many quotes repeated in each of
-/// a thousand results.
+/// The length of a response is limited, and its text costs steps in the form in
+/// which it's written. A short request can have a text of many quotation marks that
+/// is repeated in each of a thousand results.
 #[test]
 fn a_response_has_a_longest_and_counts_as_it_is_written() {
     let ask = |text: &str, budget: u64| {
@@ -252,14 +254,15 @@ fn a_response_has_a_longest_and_counts_as_it_is_written() {
         assert!(ask(&text, long / 9).is_err(), "{} takes more than {} steps", &text[..5], long / 9);
         assert!(ask(&text, long / 4).is_ok());
     }
-    // Two results, each of 6 bytes for a quote.
+    // There are two results, and each quotation mark takes 6 bytes.
     let quotes = |count: usize| ask(&"\"".repeat(count), u64::MAX).unwrap();
     assert!(quotes(1_390_000).is_ok());
     let error = quotes(1_400_000).unwrap_err();
     assert!(error.to_string().contains("longer than 16777216 bytes"), "{error}");
 }
 
-/// A rule that denies the string `urn:secret` does not see the URI.
+/// A rule that denies the string `urn:secret` doesn't find a URI with the same
+/// text.
 #[test]
 fn resources_below_have_the_type_of_the_resource() {
     struct Below(Vec<Value>);
@@ -298,7 +301,7 @@ fn resources_below_have_the_type_of_the_resource() {
     }
 }
 
-/// Without its last step the path to a namespace node leads to the element.
+/// Without its last step, the path to a namespace node would select the element.
 #[test]
 fn a_namespace_node_is_never_taken_for_its_element() {
     let id = "urn:oasis:names:tc:xacml:3.0:content-selector";
@@ -314,7 +317,7 @@ fn a_namespace_node_is_never_taken_for_its_element() {
         1,
     );
     let pdp = Pdp::builder().root(policy).build().unwrap();
-    // An XPath may have 4,096 bytes.
+    // An XPath can have at most 4,096 bytes.
     let longest = 4096 - "/namespace::".len();
     for combined in [false, true] {
         for (length, is_read) in [(1, true), (longest, true), (longest + 1, false), (100_000, false)] {

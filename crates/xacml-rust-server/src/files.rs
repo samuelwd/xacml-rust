@@ -1,4 +1,4 @@
-//! Reads files that the settings name one by one.
+//! Reads single files that the settings name.
 
 use std::fs::File;
 use std::io::Read as _;
@@ -8,17 +8,18 @@ use std::path::Path;
 
 use crate::load::Failure;
 
-/// The size of a file with tokens, certificates, or a key, at most.
+/// The maximum bytes of a file with tokens, certificates, or a key.
 pub(crate) const LARGEST: usize = 1 << 20;
 
-/// Reads a file, and no more of it than the limit and one byte. A link is
-/// followed, as Kubernetes has them in its volumes.
+/// Reads a file of at most `most` bytes. Stops after one byte more than that.
+/// Follows links, because Kubernetes uses them in its volumes.
 pub(crate) fn read_bytes(path: &Path, most: usize) -> Result<Vec<u8>, Failure> {
     let fail = |error| Failure::unreadable(path, error);
     let mut options = File::options();
     options.read(true);
-    // To open a pipe would wait for its writer, and it can take the place of the
-    // file at any time: what was opened is what is checked.
+    // Opening a named pipe would otherwise wait for a writer. A pipe can replace
+    // the file at any time, so the type is checked on the open file and not on
+    // the path.
     #[cfg(unix)]
     options.custom_flags(libc::O_NONBLOCK);
     let file = options.open(path).map_err(fail)?;
@@ -33,7 +34,7 @@ pub(crate) fn read_bytes(path: &Path, most: usize) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
-/// The same for a text.
+/// Like [`read_bytes`], for a file in UTF-8.
 pub(crate) fn read(path: &Path, most: usize) -> Result<String, Failure> {
     String::from_utf8(read_bytes(path, most)?).map_err(|_| Failure::of(path, "not UTF-8"))
 }

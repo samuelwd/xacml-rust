@@ -268,7 +268,7 @@ A path is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into the reco
 
 Names are compared byte for byte. HTTP header names have no fixed case, so convert them to lowercase before you put them in an input. The names of members above an allowed, masked, or hashed value are written: `mask("/decision/input/users/*/email")` writes the names of the members of `users`.
 
-The hash key has at least 32 bytes: `openssl rand -hex 32`. Its file has at most 1 MiB. Keep it from the readers of the log, who could otherwise hash guesses and compare. A reader who can also send requests can do so without the key: a request with the guess gives its hash. Neither the mode of the key's file nor that of a credential's file is checked: make them readable for the service alone.
+The hash key needs at least 32 bytes, for example from `openssl rand -hex 32`. Its file can have at most 1 MiB. Keep the key from readers of the log, who could use it to hash guesses and compare them with the log. A reader who can also send requests doesn't need the key: a request with the guess writes its hash to the log. audit-log doesn't check the file mode of key and credential files, so make them readable only for the service.
 
 ### What the application removes
 

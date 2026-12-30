@@ -1,5 +1,5 @@
-//! The program `xacml-rust`, run as a script runs it: what it prints on each
-//! stream, and its exit codes.
+//! Runs the program `xacml-rust` as a script would, and tests its output on each
+//! stream and its exit codes.
 
 use std::fs::File;
 use std::io::Write as _;
@@ -32,7 +32,7 @@ impl Folder {
         self
     }
 
-    /// Runs the program in the folder, with the arguments parted by spaces.
+    /// Runs the program in the folder. The arguments are separated by spaces.
     fn run(&self, arguments: &str) -> Ran {
         self.fed(arguments, b"")
     }
@@ -46,7 +46,8 @@ impl Folder {
 
     fn fed(&self, arguments: &str, input: &[u8]) -> Ran {
         let mut child = self.command(arguments).spawn().unwrap();
-        // It may end before it has read all, or any.
+        // The write can fail, because the program can exit before it reads all of
+        // its input.
         let _ = child.stdin.take().unwrap().write_all(input);
         child.wait_with_output().unwrap().into()
     }
@@ -67,14 +68,14 @@ impl From<Output> for Ran {
 }
 
 impl Ran {
-    /// It printed this, and no error.
+    /// Asserts the exit code and the output, and that there are no errors.
     #[track_caller]
     fn printed(&self, code: i32, out: &str) {
         assert_eq!((self.code, &*self.out, &*self.errors), (Some(code), out, ""));
     }
 
-    /// It printed nothing but these errors, one to a line, each with this in it
-    /// after the name of its file.
+    /// Asserts exit code 2, no output, and one line for each of `errors`. Each line
+    /// starts with the first text of its pair, and contains the second.
     #[track_caller]
     fn failed(&self, errors: &[(&str, &str)]) {
         assert_eq!((self.code, &*self.out), (Some(2), ""), "{self:?}");
@@ -84,7 +85,8 @@ impl Ran {
         }
     }
 
-    /// It was called wrongly.
+    /// Asserts that the program refused its arguments, with an error that contains
+    /// `part` and a hint to use `--help`.
     #[track_caller]
     fn misused(&self, part: &str) {
         assert_eq!((self.code, &*self.out), (Some(2), ""), "{self:?}");
@@ -94,7 +96,7 @@ impl Ran {
     }
 }
 
-/// Permits the team of its own name.
+/// Returns a policy that permits only the team whose name is also the policy's ID.
 fn permits(team: &str, more: &str) -> String {
     let condition = apply("string-is-in", &[&string(team), &subject("team", false)]);
     policy(team, "deny-unless-permit", &(rule("Permit", &condition) + more))
@@ -103,7 +105,7 @@ fn permits(team: &str, more: &str) -> String {
 const OBLIGATION: &str =
     r#"<ObligationExpressions><ObligationExpression ObligationId="tell" FulfillOn="Permit"/></ObligationExpressions>"#;
 
-/// Asks for a decision about each team.
+/// Returns a request for one decision about each team.
 fn asks(teams: &[&str], combined: bool) -> String {
     let group = |team: &&str| {
         let subject = category::SUBJECT;
@@ -148,9 +150,10 @@ fn check_tells_every_error_with_its_file_and_line() {
         ("broken.xml:3: Xml error: ", ""),
         ("all.xml:", "Reference error: "),
     ]);
-    // One in a reference is told once, and by the name of that file.
+    // An error in a referenced policy is reported once, with the name of its own
+    // file.
     folder.run("check good.xml all.xml --reference good.xml wrong.xml").failed(&[(&wrong_line, "Targets")]);
-    // Without a reference that cannot be read, nothing is said of references.
+    // If a referenced file can't be read, broken references aren't reported.
     folder.run("check all.xml --reference none.xml").failed(&[missing]);
     folder.run("check .").failed(&[(".: ", "directory")]);
 }
@@ -182,7 +185,8 @@ fn decide_prints_the_response_and_tells_the_decision_by_its_code() {
     folder.run("decide --quiet --request other.xml --policy a.xml").printed(1, "Deny\n");
 }
 
-/// One Permit among several must not look like a Permit for all.
+/// If only some of several decisions are Permit, the exit code must not be the one
+/// for Permit.
 #[test]
 fn every_decision_has_to_be_a_permit() {
     let folder = Folder::new("several").with("a.xml", permits("a", ""));
@@ -249,8 +253,8 @@ fn a_folder_has_policies_and_those_for_references() {
     decide("--policies p --combine permit-overrides").failed(&error);
 }
 
-/// The help and the version end with the code of a Permit, so a file of such a
-/// name must not get them.
+/// `--help` and `--version` have the same exit code as a Permit. A file with such a
+/// name must therefore not trigger them.
 #[test]
 fn no_name_of_a_file_asks_for_help() {
     let folder = Folder::new("names").with("a.xml", permits("a", "")).with("request.xml", asks(&["b"], false));
@@ -283,7 +287,7 @@ fn no_name_of_a_file_asks_for_help() {
     }
 }
 
-/// None of these may end with the code of a Permit, nor print a decision.
+/// Tests that every failure has the exit code of an error, and prints no decision.
 #[test]
 fn what_is_no_decision_is_an_error() {
     let folder = Folder::new("errors")
@@ -297,7 +301,7 @@ fn what_is_no_decision_is_an_error() {
     decide("-").failed(&[("standard input: ", "")]);
     folder.run("decide --policy none.xml --request request.xml").failed(&[("none.xml: ", "No such file")]);
 
-    // More steps than a call may take.
+    // This request takes more steps than the budget allows.
     let bag = |name: &str| {
         let values: String = (0..4000).map(|number| string(&format!("{name}{number}"))).collect();
         format!(r#"<Attribute AttributeId="{name}" IncludeInResult="false">{values}</Attribute>"#)
@@ -311,8 +315,8 @@ fn what_is_no_decision_is_an_error() {
     ran.failed(&[("standard input: ", "no decision was made")]);
 }
 
-/// A document is not read whole to find that it is too long. These would take
-/// an hour, and more memory than there is.
+/// The program must stop reading a file as soon as it exceeds the limit. Reading
+/// these files whole would take an hour, and more memory than the machine has.
 #[test]
 fn what_is_over_the_limit_is_not_read_whole() {
     let folder = Folder::new("limits").with("a.xml", permits("a", ""));
@@ -330,13 +334,14 @@ fn what_is_over_the_limit_is_not_read_whole() {
         let output = folder.command("decide --policy a.xml --request -").stdin(endless).output().unwrap();
         Ran::from(output).failed(&[("standard input: Limit error: ", "4194304 bytes")]);
     }
-    // As long as may be is read.
+    // A request of exactly the maximum size is accepted.
     let mut request = asks(&["a"], false);
     request.push_str(&" ".repeat((4 << 20) - request.len()));
     folder.fed("decide --policy a.xml --request - --quiet", request.as_bytes()).printed(0, "Permit\n");
 }
 
-/// A Permit that could not be printed is none.
+/// If the output can't be written, the program must not exit with the code for
+/// Permit.
 #[test]
 #[cfg(target_os = "linux")]
 fn an_answer_that_is_not_printed_is_an_error() {
@@ -402,7 +407,7 @@ fn it_says_how_to_use_it() {
     ] {
         folder.run(arguments).misused(part);
     }
-    // An option of a build with JSON, which takes no value.
+    // A build with JSON has this option, which takes no value.
     let has_json = cfg!(feature = "json");
     assert_eq!(help.out.contains("  --json "), has_json);
     let ran = folder.run("decide --policy a.xml --request a.xml --json value");
@@ -431,7 +436,8 @@ fn a_request_and_its_response_are_in_json() {
     let both = request(&["a", "b"]);
     folder.fed("decide --policy a.xml --json --request -", both.as_bytes()).printed(1, &written(&["a", "b"]));
     folder.fed("decide --json --quiet --policy a.xml --request -", both.as_bytes()).printed(1, "Permit\nDeny\n");
-    // The option says what it is, never the document.
+    // Only the option `--json` selects the format. The program doesn't detect it
+    // from the document.
     decide("request.xml").failed(&[("request.xml: ", "line 1")]);
     folder.run("decide --policy a.xml --request request.json").failed(&[("request.json: ", "line 1")]);
     decide("broken.json").failed(&[("broken.json: ", "line 3")]);

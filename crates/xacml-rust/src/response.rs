@@ -1,4 +1,4 @@
-//! What a decision says, and XACML's XML for it (core spec 5.47 to 5.58).
+//! The result of a decision, and its XML form (core spec 5.47 to 5.58).
 
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
@@ -69,7 +69,7 @@ pub struct Outcome {
     /// The decision. Grant access only for [`Decision::Permit`].
     pub decision: Decision,
     /// The error for [`Decision::Indeterminate`]. The code is
-    /// [`StatusCode::Ok`](crate::StatusCode::Ok) for every other decision.
+    /// [`StatusCode::Ok`] for every other decision.
     pub status: Status,
     /// The obligations to enforce with the decision. Deny access if you don't
     /// recognize one or can't enforce it (section 7.18).
@@ -77,7 +77,8 @@ pub struct Outcome {
     /// The advice, which you can ignore.
     pub advice: Vec<Duty>,
     /// The request attributes with
-    /// [`include_in_result`](crate::Attribute::include_in_result) set.
+    /// [`include_in_result`](crate::Attribute::include_in_result) set. Always
+    /// empty for a combined decision.
     pub attributes: Vec<Attributes>,
     /// The policies that applied, if
     /// [`return_policy_ids`](crate::Request::return_policy_ids) is set. The
@@ -94,13 +95,13 @@ pub struct Outcome {
     /// rule or policy that became `Indeterminate` first, which isn't always the
     /// first error inside that rule or policy.
     ///
-    /// To deny access after any such error, check it beside the decision. It
-    /// can't tell you about:
+    /// To deny access after any such error, check this field in addition to the
+    /// decision. It doesn't report:
     ///
     /// - Rules and policies that the algorithm didn't reach. `permit-overrides`,
     ///   `deny-unless-permit`, and `first-applicable` stop at the first `Permit`.
-    ///   What follows is never tried, so an error in it isn't found, and the order
-    ///   of the rules decides whether this field is `Some`. `deny-overrides`,
+    ///   The rules after it aren't evaluated, so their errors aren't found, and the
+    ///   order of the rules decides whether this field is `Some`. `deny-overrides`,
     ///   `permit-unless-deny`, and `first-applicable` stop at the first `Deny` in
     ///   the same way.
     /// - An error inside a target or condition whose result is the same without it,
@@ -153,7 +154,7 @@ impl Outcome {
     /// Use this if you don't enforce obligations. A PEP must deny access if it
     /// doesn't recognize an obligation or can't enforce it (section 7.2.1).
     ///
-    /// It doesn't look at [`Outcome::covered_error`].
+    /// This method doesn't check [`Outcome::covered_error`].
     pub fn is_unconditional_permit(&self) -> bool {
         self.decision == Decision::Permit && self.obligations.is_empty()
     }
@@ -263,11 +264,12 @@ impl Response {
     }
 }
 
-/// The longest document that a response is written as, in bytes. A short
-/// request may ask for many results that each repeat what is long.
+/// Maximum length of a response document, in bytes. A short request can ask for
+/// many results that each repeat the same long data.
 const LONGEST: usize = 16 << 20;
 
-/// A document in the making, which takes no more once it is too long.
+/// Collects the text of a document. If the document becomes too long, further
+/// text is ignored.
 #[derive(Default)]
 pub(crate) struct Writer {
     text: String,
@@ -311,13 +313,14 @@ fn attribute(name: &str, value: &str, out: &mut Writer) {
 }
 
 fn write_result(result: &Outcome, out: &mut Writer) {
-    // Writing to a String cannot fail.
+    // Writing to a `Writer` never returns an error.
     let _ = write!(out, "  <Result>\n    <Decision>{}</Decision>\n    <Status><StatusCode", result.decision.name());
     attribute("Value", result.status.code.uri(), out);
     out.push("/>");
     if !result.status.message.is_empty() {
         out.push("<StatusMessage>");
-        // It is for a person alone, and must not keep the rest from being read.
+        // The message is only for people to read. A character that XML doesn't
+        // allow must not make the rest of the response unreadable.
         let message: String = result
             .status
             .message
@@ -360,8 +363,8 @@ fn write_result(result: &Outcome, out: &mut Writer) {
     out.push("  </Result>\n");
 }
 
-/// Writes the type, what else the value needs, and its text, up to but
-/// without the closing tag.
+/// Writes the data type, any other attributes that the value needs, and its
+/// text. Doesn't write the closing tag.
 fn write_value(value: &Value, out: &mut Writer) {
     attribute("DataType", value.data_type().uri(), out);
     if let Value::XPathExpression(path) = value {

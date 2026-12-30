@@ -46,8 +46,9 @@ pub enum DataType {
     Custom(CustomType),
 }
 
-/// Each built-in type with its identifier and its short name, which is also
-/// how the functions of A.3 name it (`string-equal`, `date-bag`).
+/// Each built-in type with its identifier and its short name. The functions of
+/// core spec A.3 use the short name in their identifiers (`string-equal`,
+/// `date-bag`).
 const TYPES: [(DataType, &str, &str); 17] = {
     const fn entry(data: DataType) -> (DataType, &'static str, &'static str) {
         match data.names() {
@@ -76,7 +77,8 @@ const TYPES: [(DataType, &str, &str); 17] = {
     ]
 };
 
-// Every value, and every step of an evaluation, hands some of these on.
+// Values and evaluation steps copy data types all the time, so a `DataType`
+// must stay small.
 const _: () = assert!(size_of::<DataType>() <= 4);
 
 impl DataType {
@@ -89,7 +91,8 @@ impl DataType {
         DataType::Custom(CustomType::of::<T>())
     }
 
-    /// The identifier and the short name of a built-in type.
+    /// Returns the identifier and the short name of a built-in type, or the
+    /// custom type as an error.
     const fn names(self) -> Result<(&'static str, &'static str), CustomType> {
         Ok(match self {
             DataType::String => ("http://www.w3.org/2001/XMLSchema#string", "string"),

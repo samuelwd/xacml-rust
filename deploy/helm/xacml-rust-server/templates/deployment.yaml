@@ -29,7 +29,7 @@ spec:
       {{- if or $values.podAnnotations $values.audit.config }}
       annotations:
         {{- if $values.audit.config }}
-        # The server reads it when it starts, so a change needs new pods.
+        # The server reads the file only when it starts, so a change needs new pods.
         checksum/audit: {{ toJson $values.audit.config | sha256sum }}
         {{- end }}
         {{- with $values.podAnnotations }}
@@ -50,10 +50,10 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        # Can read the mounted Secrets.
+        # This group can read the mounted Secrets.
         fsGroup: 65532
-        # Otherwise the group can write the files of a volume that is mounted again, and the server
-        # refuses its audit log and spools there.
+        # Otherwise, the group can write the files of a volume that is mounted again, and the server
+        # then refuses its audit log and spools there.
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
@@ -114,9 +114,9 @@ spec:
             - name: admin
               containerPort: 8181
             {{- end }}
-          # These ask the admin listener, also if it's only on the loopback address of the pod.
-          # With on_full "stop" in the audit log, a receiver that is down makes the pod not ready,
-          # and never restarts it.
+          # The probes connect to the admin listener, even if it only listens on the loopback
+          # address of the pod. With on_full "stop" in the audit log, a receiver that is down makes
+          # the pod not ready (with a spool, only once the spool is full), but never restarts it.
           startupProbe:
             exec:
               command: [/xacml-rust-server, --health-check, live]
@@ -142,7 +142,7 @@ spec:
           resources:
             {{- toYaml $values.resources | nindent 12 }}
           volumeMounts:
-            # Whole folders: a file that is mounted with subPath never changes.
+            # Mounts whole folders, because a file that is mounted with subPath is never updated.
             - name: policies
               mountPath: /policies
               readOnly: true
@@ -228,7 +228,8 @@ spec:
         - name: audit-data
           {{- toYaml $values.audit.volume | nindent 10 }}
         {{- else if $auditBytes }}
-        # A pod that writes more is evicted, so this is an eighth more than audit.config allows.
+        # A pod that writes more is evicted, so the limit is an eighth more than audit.config
+        # allows.
         - name: audit-data
           emptyDir:
             sizeLimit: {{ $auditBytes }}

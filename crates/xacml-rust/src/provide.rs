@@ -1,8 +1,9 @@
-//! Policies that are fetched while others load.
+//! Fetches policies from a provider during a load.
 //!
-//! All of them are fetched before any is loaded. From then on they are like
-//! those that were added with `reference`, so a reference means the same with
-//! either, and a circle is found in the same way.
+//! All policies are fetched before any policy is loaded. The roots are then
+//! treated like those that were added with `root`, and the other policies like
+//! those that were added with `reference`. References therefore work in the
+//! same way for both, and circular references are found in the same way.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -15,10 +16,11 @@ use crate::load::{Accepted, Source, policy_name, read_reference, version, versio
 use crate::text::Text;
 use crate::xml::{Limits, attribute, fail, label, name, parse};
 
-/// The most references that a provider is asked for in one build, with the
-/// roots that it gives.
+/// Maximum number of policies in one build that a provider returns as roots or
+/// is asked for, together. A request for a policy counts even if the provider
+/// doesn't have it.
 pub(crate) const MOST_ASKED: usize = 10_000;
-/// The most bytes of all documents that it gives in one build.
+/// Maximum size in bytes of all documents that a provider returns in one build.
 pub(crate) const MOST_BYTES: usize = 256 << 20;
 
 /// Supplies policies while they load, for example from a database or a policy
@@ -30,10 +32,10 @@ pub(crate) const MOST_BYTES: usize = 256 << 20;
 /// [`PdpBuilder::build`](crate::PdpBuilder::build) calls
 /// [`roots`](PolicyProvider::roots) once, and then
 /// [`policy`](PolicyProvider::policy) once for each different reference in the
-/// loaded documents, including the documents that `policy` returned. The policies
-/// are checked in the same way as those added with
-/// [`PdpBuilder::reference`](crate::PdpBuilder::reference). An evaluation never
-/// calls the provider.
+/// loaded documents, including the documents that `policy` returned. It doesn't
+/// ask for a policy whose ID was added with
+/// [`PdpBuilder::reference`](crate::PdpBuilder::reference). All policies are
+/// checked in the same way as those. An evaluation never calls the provider.
 ///
 /// The calls block the build, and their time isn't limited. Set a timeout in your
 /// implementation.
@@ -197,8 +199,8 @@ impl PolicyReference {
         }
     }
 
-    /// What errors call a document that has no source of its own. A document may
-    /// have an identifier of any length.
+    /// Returns the name that errors use for a document without a source. The ID
+    /// is shortened, because it can have any length.
     fn describe(&self) -> Text {
         const LONGEST: usize = 100;
         let id: String = self.id.chars().take(LONGEST).collect();
@@ -210,7 +212,7 @@ fn kind(is_set: bool) -> &'static str {
     if is_set { "PolicySet" } else { "Policy" }
 }
 
-/// For messages: with the patterns of the versions.
+/// The text for messages, which includes the version patterns.
 impl fmt::Display for PolicyReference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {}", kind(self.is_set), quoted(&self.id))?;
@@ -269,20 +271,21 @@ impl From<&str> for ProvidedPolicy {
     }
 }
 
-/// Where what is fetched stays. Each place is filled once.
+/// Holds the fetched texts and the parsed documents. Each cell is filled once.
 pub(crate) type Shelves<'d, 't> = (&'t [OnceCell<ProvidedPolicy>], &'d [OnceCell<Document<'t>>]);
 
 struct Fetched<'d, 't> {
     limits: &'d Limits,
     shelves: Shelves<'d, 't>,
-    /// How many places are filled.
+    /// The number of documents that are stored, each with its text and its
+    /// parsed form.
     count: usize,
     asked: usize,
     bytes_left: usize,
 }
 
 impl<'d, 't: 'd> Fetched<'d, 't> {
-    /// Counts a reference that is asked for, or a root.
+    /// Counts a root, or a reference that the provider is asked for.
     fn ask(&mut self) -> Result<(), LoadError> {
         self.asked += 1;
         if self.asked > MOST_ASKED {
@@ -292,8 +295,8 @@ impl<'d, 't: 'd> Fetched<'d, 't> {
         Ok(())
     }
 
-    /// Keeps a document and parses it. It is called what the provider says, or
-    /// else `name`.
+    /// Stores a document and parses it. Errors use the source that the provider
+    /// gave for the document, or else `name`.
     fn put(&mut self, policy: ProvidedPolicy, name: impl FnOnce() -> Text) -> Result<Source<'d>, LoadError> {
         let from = PolicyDocument::Provided(policy.source.clone().unwrap_or_else(name));
         let Some(left) = self.bytes_left.checked_sub(policy.xml.len()) else {
@@ -301,7 +304,8 @@ impl<'d, 't: 'd> Fetched<'d, 't> {
             return Err(LoadError::new(LoadErrorKind::Limit, message).within(from));
         };
         self.bytes_left = left;
-        // There is a place for each that was asked for, and it is free.
+        // There is one cell for each policy that can be asked for, so this one
+        // is free.
         let (texts, documents) = self.shelves;
         let text = &texts[self.count].get_or_init(|| policy).xml;
         let document = parse(text, self.limits).map_err(|error| error.within(from.clone()))?;
@@ -315,10 +319,12 @@ fn failed(error: &LookupError) -> String {
     format!("the policy provider failed: {error}")
 }
 
-/// Adds the provider's roots, and to the library all that the documents refer to
-/// and it does not hold (core spec 5.10, 5.11). Whatever goes wrong with the
-/// provider is an error here: which policy is missing is then not known, so no
-/// reference may pass for a broken one (7.15).
+/// Adds the roots of the provider. Also adds to the library every policy that a
+/// document refers to and that the library doesn't have (core spec 5.10, 5.11).
+///
+/// Every failure of the provider is an error. It's then unknown whether a
+/// policy exists, so the reference must not be treated as one that can't be
+/// resolved (7.15).
 pub(crate) fn gather<'d, 't: 'd>(
     provider: &dyn PolicyProvider,
     limits: &'d Limits,
@@ -327,8 +333,8 @@ pub(crate) fn gather<'d, 't: 'd>(
     library: &mut Vec<Source<'d>>,
 ) -> Result<(), LoadError> {
     let mut fetched = Fetched { limits, shelves, count: 0, asked: 0, bytes_left: MOST_BYTES };
-    // An identifier that was added by hand belongs to those documents alone.
-    // Another source could otherwise put a newer version in place of one.
+    // An ID that was added with `reference` only resolves to those documents.
+    // Otherwise, the provider could replace one of them with a newer version.
     let mut given = HashSet::new();
     for source in &*library {
         let name = policy_name(source.document.root_element()).map_err(|error| error.within(source.from.clone()))?;
@@ -341,15 +347,15 @@ pub(crate) fn gather<'d, 't: 'd>(
     }
 
     let mut asked: HashSet<PolicyReference> = HashSet::new();
-    // Where in the library each policy of the provider is, by its version's
-    // numbers, for 1.0 and 01.0 are one version (5.12).
+    // The index in the library of each policy from the provider. The key has
+    // the version as numbers, because 1.0 and 01.0 are the same version (5.12).
     let mut known: HashMap<(bool, Text, Vec<u64>), usize> = HashMap::new();
     let mut to_read: Vec<Source<'d>> = roots.iter().chain(&*library).cloned().collect();
     let mut at = 0;
     while let Some(source) = to_read.get(at).cloned() {
         at += 1;
-        // In the order that they are loaded in. After one that cannot be read
-        // the document is refused, so there is no use for what else it refers to.
+        // If a reference is invalid, the document is refused later, so its
+        // remaining references aren't needed.
         for node in source.document.descendants().filter(Node::is_element) {
             let is_set = match label(node) {
                 "PolicyIdReference" => false,
@@ -399,7 +405,8 @@ pub(crate) fn gather<'d, 't: 'd>(
 mod tests {
     use super::*;
 
-    /// The limit of all documents together, which are too long to test it by.
+    /// Tests the limit for all documents together with a small limit, because
+    /// the real one would need very long documents.
     #[test]
     fn all_documents_have_one_limit_of_bytes() {
         let limits = Limits::policies();

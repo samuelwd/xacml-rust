@@ -1,4 +1,4 @@
-//! Files that only their owner can read.
+//! Files that only their owner can write.
 
 #[cfg(test)]
 pub(crate) mod faults;
@@ -9,8 +9,8 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-/// A file that this crate writes. The tests in this crate can give it a disk that
-/// is full or broken.
+/// A file that this crate writes. The crate's own tests can simulate a full or broken disk
+/// for it.
 #[derive(Debug)]
 pub(crate) struct DiskFile {
     file: File,
@@ -32,16 +32,18 @@ impl DiskFile {
         Ok(self.file.metadata()?.len())
     }
 
-    /// The oldest time that is known of it. A copy that was put in its place is younger, and
-    /// some file systems know only when it was written last.
+    /// Returns the earlier of the creation and modification times. A copy that replaced the
+    /// file has a newer creation time, and some file systems only store the modification
+    /// time.
     pub fn began(&self) -> Option<std::time::SystemTime> {
         let found = self.file.metadata().ok()?;
         let times = [found.created().ok(), found.modified().ok()];
         times.into_iter().flatten().min()
     }
 
-    /// Makes the file shorter. It's never made longer, as that would fill it with
-    /// zeros where somebody else had emptied it.
+    /// Shortens the file to `len` bytes. If the file is already shorter, for example because
+    /// somebody else emptied it, returns an error, because extending it would fill it with
+    /// zeros.
     pub fn cut_to(&self, len: u64) -> io::Result<()> {
         #[cfg(test)]
         if let Some(faults) = &self.faults {
@@ -54,7 +56,7 @@ impl DiskFile {
         }
     }
 
-    /// Has the disk keep the content (`fdatasync`).
+    /// Writes the content to the disk (`fdatasync`).
     pub fn sync(&self) -> io::Result<()> {
         #[cfg(test)]
         if let Some(faults) = &self.faults {
@@ -63,7 +65,8 @@ impl DiskFile {
         self.file.sync_data()
     }
 
-    /// Whether the path still names this file.
+    /// Returns whether the path still names this file. Except on Unix, only compares the lengths.
+    /// Returns `false` if the metadata of either can't be read.
     pub fn is_at(&self, path: &Path) -> bool {
         let (Ok(own), Ok(there)) = (self.file.metadata(), fs::symlink_metadata(path)) else {
             return false;
@@ -79,7 +82,8 @@ impl DiskFile {
         }
     }
 
-    /// Whether no name leads to the file any more, so that it's gone once it's closed.
+    /// Returns whether the file has no name any more, so that its content is lost once the file is
+    /// closed. Except on Unix, always returns `false`.
     pub fn is_removed(&self) -> bool {
         #[cfg(unix)]
         {
@@ -92,7 +96,8 @@ impl DiskFile {
         }
     }
 
-    /// Writes as much as it can: how many bytes, and the error that stopped it.
+    /// Writes as many bytes as possible. Returns their number, and the error that stopped
+    /// the write.
     pub fn write_most(&mut self, bytes: &[u8]) -> (usize, io::Result<()>) {
         let mut written = 0;
         while written < bytes.len() {
@@ -138,7 +143,7 @@ impl Seek for DiskFile {
     }
 }
 
-/// The path with more at the end of its name.
+/// Appends text to the last component of the path.
 pub(crate) fn beside(path: &Path, more: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(more);
@@ -150,8 +155,8 @@ fn options() -> OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        // A symbolic link is refused as the file is opened, so that nobody who can
-        // write in the folder can have the log written elsewhere.
+        // Opening a symbolic link fails. Otherwise, a user who can write in the folder could
+        // redirect the log to another file.
         options
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
@@ -163,21 +168,22 @@ fn refused(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
-/// The user that owns the files that this process makes (Linux's `fsuid`), or `None`
-/// where that isn't known.
+/// Returns the user that owns the files that this process creates (Linux's `fsuid`), or
+/// `None` if it isn't known.
 #[cfg(unix)]
 fn own_user() -> Option<u32> {
-    // In a process with capabilities of its file, `/proc/self` belongs to root, so its user
-    // isn't asked for.
+    // The owner of `/proc/self` isn't used, because it's root for a process whose program
+    // file has capabilities.
     let status = fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
     line.split_ascii_whitespace().nth(3)?.parse().ok()
 }
 
-/// Opens or creates a regular file for its owner. One that others can write is
-/// refused, as nothing in it could be relied on, and one that everybody can read.
-/// So is one of another user, who could change that at any time, and one that has a
-/// second name, which can lead to a file that somebody else chose.
+/// Opens a regular file, or creates it with mode 600. An existing file keeps its mode.
+///
+/// On Unix, it refuses a file that somebody else could have changed or redirected: one that its
+/// group or others can write, one that belongs to another user (if the process's own user is
+/// known), and one with a second hard link. It also refuses a file that everybody can read.
 pub(crate) fn open(path: &Path, append: bool) -> io::Result<DiskFile> {
     let mut options = options();
     options.read(true).create(true);
@@ -189,13 +195,13 @@ pub(crate) fn open(path: &Path, append: bool) -> io::Result<DiskFile> {
     own(options.open(path)?, path)
 }
 
-/// The same for a file that is there: it isn't created.
+/// Works like [`open`], but only reads, and doesn't create a missing file.
 #[cfg(feature = "forward")]
 pub(crate) fn open_there(path: &Path) -> io::Result<DiskFile> {
     own(options().read(true).open(path)?, path)
 }
 
-/// Checks that nobody else can have a hand in a file.
+/// Checks the owner, hard links, and mode of an open file. See [`open`].
 fn own(file: File, path: &Path) -> io::Result<DiskFile> {
     let found = file.metadata()?;
     if !found.is_file() {
@@ -214,7 +220,7 @@ fn own(file: File, path: &Path) -> io::Result<DiskFile> {
         if mode & 0o022 != 0 {
             return Err(refused("its group or others can write it"));
         }
-        // Its group may read it: that's how a collector gets at it.
+        // The group may read the file, so that a log collector can read it.
         if mode & 0o005 != 0 {
             return Err(refused("others than its owner and group can read it"));
         }
@@ -222,7 +228,8 @@ fn own(file: File, path: &Path) -> io::Result<DiskFile> {
     Ok(DiskFile::new(file, path))
 }
 
-/// Opens a file that is there, only to read it.
+/// Opens an existing regular file for reading, without checking its owner or mode. On Unix, a path
+/// that ends in a symbolic link is refused.
 pub(crate) fn open_to_read(path: &Path) -> io::Result<DiskFile> {
     let file = options().read(true).open(path)?;
     if file.metadata()?.is_file() {
@@ -232,8 +239,8 @@ pub(crate) fn open_to_read(path: &Path) -> io::Result<DiskFile> {
     }
 }
 
-/// Opens a file that somebody named to be read, a pipe or a device excepted, which could
-/// keep the reader waiting for good.
+/// Opens a file whose path the user gave, for reading. A pipe or device is refused, because
+/// reading it could block forever.
 pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -250,15 +257,15 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Creates a file that isn't there yet.
+/// Creates a file, or fails if the path exists.
 pub(crate) fn create(path: &Path) -> io::Result<DiskFile> {
     let mut options = options();
     options.read(true).append(true).create_new(true);
     Ok(DiskFile::new(options.open(path)?, path))
 }
 
-/// Creates a file under the first name that is free: the path itself, then with
-/// `.1`, `.2`, and so on.
+/// Creates a file under the first free name: the path itself, or the path with `.1`, `.2`,
+/// and so on appended.
 pub(crate) fn create_beside(path: &Path) -> io::Result<(DiskFile, PathBuf)> {
     for number in 0..1000 {
         let name = if number == 0 {
@@ -274,8 +281,8 @@ pub(crate) fn create_beside(path: &Path) -> io::Result<(DiskFile, PathBuf)> {
     Err(io::Error::from(io::ErrorKind::AlreadyExists))
 }
 
-/// Puts a file in place of the one that's there, in one step. With `sync`, the disk
-/// has the new one before the old one goes.
+/// Replaces the file atomically with a rename. With `sync`, the new content is on the disk
+/// before the rename.
 #[cfg(feature = "forward")]
 pub(crate) fn replace(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     let new = beside(path, ".new");
@@ -288,7 +295,7 @@ pub(crate) fn replace(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     fs::rename(new, path)
 }
 
-/// Creates a folder for its owner, if it isn't there.
+/// Creates a folder with mode 700, if it doesn't exist.
 #[cfg(feature = "forward")]
 pub(crate) fn folder(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()) {
@@ -303,20 +310,22 @@ pub(crate) fn folder(path: &Path) -> io::Result<()> {
     builder.recursive(true).create(path)
 }
 
-/// The lock of a file or spool, until it's dropped.
+/// The lock of a file or spool. It's released on drop.
 pub(crate) struct Lock(File);
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        // To close the file isn't enough. A child process that another thread starts has a
-        // copy of it until it runs its program, and the copy holds the lock.
+        // Unlocks explicitly, because closing the file isn't enough: a child process that
+        // another thread starts holds a copy of the file, and so the lock, until it runs its
+        // program.
         let _ = self.0.unlock();
     }
 }
 
-/// Holds `<path>.lock` as long as the result lives. A second writer gets an error.
+/// Locks `<path>.lock` until the result is dropped. Returns an error if another process
+/// holds the lock.
 ///
-/// On a file system without locks nothing holds a second writer back.
+/// On a file system without locks, it succeeds without protection against a second writer.
 pub(crate) fn lock(path: &Path) -> io::Result<Lock> {
     let file = open(&beside(path, ".lock"), false)?.file;
     match file.try_lock() {
@@ -332,7 +341,7 @@ pub(crate) fn lock(path: &Path) -> io::Result<Lock> {
     }
 }
 
-/// Has the disk keep the names in the folder of `path`.
+/// Writes the names in the folder of `path` to the disk (`fsync` of the folder).
 pub(crate) fn sync_folder(path: &Path) -> io::Result<()> {
     let folder = match path.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
@@ -342,7 +351,7 @@ pub(crate) fn sync_folder(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     match File::open(folder)?.sync_all() {
-        // Some network file systems have no such call for a folder.
+        // Some network file systems don't support `fsync` for a folder.
         Err(error)
             if matches!(
                 error.kind(),

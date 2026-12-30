@@ -1,12 +1,13 @@
-//! Cases of other projects' test suites, apart from our own in `tests/it`.
+//! Test cases from other projects. The crate's own tests are in `tests/it`.
 //!
-//! Each file names its source, commit, and licence; `NOTICE` has them together. A
-//! test's name is the case's own wording. Where this crate does something else on
-//! purpose, the case is kept with what happens here, and says `Differs:` and why.
-//! Where a case can't be put to this crate, the file's head says so.
+//! Each file names its source, commit, and license (those of `axonops` are in its
+//! `mod.rs`), and `NOTICE` lists all of them. Most tests are named after the original
+//! case. If this crate behaves differently on purpose, the case is kept with this
+//! crate's result, and a comment that begins with `Differs:` gives the difference. The
+//! head of each file names the cases that can't be applied to this crate.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
-// What only the tests of TLS and HTTP use.
+// Some imports are only used by tests of TLS and HTTP.
 #![cfg_attr(not(feature = "http"), allow(unused_imports))]
 
 mod axonops;

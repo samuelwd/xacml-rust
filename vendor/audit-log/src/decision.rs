@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::catalog::{Category, EventType, Field, Severity};
 use crate::{Event, Outcome, Party, Text};
 
-/// What was decided.
+/// The result of a decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Effect {
@@ -23,7 +23,7 @@ pub enum Effect {
     Indeterminate,
     /// The rule has no value (Rego's undefined).
     Undefined,
-    /// A value that is neither yes nor no, for example a list of roles.
+    /// A value that means neither permit nor deny, for example a list of roles.
     Other,
 }
 
@@ -40,18 +40,19 @@ impl Effect {
     }
 }
 
-/// Data of a request that only some configurations write: the input of a Rego
-/// query, the attributes of an XACML request.
+/// Data of a request that is only written if the settings allow it: the input of a Rego query, or
+/// the attributes of an XACML request.
 ///
-/// The logger calls [`to_json`](Document::to_json) on its own thread, and only if
-/// the operator lists a path in it. If it panics, the record is written without the
-/// data, and names it in `cut`. Implement it for a type that is cheap to
-/// clone or to share, so that the decision path copies nothing.
+/// The logger calls [`to_json`](Document::to_json) on its own thread, and only if the operator
+/// lists a path in the data. If it panics, the record is written without the data, and names it in
+/// `cut`. Implement this trait for a type that is cheap to clone or to share, so that nothing is
+/// copied while a decision is made.
 pub trait Document: Send + Sync {
-    /// The data as JSON.
+    /// Returns the data as JSON.
     fn to_json(&self) -> Value;
 
-    /// Roughly the bytes that it holds in memory, for the limit on what waits.
+    /// Returns roughly how many bytes the data uses in memory. The size counts toward the limit of
+    /// the queue.
     fn size(&self) -> usize;
 }
 
@@ -82,16 +83,17 @@ pub struct Decision {
     pub(crate) steps: Option<u64>,
     pub(crate) input: Option<Arc<dyn Document>>,
     pub(crate) result: Option<Arc<dyn Document>>,
-    /// Places that the application took out or replaced, and how many more there were.
+    /// Places that the application removed (`erased`) or replaced (`masked`), and how many more
+    /// there were.
     pub(crate) erased: (Vec<Text>, usize),
     pub(crate) masked: (Vec<Text>, usize),
-    /// Places of which some were left out, as there were too many.
+    /// Lists from which items were left out because there were too many, as paths in the record.
     pub(crate) over: Vec<&'static str>,
 }
 
 /// The most policies, revisions, reasons, and obligations in a record.
 const MOST: usize = 32;
-/// The longest place that a record names.
+/// The longest path of a place that a record names, in bytes.
 const LONGEST_PLACE: usize = 1024;
 
 fn push<T>(list: &mut Vec<T>, item: T, over: &mut Vec<&'static str>, place: &'static str) {
@@ -107,7 +109,7 @@ fn remember(places: &mut (Vec<Text>, usize), place: Text) {
 }
 
 impl Decision {
-    /// A decision with this effect.
+    /// Creates a decision with this effect.
     pub fn new(effect: Effect) -> Self {
         Decision {
             effect,
@@ -129,37 +131,37 @@ impl Decision {
         }
     }
 
-    /// Sets who wants to do it. Written only if the operator lists
-    /// `/decision/subject` or a path below it.
+    /// Sets who wants to act. The subject is only written if a path in the privacy settings covers
+    /// `/decision/subject` or a part of it.
     pub fn subject(mut self, subject: Party) -> Self {
         self.subject = Some(subject);
         self
     }
 
-    /// Sets what they want to do. Written only if the operator lists
+    /// Sets the requested action. It's only written if a path in the privacy settings covers
     /// `/decision/action`.
     pub fn action(mut self, action: impl Into<Text>) -> Self {
         self.action = Some(action.into());
         self
     }
 
-    /// Sets what they want to do it to. Written only if the operator lists
-    /// `/decision/resource` or a path below it.
+    /// Sets what the action applies to. The resource is only written if a path in the privacy
+    /// settings covers `/decision/resource` or a part of it.
     pub fn resource(mut self, resource: Party) -> Self {
         self.resource = Some(resource);
         self
     }
 
-    /// Sets what was asked: the path of a rule in Rego (`app/authz/allow`), or
-    /// the ID of the root policy.
+    /// Sets what was evaluated: the path of a rule in Rego (`app/authz/allow`), or the ID of the
+    /// root policy.
     pub fn path(mut self, path: impl Into<Text>) -> Self {
         self.path = Some(path.into());
         self
     }
 
-    /// Adds a policy that led to the decision, with its version. A record keeps
-    /// the first 32 of these, and of revisions, reasons, and obligations, and names
-    /// the list in its `cut` if there were more.
+    /// Adds a policy that led to the decision, with its version. A record keeps the first 32
+    /// policies, and names the list in its `cut` if there were more. The same limit applies to
+    /// revisions, reasons, and obligations.
     pub fn policy(mut self, id: impl Into<Text>, version: Option<Text>) -> Self {
         push(
             &mut self.policies,
@@ -192,9 +194,8 @@ impl Decision {
         self
     }
 
-    /// Adds the ID of an obligation that came with the decision: whoever enforces it has to
-    /// fulfill it. Advice, which they may ignore, goes into the detail `advice` of
-    /// [`DECIDED`].
+    /// Adds the ID of an obligation that came with the decision. Whoever enforces the decision must
+    /// fulfill it. Advice, which may be ignored, goes into the detail `advice` of [`DECIDED`].
     pub fn obligation(mut self, id: impl Into<Text>) -> Self {
         push(
             &mut self.obligations,
@@ -211,41 +212,42 @@ impl Decision {
         self
     }
 
-    /// Sets the steps of the evaluation.
+    /// Sets how many steps the evaluation took.
     pub fn steps(mut self, steps: u64) -> Self {
         self.steps = Some(steps);
         self
     }
 
-    /// Sets the input of a query or the attributes of a request. Written only
-    /// where the operator lists `/decision/input` or a path below it.
+    /// Sets the input of a query or the attributes of a request. They're only written if a path in
+    /// the privacy settings covers `/decision/input` or a part of it.
     pub fn input(mut self, input: Arc<dyn Document>) -> Self {
         self.input = Some(input);
         self
     }
 
-    /// Sets the whole result, if the effect doesn't say it all. Written only
-    /// where the operator lists `/decision/result` or a path below it.
+    /// Sets the whole result, if the effect doesn't fully describe it. The result is only written
+    /// if a path in the privacy settings covers `/decision/result` or a part of it.
     pub fn result(mut self, result: Arc<dyn Document>) -> Self {
         self.result = Some(result);
         self
     }
 
-    /// Names a place in the input or the result that the application took out before it gave
-    /// them to the log, such as `/decision/input/user/email`: a JSON Pointer (RFC 6901) into
-    /// the record, never the value. The record has it in `withheld`, and OPA's event in
+    /// Names a place in the input or the result that the application removed before it passed them
+    /// to the log, such as `/decision/input/user/email`. This is a JSON Pointer (RFC 6901) into the
+    /// record, never the value. The record lists the place in `withheld`, and OPA's event in
     /// `erased`.
     ///
-    /// A place is named only if the operator's settings allow what is there. Otherwise
-    /// `withheld` has `/decision/input` or `/decision/result`. A decision keeps 32 places, and
-    /// counts the others and each text that isn't such a place.
+    /// A place is only named if the operator's settings allow its value. Otherwise, `withheld` has
+    /// `/decision/input` or `/decision/result`. A decision keeps up to 32 erased and 32 masked
+    /// places, each of at most 1024 bytes. Further places, longer ones, and texts that aren't such
+    /// a path are only counted.
     pub fn erased(mut self, place: impl Into<Text>) -> Self {
         remember(&mut self.erased, place.into());
         self
     }
 
-    /// Names a place whose value the application replaced. As [`erased`](Self::erased), but
-    /// in `masked`.
+    /// Names a place whose value the application replaced. It works like [`erased`](Self::erased),
+    /// but the record lists the place in `masked`.
     pub fn masked(mut self, place: impl Into<Text>) -> Self {
         remember(&mut self.masked, place.into());
         self
@@ -286,7 +288,7 @@ impl Decision {
 }
 
 impl fmt::Debug for Decision {
-    /// The effect alone: the rest hasn't been through the privacy settings.
+    /// Shows only the effect, because the privacy settings haven't been applied to the rest.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Decision")
             .field("effect", &self.effect)
@@ -295,9 +297,9 @@ impl fmt::Debug for Decision {
 }
 
 impl Event {
-    /// An authorization decision, of the type [`DECIDED`]. The outcome is
-    /// [`Outcome::Failure`] for [`Effect::Indeterminate`] and otherwise
-    /// [`Outcome::Success`], as a refusal is a decision that was made.
+    /// Creates an event of the type [`DECIDED`] for an authorization decision. The outcome is
+    /// [`Outcome::Failure`] for [`Effect::Indeterminate`], and [`Outcome::Success`] for every
+    /// other effect, because a denial is also a decision that was made.
     ///
     /// ```
     /// use audit_log::{Decision, Effect, Event, Party};
@@ -323,11 +325,12 @@ impl Event {
 
 /// The type of [`Event::decision`]. Details:
 ///
-/// - `decision_id`: the ID that the server gave its answer. All records of a batch have it.
-/// - `index`: the place in the batch, from 0.
-/// - `answer`: `true` or `false`, what the caller was told. It can differ from the effect: a
-///   permit with an obligation that the answer can't express is answered `false`. The formats
-///   for a SIEM say `allowed` or `denied` by it, if it's there.
+/// - `decision_id`: the ID that the server gave its answer. All records of a batch have the
+///   same ID.
+/// - `index`: the position in the batch, from 0.
+/// - `answer`: `true` or `false`, as the caller was told. It can differ from the effect: a
+///   permit with an obligation that the answer can't express is answered with `false`. If
+///   this detail is present, the formats for a SIEM derive `allowed` or `denied` from it.
 /// - `advice`: the IDs of the advice that came with the decision, 32 at most.
 pub const DECIDED: &str = "access.request.decide";
 /// The server started. Details: `version`, `settings`.
@@ -346,8 +349,8 @@ pub const DATA_CHANGED: &str = "policy.data.update";
 /// A caller was refused before any decision. Use [`Event::repeats`].
 pub const CALLER_REFUSED: &str = "access.caller.refuse";
 
-/// The types of events of a server that makes decisions, for its catalog: one
-/// for each constant in this crate, such as [`DECIDED`] and [`LOADED`].
+/// Returns the types of events for the catalog of a server that makes decisions: one for each
+/// constant in this crate, such as [`DECIDED`] and [`LOADED`].
 #[must_use]
 pub fn decision_server_events() -> Vec<EventType> {
     vec![

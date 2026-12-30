@@ -1,11 +1,10 @@
-//! Bulk requests that Elasticsearch takes in part, from falcosidekick,
+//! Bulk requests that Elasticsearch accepts in part, from falcosidekick,
 //! <https://github.com/falcosecurity/falcosidekick>, commit
-//! 84c0f1da4ef33a2f14f42cc8bf7450297927043d,
-//! `internal/outputs/elasticsearch/bulk_test.go` and `output_test.go`. Copyright (C) 2026
-//! The Falco Authors, Apache License 2.0.
+//! 84c0f1da4ef33a2f14f42cc8bf7450297927043d, `internal/outputs/elasticsearch/bulk_test.go`
+//! and `output_test.go`. Copyright (C) 2026 The Falco Authors, Apache License 2.0.
 //!
-//! Not taken over: dated indexes, pipelines, and flattened fields, as this crate writes to
-//! a data stream; the health check; and basic authentication beside an API key.
+//! Not ported: dated indexes, pipelines, and flattened fields, because this crate writes
+//! to a data stream; the health check; and basic authentication in addition to an API key.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -22,7 +21,7 @@ fn start(server: &Http, records: usize) -> AuditLog {
         Elasticsearch::new(Endpoint::new(server.url("http"))).data_stream("logs-falco-default"),
     );
     let short = Duration::from_millis(5);
-    // A batch goes out when it has all the records.
+    // A batch is sent once it has all records.
     let to = to.batch(records, 1 << 20).linger(LONG).retry(short, short);
     AuditLog::builder(Service::new("doors", "1"))
         .catalog(catalog())
@@ -35,7 +34,7 @@ fn give(log: &AuditLog, records: usize) {
     (0..records).for_each(|number| assert!(log.logger().record(event(number as i64)).is_ok()));
 }
 
-/// The ID and the document of each action.
+/// Returns the ID and the document of each action.
 fn actions(request: &Request) -> Vec<(String, Value)> {
     let lines: Vec<Value> = request
         .body
@@ -58,8 +57,8 @@ fn created(request: &Request) -> Reply {
     ok(json!({"errors": false, "items": items}))
 }
 
-/// What an answer means: the places of the records that are refused, and of those that are
-/// sent again.
+/// Sends records to a server that gives this answer first. Returns how many records are
+/// refused, and the positions of those that are sent again.
 fn parse(body: &'static str, records: usize) -> (u64, Vec<usize>) {
     let server = Http::new(None, move |number, request| {
         if number == 0 {
@@ -88,7 +87,7 @@ fn parse(body: &'static str, records: usize) -> (u64, Vec<usize>) {
     let again = seen[1..]
         .iter()
         .flat_map(ids)
-        // Without the record that says that some were refused.
+        // Leaves out the drop report, which isn't one of the first records.
         .filter_map(|id| first.iter().position(|one| *one == id))
         .collect();
     (refused, again)
@@ -191,7 +190,7 @@ fn parse_bulk_response_accounts_for_every_item() {
             0,
             &[1],
         ),
-        // Differs: the item says that it was created.
+        // Differs: the item says that the document was created.
         (
             "errors flag hidden",
             "{\"items\":[{\"create\":{\"status\":201}}]}",
@@ -199,7 +198,8 @@ fn parse_bulk_response_accounts_for_every_item() {
             0,
             &[],
         ),
-        // Differs, in both: `errors` is false when every action was done.
+        // Differs in both cases: `errors: false` means that every action succeeded,
+        // whatever `items` has.
         ("missing items", "{\"errors\":false}", 1, 0, &[]),
         ("short items", items!("false", created), 2, 0, &[]),
         ("empty body", "", 1, 0, &[0]),
@@ -207,11 +207,12 @@ fn parse_bulk_response_accounts_for_every_item() {
     for (name, body, records, refused, again) in cases {
         assert_eq!(parse(body, records), (refused, again.to_vec()), "{name}");
     }
-    // One more: fewer items than records, and something went wrong.
+    // An additional case: there are fewer items than records, and an action failed.
     assert_eq!(parse(items!("true", created), 2), (0, vec![0, 1]));
 }
 
-/// Models the action: a second document with the same ID is a conflict.
+/// The server creates documents as Elasticsearch does: a second document with the same ID
+/// is a conflict.
 #[test]
 fn send_batch_retry_indexes_each_event_once() {
     let stored: Arc<Mutex<BTreeMap<String, usize>>> = Arc::default();
@@ -229,7 +230,7 @@ fn send_batch_retry_indexes_each_event_once() {
             json!({"create": {"status": 201}})
         };
         let items: Vec<Value> = actions(request).into_iter().enumerate().map(one).collect();
-        // The whole answer is lost the second time.
+        // The second answer is lost completely.
         if number == 1 {
             Reply::Break
         } else {
@@ -261,7 +262,7 @@ fn send_batch_uses_create_action_and_bulk_body_is_exact_ndjson() {
         .map(|[action, document]| (action, document))
     {
         let document: Value = serde_json::from_str(document).unwrap();
-        // Differs: a part of the document's hash follows the ID.
+        // Differs: the ID is followed by a part of the document's hash.
         let start = format!(
             "{{\"create\":{{\"_id\":\"{}-",
             document["event"]["id"].as_str().unwrap()

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes a CA, a server certificate, and a token, for the examples and tests. Use your own in production.
+# Creates a CA, a server certificate, and a token for the examples and tests. Use your own in production.
 #   sh keys.sh <folder of the server> <folder of the client> <host name>...
 set -eu
 server=$1 client=$2
@@ -24,5 +24,5 @@ echo "app $token" > tokens
 chmod 444 ca.crt tls.crt token tls.key tokens
 cp ca.crt token "$client/"
 cp tls.crt tls.key "$server/"
-# The last one, because it marks that all are there.
+# Copied last, because the file tokens shows that all files are there.
 cp tokens "$server/"

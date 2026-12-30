@@ -1,5 +1,5 @@
-//! The quick ways of searching a bag, held to reading through it with the
-//! type's `equal` and nothing else.
+//! Compares the optimized searches of a bag with a simple search that only uses
+//! the type's `equal`.
 
 use super::*;
 use crate::apply::{Bag, compare_bags, intersection, union};
@@ -10,7 +10,7 @@ use crate::generate::{Random, TEXTS, bag, value};
 
 const SEED: u64 = 20_261_223;
 
-/// The plain way, which the others must agree with.
+/// The simple search, whose result the others must match.
 fn position(value: &Value, bag: &[Value]) -> Option<usize> {
     bag.iter().position(|member| value.same(member))
 }
@@ -19,8 +19,8 @@ fn holds(value: &Value, bag: &[Value]) -> bool {
     position(value, bag).is_some()
 }
 
-/// Two values that are the same hash the same, and none of the texts is by
-/// chance unlike all the others.
+/// Equal values have equal hashes. The test values of each type must include
+/// some that are equal, except for types without an `equal` function.
 #[test]
 fn what_is_the_same_hashes_the_same() {
     let keys = RandomState::new();
@@ -59,8 +59,8 @@ fn an_index_finds_what_reading_through_finds() {
     assert!(found > 10_000 && not_found > 10_000, "{found} {not_found}");
 }
 
-/// What a search counts for, from the bag, the value and the number of the
-/// search in its evaluation.
+/// Returns the expected steps of a search, from the bag, the value, and the
+/// number of the search in its evaluation.
 fn steps(wanted: &Value, bag: &[Value], search: usize) -> u64 {
     let each = 1 + wanted.weight() / 256;
     let steps = if search < usize::from(READ_FIRST) || !is_long(bag) {
@@ -72,8 +72,8 @@ fn steps(wanted: &Value, bag: &[Value], search: usize) -> u64 {
     steps as u64
 }
 
-/// The answers are right, and the steps the same in the first evaluation of
-/// a request and in all the later ones, which find its index made.
+/// Each search must give the expected result and cost the expected number of
+/// steps, whether or not an earlier evaluation built an index.
 #[test]
 fn searches_count_the_same_whatever_was_kept() {
     let mut random = Random(SEED);
@@ -92,7 +92,8 @@ fn searches_count_the_same_whatever_was_kept() {
                 assert_eq!(search.holds(&wanted, &budget), Ok(holds(&wanted, &bag)), "{}", case());
                 assert_eq!(budget.used(), expected, "{}", case());
                 if expected > 0 {
-                    // One step fewer stops it, whatever is kept.
+                    // With one step fewer, the search stops, regardless of what
+                    // was kept.
                     let times = Cell::new(number as u8);
                     let short = Search { bag: &bag, kept: &kept, times: &times };
                     let stopped = short.holds(&wanted, &Budget::new(expected - 1));
@@ -113,14 +114,14 @@ fn bags_compare_as_reading_through_has_it() {
         let mut first = bag(&mut random, data_type, texts);
         let mut second = bag(&mut random, data_type, texts);
         if random.one_in(3) {
-            // Else a long bag is hardly ever within another.
+            // Otherwise, a long bag would hardly ever be a subset of another.
             second.extend(first.iter().rev().cloned());
         }
         if random.one_in(6) {
             first.extend(second.iter().cloned());
         }
         let case = || format!("seed {SEED} round {round}: {first:?} and {second:?}");
-        // The request's own bags come with what was kept of earlier searches.
+        // A bag of the request also has the data kept from earlier searches.
         let kept: [_; 2] = std::array::from_fn(|_| (Searched::default(), Cell::new(random.below(8) as u8)));
         let request = [random.one_in(2), random.one_in(2)];
         let side = |at: usize, values| Bag { values, kept: request[at].then_some((&kept[at].0, &kept[at].1)) };
@@ -134,7 +135,7 @@ fn bags_compare_as_reading_through_has_it() {
             assert_eq!(compare_bags(function, one, other, &budget), Ok(expected), "{function:?} {}", case());
             answers[at + usize::from(expected)] += 1;
         }
-        // Compared as texts, since a NaN does not equal itself.
+        // Compared as texts, because NaN doesn't equal itself.
         let same = |got: Result<Vec<Value>, Failure>, expected: Vec<Value>, what: &str| {
             assert_eq!(format!("{:?}", got.unwrap()), format!("{expected:?}"), "{what} {}", case());
         };
@@ -156,8 +157,8 @@ fn bags_compare_as_reading_through_has_it() {
     assert!(answers.iter().all(|times| *times > 200), "{answers:?}");
 }
 
-/// Values that are never found must not fill the index one after another,
-/// nor many that are the same.
+/// Neither values that are never found nor many equal values may fill one place
+/// of the index after another.
 #[test]
 fn many_of_a_kind_are_as_quick_as_one() {
     for text in ["NaN", "1"] {

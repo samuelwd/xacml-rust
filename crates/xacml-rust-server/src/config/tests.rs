@@ -91,7 +91,7 @@ fn a_file_comes_last() {
     assert!(of(&format!("--policies /p --config {named}"), &[]).is_err());
 }
 
-/// A variable comes before a file, so one in the image would silently win over
+/// The environment takes precedence over a file. A variable in the image would silently override
 /// the file that a user mounts.
 #[test]
 fn the_image_has_its_settings_in_a_file_alone() {
@@ -101,7 +101,7 @@ fn the_image_has_its_settings_in_a_file_alone() {
     let copy = "COPY --from=build /src/crates/xacml-rust-server/image.conf /etc/xacml-rust-server.conf";
     assert!(dockerfile.lines().any(|line| line == copy));
     let mut given = Given::from_file(include_str!("../../image.conf")).unwrap();
-    // It starts only with TLS, or if somebody says that it isn't needed.
+    // The image starts only with TLS, or with a setting that says that TLS isn't needed.
     assert!(super::config(&given).unwrap_err().contains("insecure-listen"));
     given.0.insert("insecure-listen", vec!["true".into()]);
     let config = super::config(&given).unwrap();
@@ -121,7 +121,7 @@ fn one_address_and_one_client_leave_room_for_others() {
     assert_eq!(config(tokens).share(128), 64);
     assert_eq!(config(&format!("{tls} --client-ca /ca")).share(128), 64);
     assert_eq!(config(&format!("{tls} {tokens}")).share(128), 64);
-    // Two of these leave a third for others.
+    // A client can have two of these shares, which leaves a third for others.
     assert_eq!(config(&format!("{tls} {tokens} --client-ca /ca")).share(128), 42);
     assert_eq!(config(tokens).share(1), 1);
 }
@@ -155,12 +155,12 @@ fn what_is_wrong_is_refused() {
         "--policies /p --log-level trace",
         "--policies /p --watch-interval 0",
         "--policies /p --watch-interval=",
-        // Any machine could ask, or reload.
+        // Any machine could ask for decisions, or reload the policies.
         "--policies /p --listen 0.0.0.0:80",
         "--policies /p --listen 10.0.0.1:80 --insecure-admin-listen",
         "--policies /p --admin-listen 0.0.0.0:80 --insecure-listen",
         "--policies /p --admin-listen 0.0.0.0:80 --tls-cert /c --tls-key /k",
-        // Anyone on the way could read a token.
+        // Anyone on the network path could read a token.
         "--policies /p --tokens /t --listen 0.0.0.0:80 --insecure-listen",
         "--policies /p --threads 0",
         "--policies /p --connections 0",
@@ -178,7 +178,7 @@ fn what_is_wrong_is_refused() {
         "--policies /p --request-limits nodes=1,nodes=1000",
         "--policies /p --request-limits nodes=1,",
         "--policies /p --audit-log json --audit-include /decision/input",
-        // They would do nothing.
+        // These settings would have no effect.
         "--policies /p --socket-mode 660",
         "--policies /p --listen unix:/s --admin-listen 127.0.0.1:1 --admin-socket-mode 660",
         "--policies /p --admin-socket-mode 660",
@@ -203,7 +203,8 @@ fn what_is_wrong_is_refused() {
     }
 }
 
-/// It can be a variable without a value in somebody's script, and turn off what protects the server.
+/// An empty value can come from an unset variable in a script. Ignoring it could turn off a setting
+/// that protects the server.
 #[test]
 fn an_empty_value_is_never_no_value() {
     for one in &SETTINGS {
@@ -223,7 +224,8 @@ fn a_setting_with_an_effect_is_taken() {
         "--listen unix:/s --admin-listen 127.0.0.1:1 --allowed-host pdp --socket-mode 660",
         "--admin-listen unix:/s --admin-socket-mode 660 --allowed-host pdp",
         "--connections 6 --connections-per-address 6",
-        // With one root it decides what a request gets that the root isn't for.
+        // With one root policy, this algorithm still determines the decision for requests that the
+        // policy doesn't apply to.
         "--combine deny-unless-permit",
     ] {
         config(&format!("--policies /p {good}"), &[]);
@@ -234,7 +236,7 @@ fn a_setting_with_an_effect_is_taken() {
     }
 }
 
-/// One table in `docs/server.md` has every setting, its variable and its default.
+/// A table in `docs/server.md` must have every setting, its variable, and its default.
 #[test]
 fn the_documentation_lists_every_setting() {
     let document = include_str!("../../../../docs/server.md");
@@ -248,7 +250,7 @@ fn the_documentation_lists_every_setting() {
     }
 }
 
-/// The chart refuses a setting that isn't in its lists, so they must have all of them.
+/// The chart refuses a setting that isn't in its lists, so the lists must be complete.
 #[test]
 fn the_chart_knows_every_setting() {
     let chart = include_str!("../../../../deploy/helm/xacml-rust-server/templates/_helpers.tpl");
@@ -263,13 +265,13 @@ fn the_chart_knows_every_setting() {
     assert_eq!(named.len(), SETTINGS.len() - 2);
 }
 
-/// What a file in `deploy` says after a name, such as `memory: 1Gi`: the last one.
+/// Returns the last value after a name, such as `memory:`, in a file from `deploy`.
 fn said<'t>(text: &'t str, name: &str) -> Option<&'t str> {
     text.lines().rev().find_map(|line| Some(line.trim().strip_prefix(name)?.trim().trim_matches('"')))
 }
 
-/// The settings of a size are the same for the chart and for a container, and what
-/// `docs/server.md` says to plan for them leaves some of its memory for the policies.
+/// The settings for each size must be the same in the chart and for a container. The memory that
+/// `docs/server.md` says to plan for the settings must leave room for the policies.
 #[test]
 fn each_size_has_the_memory_for_its_settings() {
     let chart = include_str!("../../../../deploy/helm/xacml-rust-server/values.yaml");
@@ -285,7 +287,7 @@ fn each_size_has_the_memory_for_its_settings() {
             include_str!("../../../../deploy/helm/xacml-rust-server/sizes/1g.yaml"),
             include_str!("../../../../deploy/sizes/1g.env"),
         ),
-        // The defaults, without files, for 2 CPUs.
+        // The defaults for 2 CPUs, which have no files.
         (2, "threads: 2", "XACML_SERVER_THREADS=2"),
         (
             4,
@@ -299,7 +301,7 @@ fn each_size_has_the_memory_for_its_settings() {
             assert_eq!(said(values, "memory:"), Some(format!("{gib}Gi").as_str()));
             assert_eq!(said(container, "SERVER_MEMORY="), Some(format!("{gib}g").as_str()));
             assert_eq!(said(values, "cpu:"), said(container, "SERVER_CPUS="));
-            // In 1 GiB, the server was killed without it.
+            // Without this variable, the server was killed in a container with 1 GiB.
             let arenas = (gib == 1).then_some("2");
             assert_eq!(said(values, "mallocArenaMax:"), arenas);
             assert_eq!(said(container, "MALLOC_ARENA_MAX="), arenas);
@@ -324,14 +326,16 @@ fn each_size_has_the_memory_for_its_settings() {
         let config = config("--policies /p", &variables);
         let request = config.request_limits.document_bytes;
         let planned = config.connections * (request + (128 << 10) + config.response_bytes)
-            // The limits on nodes and steps set this, not that on bytes.
+            // For each thread. The limits on nodes and steps determine this number, not the limit
+            // on bytes.
             + config.threads * (200 << 20)
-            // The events of the audit log and one destination.
+            // The events of the audit log and of one destination.
             + (64 << 20);
-        // Without the variable, glibc keeps about half as much again.
+        // Without the variable, glibc's allocator keeps about 50% more memory.
         let taken = if said(container, "MALLOC_ARENA_MAX=").is_some() { planned } else { planned / 2 * 3 };
         assert!(taken < gib << 30, "{gib}g: {} MiB", taken >> 20);
-        // Else some get a 503 though each connection has one request.
+        // Otherwise, some requests would get status 503 even if each connection has only one
+        // request.
         assert!(config.queue >= config.connections, "{gib}g");
     }
 }

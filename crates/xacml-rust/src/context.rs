@@ -1,5 +1,5 @@
-//! A request sorted into the slots of a loaded policy, with what else an
-//! evaluation needs: the attribute provider, the clock and the budget.
+//! A request sorted into the slots of a loaded policy, with everything else that
+//! an evaluation needs: the attribute provider, the clock, and the budget.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
@@ -78,27 +78,27 @@ fn now() -> Option<DateTime> {
     told(SystemTime::now())
 }
 
-/// `None` for a clock that is before 1970, or past the years that this engine
-/// holds.
+/// Converts a clock value. Returns `None` for a time before 1970, or after the
+/// last year that this engine supports.
 fn told(clock: SystemTime) -> Option<DateTime> {
     let since = clock.duration_since(UNIX_EPOCH).ok()?;
     DateTime::from_unix(i64::try_from(since.as_secs()).ok()?, since.subsec_nanos())
 }
 
-/// The type, if it is none of these. Kept out of the loop over a request's
-/// attributes, which hardly ever have a type of the program's own.
+/// Returns the type if it isn't one of `types`. This function is separate from
+/// the loop over a request's attributes, because they rarely have a custom type.
 #[inline(never)]
 fn unless_known(types: &[CustomType], custom: CustomType) -> Option<CustomType> {
     (!types.contains(&custom)).then_some(custom)
 }
 
-/// A bag that is not as the request has it.
+/// A bag that isn't exactly one attribute of the request.
 struct Own {
     values: Vec<Value>,
     searched: Searched,
 }
 
-/// What a slot holds that no one attribute of the request does.
+/// The content of a slot that isn't exactly one attribute of the request.
 enum Found {
     Nothing,
     Own(Box<Own>),
@@ -111,46 +111,49 @@ impl Found {
     }
 }
 
-/// A slot's values in one evaluation.
+/// The values of a slot in one evaluation.
 #[derive(Default)]
 struct Filled<'r> {
-    /// The usual case: they are one attribute of the request, not copied.
+    /// The usual case: the values are those of one attribute of the request, and
+    /// aren't copied.
     attribute: Option<&'r Attribute>,
-    /// When the request does not hold them they are looked up when first
-    /// asked for, and stay the same from then on (7.3.5).
+    /// If the request doesn't have the values, they're looked up when first
+    /// needed, and don't change after that (7.3.5).
     other: OnceCell<Found>,
-    /// How often a value was looked for in it.
+    /// The search count used to decide when to index this slot's bag. It
+    /// saturates at 255 and doesn't count searches in plain-bag mode.
     searches: Cell<u8>,
 }
 
-/// What the decisions of one call share.
+/// Data that the decisions of one call share.
 #[derive(Default)]
 pub(crate) struct Call {
-    /// The time, read when a policy first asks for it. It is the same through
-    /// all of the call, as every attribute is (core spec 7.3.5).
+    /// The system time, read on first use and shared by all decisions in the
+    /// call. Other attribute values stay fixed within each decision (core spec
+    /// 7.3.5).
     now: OnceCell<Option<DateTime>>,
-    /// The regular expressions that come from the request.
+    /// Regular expressions compiled during evaluation and cached for this call.
     patterns: OnceCell<Box<RefCell<Patterns>>>,
 }
 
 pub(crate) struct Context<'r> {
     table: &'r AttributeTable,
-    /// One for each slot.
+    /// One item for each slot.
     bags: Vec<Filled<'r>>,
     groups: &'r [Part<'r>],
     provider: Option<&'r dyn AttributeProvider>,
     call: &'r Call,
     pub budget: &'r Budget,
-    /// Whether any attribute asks to be in the result, which few do.
+    /// Whether any request attribute has `IncludeInResult` set, which is rare.
     pub includes_some: bool,
-    /// A type of the program's own that a value of the request has, and that
-    /// this PDP does not know.
+    /// A custom type that a value of the request has, and that this PDP doesn't
+    /// know.
     pub unknown_type: Option<CustomType>,
 }
 
 impl<'r> Filled<'r> {
-    /// Adds the values of one attribute to those of the others. Copying
-    /// values takes steps: many slots may each ask for the same ones.
+    /// Adds the values of one attribute to those already in the slot. Copying
+    /// values takes steps, because many slots may need the same values.
     fn add(&mut self, attribute: &'r Attribute, budget: &Budget) -> Result<(), BudgetExceeded> {
         if self.attribute.is_some() || self.other.get().is_some() {
             budget.steps(attribute.values().len())?;
@@ -187,8 +190,8 @@ impl<'r> Context<'r> {
                     unknown_type = unknown_type.or_else(|| unless_known(types, custom));
                 }
                 let same_id = table.by_id(&attribute.id);
-                // A policy may ask for one identifier in very many categories,
-                // each of which has to be compared.
+                // A policy may use one identifier in many categories, and each category
+                // may have to be compared.
                 budget.steps(same_id.len() * (1 + group.group.category.len() / 256) / 4)?;
                 for wanted in same_id {
                     if wanted.fits(&group.group.category, attribute.data_type(), attribute.issuer.as_ref()) {
@@ -212,29 +215,31 @@ impl<'r> Context<'r> {
         }
     }
 
-    /// The values of a slot; empty when the attribute is missing.
+    /// Returns the values of a slot. The bag is empty if the attribute is
+    /// missing.
     pub fn bag(&self, slot: usize) -> Result<&[Value], Status> {
         self.found(slot).map(|(bag, _)| bag)
     }
 
-    /// The values of a slot, if they are known or can be with no provider to
-    /// ask; `None` when finding them could fail, or did. It never asks the
-    /// provider: the index over policies must not ask for more than they do.
+    /// Returns the values of a slot if they're known, or if there's no provider to ask.
+    /// Returns `None` if a provider is configured and the values aren't known yet, or
+    /// if finding them failed. This never calls the provider, because the index over
+    /// policies must not request more attributes than the policies do.
     pub fn settled(&self, slot: usize) -> Option<&[Value]> {
         let filled = &self.bags[slot];
         let known = filled.attribute.is_some() || filled.other.get().is_some() || self.provider.is_none();
         if known { self.bag(slot).ok() } else { None }
     }
 
-    /// Whether a slot holds the value, by its type's `equal`. Many policies
-    /// may ask this of one long bag, a person's groups say, and many requests
-    /// may be asked about it.
+    /// Returns whether a slot contains the value, according to its type's
+    /// `equal`. Many policies may search the same long bag, such as a person's
+    /// groups, and the same bag may be used for many requests.
     pub fn holds(&self, slot: usize, wanted: &Value) -> Result<bool, Failure> {
         let (bag, Some(kept)) = self.found(slot)? else { return Ok(false) };
         Ok(Search { bag, kept, times: &self.bags[slot].searches }.holds(wanted, self.budget)?)
     }
 
-    /// What was kept of searches in a slot's bag.
+    /// Returns the data kept from searches in a slot's bag.
     pub fn kept(&self, slot: usize) -> Option<(&Searched, &Cell<u8>)> {
         let (_, kept) = self.found(slot).ok()?;
         kept.map(|kept| (kept, &self.bags[slot].searches))
@@ -268,7 +273,8 @@ impl<'r> Context<'r> {
         Ok(Found::own(vec![value]))
     }
 
-    /// Whether a text matches a pattern that the loader could not compile.
+    /// Returns whether the text matches a pattern that wasn't known when the
+    /// policy was loaded. Compiles the pattern on first use.
     pub fn is_match(&self, pattern: &Value, subject: &str) -> Result<bool, Failure> {
         let Value::String(pattern) = pattern else {
             return Err(Status::processing("a pattern that is not a string").into());
@@ -286,8 +292,8 @@ impl<'r> Context<'r> {
         self.table.slots()[slot].attribute.clone()
     }
 
-    /// The content of a category. Looking for it among very many groups takes
-    /// steps, as every selector does so again.
+    /// Returns the content of a category. Searching for it among many groups
+    /// takes steps, because every selector repeats the search.
     pub fn content(&self, category: &str) -> Result<Option<&'r Content>, BudgetExceeded> {
         let at = self.groups.iter().position(|part| part.group.category == category);
         self.budget.steps(at.unwrap_or(self.groups.len()) * (1 + category.len() / 256) / 4)?;

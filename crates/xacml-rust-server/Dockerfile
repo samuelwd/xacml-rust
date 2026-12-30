@@ -3,7 +3,8 @@
 # With --platform for the other of the two, the program is cross-compiled, without emulation.
 ARG RUST=rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67
 
-# Of the image's platform. Only its glibc is used, and nothing runs in it.
+# The image for the target platform. The build uses only its files, such as glibc, and runs nothing
+# in it.
 FROM $RUST AS target
 
 FROM --platform=$BUILDPLATFORM $RUST AS build
@@ -25,7 +26,8 @@ if [ "$TARGETARCH" != "$BUILDARCH" ]; then
   mkdir -p "$library"
   ln -s "/target$library"/*.[ao] "$library/"
 fi
-# Without the glibc packages for cross-compilers, which get no security updates.
+# Links with glibc from the target image. The glibc packages for cross-compilers get no security
+# updates.
 cat > "$CARGO_HOME/config.toml" <<CONFIG
 [build]
 target = "$cpu-unknown-linux-gnu"
@@ -48,11 +50,11 @@ set -eu
 cargo auditable build --release --locked -p xacml-rust-server
 mkdir -p /image/etc/ssl/certs /image/licenses /image/var/lib/dpkg/status.d
 cp /build/*-unknown-linux-gnu/release/xacml-rust-server LICENSE NOTICE /image/
-# glibc is part of the program. Its license, and its version where scanners look for packages.
+# The program contains glibc. Adds its license, and its version where scanners look for packages.
 cp /target/usr/share/doc/libc6/copyright /image/licenses/glibc
 cp /target/etc/os-release /image/etc/
 dpkg-query --admindir /target/var/lib/dpkg --status libc6 > /image/var/lib/dpkg/status.d/libc6
-# For receivers of the audit log with a certificate of a public CA.
+# Public CA certificates, for audit log receivers whose certificates come from a public CA.
 cp /target/etc/ssl/certs/ca-certificates.crt /image/etc/ssl/certs/
 cp /target/usr/share/doc/ca-certificates/copyright /image/licenses/ca-certificates
 dpkg-query --admindir /target/var/lib/dpkg --status ca-certificates > /image/var/lib/dpkg/status.d/ca-certificates
@@ -61,13 +63,13 @@ RUN
 # The program is static, so it needs no base. There's nothing else to run in the image.
 FROM scratch
 COPY --from=build /image /
-# The settings are in this file, so that another one can be mounted in its place. Variables
-# would come before it.
+# The settings are in this file so that a mounted file can replace them. Settings in environment
+# variables would take precedence over a file.
 COPY --from=build /src/crates/xacml-rust-server/image.conf /etc/xacml-rust-server.conf
 ENV XACML_SERVER_CONFIG=/etc/xacml-rust-server.conf
 USER 65532:65532
 EXPOSE 8080
-# Not whether it's ready: some orchestrators replace a container that isn't healthy, and a new one
-# wouldn't bring a receiver of the audit log back.
+# Checks that the server is live, not that it's ready. Some orchestrators replace an unhealthy
+# container, and a new container wouldn't bring back an audit log receiver that is down.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s CMD ["/xacml-rust-server", "--health-check", "live"]
 ENTRYPOINT ["/xacml-rust-server"]

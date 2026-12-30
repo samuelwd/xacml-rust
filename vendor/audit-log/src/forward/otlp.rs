@@ -13,14 +13,14 @@ pub(crate) struct Sender {
     resource: Value,
 }
 
-/// A value as OTLP writes it.
+/// Converts a value to an OTLP `AnyValue`.
 fn any(value: Value) -> Value {
     match value {
-        // `AnyValue` without a member is a value that is empty.
+        // An `AnyValue` without a member stands for an empty value.
         Value::Null => json!({}),
         Value::Bool(flag) => json!({"boolValue": flag}),
         Value::Number(number) => match number.as_i64() {
-            // 64 bits are a text in the JSON form of protobuf.
+            // Protobuf's JSON form writes 64-bit integers as texts.
             Some(integer) => json!({"intValue": integer.to_string()}),
             None => json!({"doubleValue": number.as_f64()}),
         },
@@ -78,7 +78,7 @@ impl Sender {
             "severityNumber": number,
             "severityText": name,
             "eventName": item.kind(),
-            // Receivers may drop a second record with the same one.
+            // Receivers may drop a second record with the same `log.record.uid`.
             "attributes": [text("log.record.uid", &item.id().to_string())],
             "body": body,
         });
@@ -135,14 +135,15 @@ impl Transport for Sender {
         if let Some(failure) = answer.failure() {
             return failure;
         }
-        // Some receivers send no body. The page of a proxy that answers in the receiver's
-        // place isn't an answer.
+        // Some receivers send no body. A web page from a proxy isn't an answer from the
+        // receiver.
         let answer = match answer.json() {
             Some(answer @ Value::Object(_)) => answer,
             _ if answer.is_empty() => Value::Null,
             _ => return Delivery::Failed(Trouble::Answer),
         };
-        // A number, or a text as protobuf writes 64 bits.
+        // The value is a number, or a text because protobuf writes 64-bit integers that
+        // way.
         let rejected = &answer["partialSuccess"]["rejectedLogRecords"];
         let rejected = rejected
             .as_u64()
@@ -151,8 +152,9 @@ impl Transport for Sender {
         if rejected == 0 {
             return Delivery::Taken;
         }
-        // It doesn't say which, and forbids to send them again. They all count as
-        // refused, so that none is missing unnoticed.
+        // The receiver doesn't say which records it rejected, and OTLP forbids sending
+        // them again. All records count as refused, so that the loss of a record is
+        // always reported.
         Delivery::Each(vec![Fate::Refused; items.len()])
     }
 }

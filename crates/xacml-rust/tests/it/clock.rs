@@ -1,5 +1,5 @@
-//! Where the current time comes from (core spec 7.3.5, 10.2.5 and B.7), and
-//! that `CurrentTime::System` leaves a request no say in it.
+//! Tests where the current time comes from (core spec 7.3.5, 10.2.5, and B.7), and
+//! that a request can't change it with `CurrentTime::System`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,7 +17,8 @@ fn id(kind: &str) -> String {
     format!("urn:oasis:names:tc:xacml:1.0:environment:current-{kind}")
 }
 
-/// Asks for one of the three, by any data type and issuer.
+/// Returns a designator for one of the three attributes, with any data type and
+/// issuer.
 fn designator(kind: &str, data_type: &str, issuer: Option<&str>, must_be_present: bool) -> String {
     let issuer = issuer.map(|issuer| format!(r#" Issuer="{issuer}""#)).unwrap_or_default();
     format!(
@@ -28,7 +29,9 @@ fn designator(kind: &str, data_type: &str, issuer: Option<&str>, must_be_present
     )
 }
 
-/// A policy that permits, and tells what these designators give.
+/// Returns the builder of a PDP that always permits, with an obligation that has the
+/// values of the designators. If a designator fails, the decision is
+/// "Indeterminate".
 fn tells(designators: &[String]) -> PdpBuilder {
     let told: String = designators
         .iter()
@@ -43,13 +46,14 @@ fn tells(designators: &[String]) -> PdpBuilder {
     Pdp::builder().root(policy("p", "deny-overrides", &(rule("Permit", "") + &duty)))
 }
 
-/// What each designator gave.
+/// Returns the values that the designators returned, each with the index of its
+/// designator.
 fn told(outcome: &Outcome) -> Vec<(&str, &Value)> {
     assert_eq!(outcome.decision, Decision::Permit, "{:?}", outcome.status);
     outcome.obligations[0].assignments.iter().map(|one| (&*one.id, &one.value)).collect()
 }
 
-/// A time long past, of each kind.
+/// Returns a time in the past, for each kind.
 fn past(kind: &str) -> Value {
     let (data_type, text) = match kind {
         "time" => (DataType::Time, "00:00:00.000000001Z"),
@@ -59,8 +63,9 @@ fn past(kind: &str) -> Value {
     Value::parse(data_type, text).unwrap()
 }
 
-/// A request with the three times, each as its own type and as a string, by
-/// nobody and by an issuer, all to be sent back.
+/// Returns a request that has each of the three times as its own type and as a
+/// string. Each value occurs without an issuer, with an empty one, and with a named
+/// one. All of them have `IncludeInResult` set.
 fn claims() -> Request {
     let mut group = Attributes::new(category::ENVIRONMENT);
     for kind in KINDS {
@@ -78,9 +83,8 @@ fn claims() -> Request {
     request
 }
 
-/// The same in XML. With `spelled`, a character of the category and of each
-/// identifier is written by its number, which the quick reader leaves to the
-/// other.
+/// Returns the request as XML. If `spelled` is true, the category and each ID have
+/// a character reference, which the fast parser leaves to the general one.
 fn written(request: &Request, spelled: bool) -> String {
     let attributes: String = request.groups[0]
         .attributes
@@ -127,16 +131,17 @@ fn the_system_clock_alone_is_asked() {
         assert_eq!(now.to_string(), format!("{}T{time}", date.to_string().trim_end_matches('Z')), "one reading");
         assert!(outcome.attributes.is_empty(), "none of them is the time that was used");
     }
-    // By default those of the request are used, whoever they are by, and sent
-    // back.
+    // By default, the attributes of the request are used, whatever their issuer,
+    // and are included in the result.
     let outcome = by_default.decide(&claims).unwrap();
     let expected: Vec<Value> = KINDS.iter().flat_map(|kind| vec![past(kind); 3]).collect();
     assert_eq!(told(&outcome).into_iter().map(|(_, value)| value.clone()).collect::<Vec<_>>(), expected);
     assert_eq!(outcome.attributes[0].attributes, claims.groups[0].attributes);
 }
 
-/// By another type than B.7 gives them there is no such time, and the strings
-/// of a request are not taken for one.
+/// If a designator asks for another data type than the one in B.7, the attribute is
+/// missing with `CurrentTime::System`, even if the request has strings for it. With
+/// `CurrentTime::RequestOrSystem`, the strings in the request are used.
 #[test]
 fn a_time_of_another_type_is_missing() {
     for kind in KINDS {
@@ -150,7 +155,7 @@ fn a_time_of_another_type_is_missing() {
         assert_eq!(outcome.status.code, StatusCode::MissingAttribute);
         assert_eq!(*outcome.status.missing.unwrap().id, *id(kind));
     }
-    // Neither does an index over many rules look for them.
+    // An index over many rules doesn't use the strings either.
     let named = |name: usize| {
         let (value, designator) = (string(&format!("then{name}")), designator("time", "string", None, false));
         rule("Permit", &apply("string-is-in", &[&value, &designator]))
@@ -166,8 +171,8 @@ fn a_time_of_another_type_is_missing() {
     }
 }
 
-/// Core spec 7.3.4: a designator that names an issuer asks what that issuer
-/// says, which is not the clock.
+/// Core spec 7.3.4: a designator with an issuer gets the values of that issuer, and
+/// not the time of the clock.
 #[test]
 fn a_designator_with_an_issuer_gets_what_the_issuer_says() {
     for kind in KINDS {
@@ -183,7 +188,7 @@ fn a_designator_with_an_issuer_gets_what_the_issuer_says() {
     }
 }
 
-/// Notes what it is asked for, and knows the past.
+/// Records what it's asked for, and returns times in the past.
 struct Historian(Arc<Mutex<Vec<String>>>);
 
 impl AttributeProvider for Historian {
@@ -217,7 +222,7 @@ fn a_provider_is_asked_only_for_what_an_issuer_says() {
     assert_eq!(ask(CurrentTime::RequestOrSystem, None, None), (3, the_past));
 }
 
-/// Another category or identifier has nothing to do with the clock.
+/// An attribute with another category or ID doesn't come from the clock.
 #[test]
 fn only_the_three_attributes_of_the_environment_are_the_clocks() {
     let elsewhere = designator("time", "time", None, true).replace(category::ENVIRONMENT, category::RESOURCE);
@@ -234,7 +239,7 @@ fn only_the_three_attributes_of_the_environment_are_the_clocks() {
     assert_eq!(sent, [1, 1], "without the one that was ignored");
 }
 
-/// Takes its time.
+/// A provider that takes long enough for the time to change.
 struct Slow;
 
 impl AttributeProvider for Slow {
@@ -244,8 +249,8 @@ impl AttributeProvider for Slow {
     }
 }
 
-/// B.7: "the same value SHALL be assigned to each occurrence", here through
-/// all the decisions of a call.
+/// B.7: "the same value SHALL be assigned to each occurrence". Tests this across
+/// all decisions of one call.
 #[test]
 fn all_decisions_of_a_call_have_one_time() {
     let other = designator("dateTime", "string", Some("slow"), false);
@@ -255,7 +260,8 @@ fn all_decisions_of_a_call_have_one_time() {
         let mut group = Attributes::new(category::RESOURCE);
         group.attributes.extend(Attribute::new("name", vec![name.into()]));
         request.groups.push(group);
-        // Each decision has another claim.
+        // Each of these groups has a time in the past. Together with the three
+        // resources, they give nine decisions.
         let mut claim = claims().groups.remove(0);
         claim.attributes.truncate(1);
         request.groups.push(claim);
@@ -268,8 +274,8 @@ fn all_decisions_of_a_call_have_one_time() {
     assert_ne!(told(&next[0]), told(&results[0]), "and the next call its own");
 }
 
-/// 7.3.7: a selector reads the content that the request has, whatever it says
-/// of the time.
+/// Core spec 7.3.7: a selector reads the content of the request as it is, even if
+/// it has a time.
 #[test]
 fn a_selector_reads_the_content_as_it_is() {
     let selector = format!(

@@ -1,4 +1,4 @@
-//! A PDP whose policies can be replaced while it is asked.
+//! A PDP whose policies can be replaced while other threads use it.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,12 +8,13 @@ use std::thread;
 use crate::error::LoadError;
 use crate::pdp::{Pdp, PdpBuilder};
 
-/// More threads than these at once share places.
+/// Maximum number of places. If there are more threads than places, some
+/// threads share a place.
 const MOST_PLACES: usize = 64;
 
-/// One of the places that a thread takes the PDP from. Each has an `Arc` of its
-/// own, and is alone in its lines of the processor's cache, so that threads that
-/// count their uses of the PDP don't wait for each other.
+/// One of the places that threads get the PDP from. Each place has its own
+/// `Arc` and its own cache lines, so threads that update their reference counts
+/// don't wait for each other.
 #[repr(align(128))]
 struct Place(RwLock<Arc<Pdp>>);
 
@@ -42,8 +43,8 @@ struct Place(RwLock<Arc<Pdp>>);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct ReloadablePdp {
-    /// Locked for the whole of a reload. Nothing changes it, so one that a
-    /// provider's panic left behind is as good as before.
+    /// Locked during a whole reload. Nothing changes the builder, so it's still
+    /// valid if a provider panicked and poisoned the mutex.
     builder: Mutex<PdpBuilder>,
     places: Box<[Place]>,
 }
@@ -97,20 +98,23 @@ impl ReloadablePdp {
         let builder = self.builder.lock().unwrap_or_else(PoisonError::into_inner);
         let pdp = builder.load()?;
         let new: Vec<_> = self.places.iter().map(|_| Arc::new(pdp.share())).collect();
-        // Every place is held before the first changes, so that no thread has the
-        // new policies while another still gets the old ones.
+        // All places are locked before the first one changes. Otherwise, one
+        // thread could get the new policies while another still gets the old
+        // ones.
         let held: Vec<_> =
             self.places.iter().map(|place| place.0.write().unwrap_or_else(PoisonError::into_inner)).collect();
         let old: Vec<_> = held.into_iter().zip(new).map(|(mut held, new)| std::mem::replace(&mut *held, new)).collect();
-        // To free them may take long, and nothing waits for it here.
+        // Freeing the old policies can take long. No evaluation waits for it
+        // here, because the places are already unlocked. Only another `reload`
+        // does.
         drop(old);
         drop(builder);
         Ok(())
     }
 }
 
-/// A number of the thread. Those that come after each other have places of their
-/// own.
+/// Returns the number of the current thread. Threads get consecutive numbers,
+/// so they are spread over the places.
 #[inline]
 fn own_number() -> usize {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -132,7 +136,8 @@ mod tests {
     use super::*;
     use crate::model::{AttributeTable, PolicyNode};
 
-    /// Whatever threads have asked for them, and also when they are idle.
+    /// Tests that no thread keeps the old policies in memory after it used
+    /// them.
     #[test]
     fn the_old_policies_are_freed_by_a_reload() {
         let builder = PdpBuilder::default().root(include_str!("../tests/data/team.xml"));
@@ -154,7 +159,8 @@ mod tests {
         assert!(!is_freed(&old), "one use of them goes on");
         drop(first);
         assert!(is_freed(&old));
-        // Of all the places, none has another.
+        // Each place has one reference to the new policies, and there are no
+        // others.
         let (_, table, current) = held();
         assert_eq!(table.strong_count(), pdp.places.len());
         drop(current);

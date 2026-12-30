@@ -1,4 +1,4 @@
-//! What becomes of the records on a disk that is full or broken.
+//! Tests what happens to records on a full or broken disk.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ fn numbers(path: &Path) -> Vec<i64> {
     records(path).iter().filter_map(number).collect()
 }
 
-/// The sum of a detail in the records that say that something was found.
+/// Sums a detail over the `audit_log.file.recover` records.
 fn found(path: &Path, detail: &str) -> i64 {
     records(path)
         .iter()
@@ -101,7 +101,7 @@ fn a_record_is_safe_only_after_fdatasync() {
     folder.1.bad_syncs.store(u32::MAX, SeqCst);
     assert_eq!(logger.record_and_wait(event(2), SHORT), Err(Refused::Late));
     assert_eq!(logger.ready(), Err(Refused::Unwritable));
-    // Many attempts, and none of them leaves a line that isn't safe.
+    // The log retries many times. No attempt may leave a line that isn't safe.
     std::thread::sleep(SHORT);
     folder.1.bad_syncs.store(1, SeqCst);
     wait("the disk", || logger.ready().is_ok());
@@ -140,7 +140,7 @@ fn a_caller_is_told_that_a_full_file_dropped_the_record() {
     let log = log(Destination::file(LogFile::new(folder.file())).queue(1, 1 << 20));
     let logger = log.logger();
     folder.1.room.store(0, SeqCst);
-    // One is in hand, and one in the queue.
+    // One record is being written, and one waits in the queue.
     logger.record(event(1)).unwrap();
     wait("the first", || log.status().destinations[0].failing);
     logger.record(event(2)).unwrap();
@@ -171,7 +171,7 @@ fn a_failed_fdatasync_now_and_then_is_told() {
     });
     log.shutdown(LONG);
     assert_eq!(numbers(&path), [0, 1, 2]);
-    // The records that say so are lines too.
+    // The recovery records are lines too, and can also be unsynced.
     let told = found(&path, "unsynced_records");
     let lines = records(&path).len() as i64;
     assert!((1..=lines).contains(&told), "{told} of {lines}");
@@ -180,7 +180,8 @@ fn a_failed_fdatasync_now_and_then_is_told() {
 #[test]
 fn the_disk_has_a_file_that_is_rotated_or_closed() {
     let folder = Folder::new();
-    // The time for it never comes by itself.
+    // The sync interval is longer than the test, so only a rotation or shutdown syncs the
+    // file.
     let file = LogFile::new(folder.file())
         .sync(Sync::Every(LONG * 100))
         .rotate_at(64 << 10);
@@ -205,7 +206,7 @@ fn a_full_disk_leaves_whole_lines_and_the_rest_follows() {
         let logger = log.logger();
         logger.record_and_wait(event(0), LONG).unwrap();
         folder.1.append_only.store(append_only, SeqCst);
-        // Room for a line, its `.head`, and a part of the next one.
+        // Enough room for one line, its `.head`, and a part of the next line.
         folder.1.room.store(700, SeqCst);
         for number in 1..5 {
             logger.record(event(number)).unwrap();
@@ -230,7 +231,8 @@ fn a_file_is_not_rotated_in_the_middle_of_a_line() {
     let log = log(Destination::file(LogFile::new(&path).rotate_after(age)));
     let logger = log.logger();
     logger.record_and_wait(event(1), LONG).unwrap();
-    // A part of the next line stays in the file, which is old enough before the rest fits.
+    // A part of the next line stays in the file. The file reaches its rotation age before
+    // the rest can be written.
     folder.1.append_only.store(true, SeqCst);
     folder.1.room.store(50, SeqCst);
     logger.record(event(2)).unwrap();
@@ -241,7 +243,7 @@ fn a_file_is_not_rotated_in_the_middle_of_a_line() {
     log.shutdown(LONG);
     let mut files = crate::rotated_files(&path);
     files.push(path);
-    // Each has whole lines alone.
+    // Each file has only whole lines.
     let all: Vec<_> = files.iter().flat_map(|file| numbers(file)).collect();
     assert_eq!(all, [1, 2]);
 }
@@ -267,7 +269,7 @@ fn an_unfinished_line_that_cannot_be_moved_leaves_no_copies() {
     assert_eq!(fs::read(&path).unwrap(), b"{\"half");
 }
 
-/// Takes everything, or nothing.
+/// A receiver that takes every batch, or none while `dead` is set.
 #[derive(Clone, Default)]
 struct Receiver {
     taken: Arc<std::sync::Mutex<Vec<i64>>>,
@@ -317,7 +319,8 @@ fn a_spool_whose_new_segment_finds_no_room_goes_on_once_there_is_some() {
         next += 1;
         logger.record_and_wait(event, wait)
     };
-    // Until the first segment, an eighth of the whole, has no room for one more.
+    // Fills the first segment, whose size is an eighth of the spool, until it has no room
+    // for another record.
     let largest = || {
         let files = fs::read_dir(folder.0.join("spool")).unwrap();
         let sizes = files.map(|file| file.unwrap().metadata().unwrap().len());
@@ -332,7 +335,7 @@ fn a_spool_whose_new_segment_finds_no_room_goes_on_once_there_is_some() {
     folder.1.room.store(u64::MAX, SeqCst);
     wait("room", || logger.ready().is_ok());
     give(10, LONG).unwrap();
-    // The attempts without room left no file of their own.
+    // The failed attempts left no extra segment files.
     let files = fs::read_dir(folder.0.join("spool")).unwrap();
     let segments = files
         .filter(|file| file.as_ref().unwrap().path().extension() == Some("spool".as_ref()))
@@ -382,7 +385,8 @@ fn a_spool_goes_on_after_a_failed_fdatasync() {
     folder.1.bad_syncs.store(3, SeqCst);
     logger.record_and_wait(event(1), LONG).unwrap();
     wait("the failure", || logger.ready() == Err(Refused::Unwritable));
-    // Nothing is taken now, so no record can show that the disk works again.
+    // The log refuses every event now, so it must find out without a new record that the
+    // disk works again.
     wait("the recovery", || logger.ready().is_ok());
     logger.record_and_wait(event(2), LONG).unwrap();
     receiver.dead.store(false, SeqCst);
@@ -409,7 +413,7 @@ fn a_spooled_record_is_safe_only_after_fdatasync() {
     logger.record_and_wait(event(2), LONG).unwrap();
     wait("all", || receiver.numbers().len() >= 3);
     log.shutdown(LONG);
-    // Each once: the attempts that failed left nothing.
+    // Each record arrives once, because the failed attempts left nothing in the spool.
     assert_eq!(receiver.numbers(), [0, 1, 2]);
 }
 
@@ -430,7 +434,8 @@ fn any_changed_byte_in_a_spool_costs_one_record_which_is_counted() {
         .unwrap();
     let whole = fs::read(&segment).unwrap();
     let begin = whole.iter().position(|byte| *byte == b'\n').unwrap() + 1;
-    // Every byte in turn, with a bit that is another one each time.
+    // Changes one bit in each byte after the header in turn. The position of the bit is
+    // different from byte to byte.
     for at in begin..whole.len() {
         let mut bytes = whole.clone();
         bytes[at] ^= 1 << (at % 8);
@@ -474,7 +479,8 @@ fn a_refused_record_counts_as_kept_once_the_disk_has_it() {
     assert_eq!(folder.1.syncs.load(SeqCst), 1);
     folder.1.bad_syncs.store(1, SeqCst);
     refused(2);
-    // It isn't in the file, and somebody is told.
+    // The record isn't in the file, because `fdatasync` failed. The drop report about it
+    // is refused too, and is written to the file.
     assert_eq!(records(&path).len(), 1);
     wait("the notice", || log.status().destinations[0].refused >= 3);
     assert_eq!(records(&path).len(), 2);
@@ -487,7 +493,7 @@ fn a_child_process_does_not_keep_the_lock() {
     let path = folder.0.join("a.log");
     let lock = super::lock(&path).unwrap();
     assert!(super::lock(&path).is_err());
-    // What a child process has between `fork` and `exec`.
+    // A child process has such a copy between `fork` and `exec`.
     let copy = lock.0.try_clone().unwrap();
     drop(lock);
     super::lock(&path).unwrap();
@@ -503,11 +509,11 @@ fn a_part_of_a_frame_that_stays_costs_no_record() {
     let logger = log.logger();
     let give = |number| logger.record_and_wait(event(number), LONG).unwrap();
     give(0);
-    // A part is written, and can't be taken back.
+    // A part of the frame is written and can't be removed.
     folder.1.append_only.store(true, SeqCst);
     folder.1.room.store(100, SeqCst);
     logger.record(event(1)).unwrap();
-    // `failing` would say so of the receiver too, before the write was tried.
+    // `failing` can't be used here, because the unreachable receiver sets it too.
     wait("the failure", || logger.ready().is_err());
     folder.1.room.store(u64::MAX, SeqCst);
     wait("room", || logger.ready().is_ok());

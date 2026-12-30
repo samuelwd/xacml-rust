@@ -1,8 +1,9 @@
-//! The three ways things go wrong, kept apart on purpose:
+//! The errors of the library. Three kinds are kept apart on purpose:
 //!
-//! - [`LoadError`]: a policy is refused before it can decide anything.
-//! - [`Status`]: an evaluation is "Indeterminate", which is a XACML answer.
-//! - [`BudgetExceeded`]: the evaluation was stopped, which is no answer.
+//! - [`LoadError`]: a policy was rejected before it could decide anything.
+//! - [`Status`]: an evaluation is "Indeterminate", which is a valid XACML
+//!   result.
+//! - [`BudgetExceeded`]: the evaluation was stopped, so there is no result.
 
 use std::fmt;
 use std::sync::Arc;
@@ -12,8 +13,9 @@ use crate::text::Text;
 
 const LONGEST_MESSAGE: usize = 400;
 
-/// A text of a policy or request, as a message quotes it: no more than its
-/// start, for a message may be repeated in each of a thousand results.
+/// Returns a text of a policy or request in quotation marks, for use in an
+/// error message. Only the first 100 characters are kept, because the message
+/// can be repeated in each of a thousand results.
 pub(crate) fn quoted(text: &str) -> String {
     const LONGEST: usize = 100;
     match text.char_indices().nth(LONGEST) {
@@ -277,13 +279,13 @@ impl fmt::Display for BudgetExceeded {
 
 impl std::error::Error for BudgetExceeded {}
 
-/// Why evaluating an expression gave no value. The two are separate variants
-/// so that no combining algorithm can take a stopped evaluation for an
-/// ordinary "Indeterminate" and decide over it.
+/// The reason why evaluating an expression gave no value. The two cases are
+/// separate variants so that a combining algorithm can't mistake a stopped
+/// evaluation for an ordinary "Indeterminate" and make a decision anyway.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Failure {
-    /// In a box, for a status is large, and what may fail is nearly every
-    /// function of an evaluation.
+    /// Boxed because a `Status` is large, and nearly every function of an
+    /// evaluation returns a `Result` with this type.
     Indeterminate(Box<Status>),
     Stopped(BudgetExceeded),
 }
@@ -301,7 +303,8 @@ impl From<BudgetExceeded> for Failure {
 }
 
 impl Failure {
-    /// The status of an "Indeterminate"; a stopped evaluation goes on up.
+    /// Returns the status of an "Indeterminate". A stopped evaluation is
+    /// returned as an error, so that the caller can pass it on with `?`.
     pub fn status(self) -> Result<Box<Status>, BudgetExceeded> {
         match self {
             Failure::Indeterminate(status) => Ok(status),
@@ -354,8 +357,8 @@ pub enum PolicyDocument {
     /// A document of the [`PolicyProvider`](crate::PolicyProvider), with its
     /// [`source`](crate::ProvidedPolicy::with_source). For a
     /// [`PolicyFolder`](crate::PolicyFolder), that's the path of the file.
-    /// Without a source, it's the ID in the reference, or the place in the list of
-    /// roots.
+    /// Without a source, it's the kind of policy and the start of the ID in the
+    /// reference, or the place in the list of roots.
     Provided(Text),
 }
 
@@ -386,16 +389,16 @@ pub struct LoadError {
 impl LoadError {
     pub(crate) fn new(kind: LoadErrorKind, message: impl Into<Text>) -> Self {
         let mut message = message.into();
-        // One that quotes a long text of the policy may be kept for each of
-        // very many references.
+        // The message can quote a long text of the policy, and can be kept for
+        // each of very many references.
         if let Some((end, _)) = message.char_indices().nth(LONGEST_MESSAGE) {
             message = format!("{} and so on", &message[..end]).into();
         }
         LoadError { kind, message, line: None, document: None }
     }
 
-    /// Says which document it is in. What a document refers to may have said
-    /// so already.
+    /// Sets the document that has the error, unless it's already set. An error
+    /// in a referenced document already names that document.
     pub(crate) fn within(mut self, document: PolicyDocument) -> Self {
         self.document.get_or_insert(document);
         self

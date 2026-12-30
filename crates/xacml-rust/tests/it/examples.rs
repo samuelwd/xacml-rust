@@ -1,7 +1,7 @@
-//! The tables, the algorithms and the examples of core spec 7 and appendix
-//! C. Each expected answer is written out of the text of the section named,
-//! and none out of what the library gives. The examples of appendix A are in
-//! `data/answers.txt`, beside the other questions about functions.
+//! Tests the tables, algorithms, and examples of core spec section 7 and appendix
+//! C. Each expected answer comes from the text of the section that is named, and
+//! never from the library's own output. The examples of appendix A are in
+//! `data/answers.txt`, with the other tests of functions.
 
 use xacml_rust::{Decision, Request, category};
 
@@ -9,8 +9,8 @@ use crate::support::{
     STRING, V1, apply, decide, load, policy, request, rule, set, string, subject, truth, typed, unknown,
 };
 
-/// The value of a rule, a policy or a policy set. The last three are an
-/// "Indeterminate" that could have been a Permit, a Deny, or either (7.10).
+/// The result of a rule, policy, or policy set. `ErrorP`, `ErrorD`, and `ErrorDP`
+/// are an "Indeterminate" that could have been a Permit, a Deny, or either (7.10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Worth {
     Permit,
@@ -25,9 +25,10 @@ use Worth::{Deny, ErrorD, ErrorDP, ErrorP, NotApplicable, Permit};
 
 const ALL: [Worth; 6] = [Permit, Deny, NotApplicable, ErrorP, ErrorD, ErrorDP];
 
-/// The value of a policy or a policy set. A response says only
-/// "Indeterminate", so the rest is told by what deny-overrides makes of it
-/// beside a Permit, and permit-overrides beside a Deny (C.2 and C.4).
+/// Returns the result of a policy or policy set. A response only says
+/// "Indeterminate". To find out which kind it is, this function combines the policy
+/// with a Permit by deny-overrides, and with a Deny by permit-overrides (C.2 and
+/// C.4).
 fn worth(xml: &str) -> Worth {
     let request = request("there", &["x"]);
     match decide(&set("alone", "deny-overrides", xml), &request) {
@@ -48,7 +49,7 @@ fn worth(xml: &str) -> Worth {
     }
 }
 
-/// A true, a false and an "Indeterminate" condition or match.
+/// The results of a condition or match: true, false, and "Indeterminate".
 const TRUTHS: [Option<bool>; 3] = [Some(true), Some(false), None];
 
 fn condition(truth: Option<bool>) -> String {
@@ -64,7 +65,7 @@ fn one_match(truth: Option<bool>) -> String {
     format!(r#"<Match MatchId="{V1}string-equal">{}{designator}</Match>"#, string("x"))
 }
 
-/// A target of one match.
+/// Returns a target with one match.
 fn target(truth: Option<bool>) -> String {
     format!("<Target><AnyOf><AllOf>{}</AllOf></AnyOf></Target>", one_match(truth))
 }
@@ -73,7 +74,7 @@ fn with_target(xml: &str, target: &str) -> String {
     xml.replacen("<Target/>", target, 1)
 }
 
-/// A policy of this value, with the empty target.
+/// Returns a policy with this result and an empty target.
 fn policy_of(id: &str, worth: Worth) -> String {
     let rules = match worth {
         Permit => rule("Permit", ""),
@@ -86,7 +87,7 @@ fn policy_of(id: &str, worth: Worth) -> String {
     policy(id, "deny-overrides", &rules)
 }
 
-/// Every list of up to `longest` of these.
+/// Returns every list of up to `longest` of these items.
 fn lists<T: Copy>(of: &[T], longest: usize) -> Vec<Vec<T>> {
     let mut all = vec![vec![]];
     let mut last = all.clone();
@@ -111,15 +112,18 @@ fn targets_match_as_their_tables_say() {
         any if any.contains(&None) => None,
         _ => Some(false),
     };
-    // "At least one "No Match"" goes before "Otherwise", so as in Table 3.
+    // In Table 1, "At least one "No Match"" comes before "Otherwise", so a target
+    // is evaluated like an `<AllOf>` in Table 3.
     let whole = all_of;
     let wrap = |name: &str, parts: Vec<String>| format!("<{name}>{}</{name}>", parts.concat());
     let check = |target: &str, expected: Option<bool>| {
-        // Table 5, and Table 7 for a policy that would permit.
+        // Table 5, or Table 7 if the target is "Indeterminate" and the policy would
+        // permit.
         let expected = expected.map_or(ErrorP, |matches| if matches { Permit } else { NotApplicable });
         assert_eq!(worth(&with_target(&policy_of("p", Permit), target)), expected, "{target}");
     };
-    // The schema asks for one part or more of each.
+    // The schema requires at least one part in each `AnyOf` and `AllOf`. The empty
+    // `Target` is tested below.
     let some = |longest| lists(&TRUTHS, longest).into_iter().filter(|list| !list.is_empty());
     for matches in some(3) {
         let all = wrap("AllOf", matches.iter().map(|truth| one_match(*truth)).collect());
@@ -144,7 +148,7 @@ fn targets_match_as_their_tables_say() {
     check("<Target/>", Some(true));
 }
 
-/// Table 4 (7.11), with 7.9: a condition that is not there is true.
+/// Table 4 (7.11). A missing condition is true (7.9).
 #[test]
 fn rules_have_the_values_of_their_table() {
     for (effect, sure, error) in [("Permit", Permit, ErrorP), ("Deny", Deny, ErrorD)] {
@@ -185,20 +189,21 @@ fn policies_and_sets_have_the_values_of_their_tables() {
         check(&policy_of("p", value), value);
         check(&set("s", "deny-overrides", &policy_of("p", value)), value);
     }
-    // An "Indeterminate" of an algorithm that tracks no more (C.1).
+    // The "Indeterminate" of an algorithm that doesn't distinguish the kinds (C.1).
     let first = |xml: &str| older(xml, "first-applicable", "1.0");
     check(&first(&policy_of("p", ErrorP)), ErrorDP);
     check(&first(&set("s", "deny-overrides", &policy_of("p", ErrorD))), ErrorDP);
 }
 
-/// The document with the algorithm of this name and version for its own.
+/// Replaces the document's own algorithm with the one of this name and version.
 fn older(xml: &str, name: &str, version: &str) -> String {
     let found = xml.replacen("combining-algorithm:deny-overrides", &format!("combining-algorithm:{name}"), 1);
     let (before, after) = found.split_once("CombiningAlgId=\"urn:oasis:names:tc:xacml:3.0:").expect("an algorithm");
     format!("{before}CombiningAlgId=\"urn:oasis:names:tc:xacml:{version}:{after}")
 }
 
-/// C.2 to C.5, by their numbered steps: `strong` wins, and `weak` gives way.
+/// C.2 to C.5, by their numbered steps. `strong` is the decision that takes
+/// precedence, and `weak` is the other one.
 fn overrides(children: &[Worth], [strong, weak, strong_error, weak_error]: [Worth; 4]) -> Worth {
     let any = |worth| children.contains(&worth);
     match () {
@@ -215,8 +220,8 @@ fn overrides(children: &[Worth], [strong, weak, strong_error, weak_error]: [Wort
 const DENY_FIRST: [Worth; 4] = [Deny, Permit, ErrorD, ErrorP];
 const PERMIT_FIRST: [Worth; 4] = [Permit, Deny, ErrorP, ErrorD];
 
-/// C.8. It tracks no more than "Indeterminate", which C.1 makes
-/// "Indeterminate{DP}" to those that do.
+/// C.8. This algorithm returns a plain "Indeterminate", which an algorithm that
+/// distinguishes the kinds treats as "Indeterminate{DP}" (C.1).
 fn first_applicable(children: &[Worth]) -> Worth {
     match children.iter().find(|child| **child != NotApplicable) {
         Some(Permit) => Permit,
@@ -251,7 +256,7 @@ fn legacy_deny(children: &[Worth]) -> Worth {
     }
 }
 
-/// C.12 and C.13 for policies: an error gives way to a Deny.
+/// C.12 and C.13 for policies: a Deny takes precedence over an error.
 fn legacy_permit(children: &[Worth]) -> Worth {
     match () {
         () if children.contains(&Permit) => Permit,
@@ -263,8 +268,8 @@ fn legacy_permit(children: &[Worth]) -> Worth {
 
 type Combine = fn(&[Worth]) -> Worth;
 
-/// Appendix C but for C.9: the identifier's version and name, and what the
-/// algorithm makes of rules and of policies.
+/// The algorithms of appendix C except C.9: the version and name in the identifier,
+/// and the results of the algorithm for rules and for policies.
 const ALGORITHMS: [(&str, &str, Combine, Combine); 11] = {
     const DENY: Combine = |all| overrides(all, DENY_FIRST);
     const PERMIT: Combine = |all| overrides(all, PERMIT_FIRST);
@@ -287,8 +292,8 @@ const ALGORITHMS: [(&str, &str, Combine, Combine); 11] = {
     ]
 };
 
-/// Whether an algorithm looks no further once it has met this child: "return"
-/// in the pseudo-code of appendix C.
+/// Whether the algorithm stops at a child with this value, which is a `return` in the
+/// pseudo-code of appendix C.
 fn ends(version: &str, name: &str, of_policies: bool, child: Worth) -> bool {
     match name {
         "first-applicable" => child != NotApplicable,
@@ -299,9 +304,9 @@ fn ends(version: &str, name: &str, of_policies: bool, child: Worth) -> bool {
     }
 }
 
-/// `Outcome::covered_error` is the first error that the algorithm met, and only
-/// for a decision that isn't "Indeterminate" itself. The error of child 1 is
-/// that `never-there-1` is missing.
+/// Checks that `Outcome::covered_error` is the first error before the algorithm stops, or
+/// `None` if the decision is "Indeterminate". A child that fails lacks the attribute
+/// `never-there-<index>`, which identifies it.
 fn check_covered(xml: &str, children: &[Worth], ends: impl Fn(Worth) -> bool) {
     let outcome = load(xml).unwrap().decide(&request("there", &["x"])).unwrap();
     let met = children.iter().position(|child| ends(*child)).map_or(children, |last| &children[..=last]);
@@ -310,7 +315,8 @@ fn check_covered(xml: &str, children: &[Worth], ends: impl Fn(Worth) -> bool) {
     assert_eq!(found, first.map(|index| format!("never-there-{index}")), "{children:?}\n{xml}");
 }
 
-/// Each algorithm over every list of up to three children, of every value.
+/// Tests each algorithm in `ALGORITHMS` with every list of up to three results, of
+/// rules and of policies. No rule can have the result `ErrorDP`.
 #[test]
 fn algorithms_combine_as_appendix_c_says() {
     for (version, name, of_rules, of_policies) in ALGORITHMS {
@@ -341,8 +347,9 @@ fn algorithms_combine_as_appendix_c_says() {
     }
 }
 
-/// C.9, which asks of each policy whether its target matches, and evaluates
-/// only the one that applies.
+/// C.9: `only-one-applicable` evaluates the targets of the policies. If a target is
+/// "Indeterminate" or two of them match, so is the result. Otherwise, only the policy
+/// that applies is evaluated.
 #[test]
 fn only_one_applicable_asks_the_targets_as_c_9_says() {
     let kinds: Vec<(Option<bool>, Worth)> = TRUTHS
@@ -355,7 +362,7 @@ fn only_one_applicable_asks_the_targets_as_c_9_says() {
         let expected = match &applicable[..] {
             _ if children.iter().any(|(truth, _)| truth.is_none()) => ErrorDP,
             [] => NotApplicable,
-            // An "Indeterminate" of this algorithm says no more (C.1).
+            // The "Indeterminate" of this algorithm doesn't have a kind (C.1).
             [one] if is_error(one) => ErrorDP,
             [one] => *one,
             _ => ErrorDP,
@@ -369,8 +376,9 @@ fn only_one_applicable_asks_the_targets_as_c_9_says() {
     }
 }
 
-/// 7.6: "the target match expression that compares a "subject-name" starting
-/// with the name "John"", and the same as an `<Apply>` in a condition.
+/// 7.6: "the target match expression that compares a "subject-name" starting with
+/// the name "John"". The same expression as an `<Apply>` in a condition must give
+/// the same result.
 #[test]
 fn a_match_and_its_condition_are_the_same() {
     const ID: &str = "urn:oasis:names:tc:xacml:1.0:subject:subject-id";
@@ -404,7 +412,7 @@ fn a_match_and_its_condition_are_the_same() {
     }
 }
 
-/// 7.3.1: an element that is a value, as a string with its markup escaped.
+/// 7.3.1: a structured value can be sent as a string with its markup escaped.
 #[test]
 fn a_structured_attribute_can_be_compared_as_a_string() {
     let limits = xacml_rust::Limits::requests();

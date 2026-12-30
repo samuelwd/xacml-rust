@@ -1,4 +1,4 @@
-//! The log and the handle for the application.
+//! The running log, and the handle that the application records events with.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -17,34 +17,37 @@ use crate::status::{State, hold};
 use crate::time::after;
 use crate::{Catalog, Checkpoint, Event, Format, Privacy, RecordId, Service, Status};
 
-/// Why an event wasn't accepted, or why [`Logger::record_and_wait`] can't confirm that its
-/// record is kept. [`Logger::record`] returns it only for a log with a destination that has
-/// [`OnFull::Stop`](crate::OnFull::Stop), for one that was shut down, and for an event of a
-/// type that isn't in the catalog. A server answers with an error then, and not with the
-/// decision.
+/// Why an event wasn't accepted, or why [`Logger::record_and_wait`] can't confirm that its record
+/// is kept.
+///
+/// [`Logger::record`] returns an error only if a destination has
+/// [`OnFull::Stop`](crate::OnFull::Stop), if the log was shut down, or if the type of the event
+/// isn't in the catalog. A server should then answer with an error instead of the decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Refused {
-    /// The queue of the log is full, or that of a destination with
+    /// The log's queue is full, or the queue of a destination with
     /// [`OnFull::Stop`](crate::OnFull::Stop).
     Full,
-    /// A destination with [`OnFull::Stop`](crate::OnFull::Stop) can't be written, or its
-    /// receiver refused the record. For [`Logger::record_and_wait`], also a file or spool with
+    /// A destination with [`OnFull::Stop`](crate::OnFull::Stop) can't be written, or its receiver
+    /// refused the record. [`Logger::record_and_wait`] also returns this for a file or spool with
     /// [`OnFull::Drop`](crate::OnFull::Drop).
     Unwritable,
-    /// The record wasn't safe in time. It's still on its way and may be written.
+    /// The record wasn't confirmed before the timeout. It may already have been written, or be
+    /// written later.
     Late,
-    /// [`Logger::record_and_wait`] waited for a destination that had no room for the
-    /// record, and dropped it. The others may have it.
+    /// [`Logger::record_and_wait`] found no room in the log's queue, or waited for a destination
+    /// that dropped the record because it had no room. In the second case, other destinations may
+    /// have the record.
     Dropped,
-    /// [`Logger::record_and_wait`] found no destination that can say whether it has the
-    /// record: none has a file, a spool, or [`OnFull::Stop`](crate::OnFull::Stop), or their
-    /// formats have no form for the event. The record is on its way.
+    /// [`Logger::record_and_wait`] found no destination that can confirm the record: none has a
+    /// file, a spool, or [`OnFull::Stop`](crate::OnFull::Stop), or their formats have no form for
+    /// the event. Other destinations may still receive the record.
     Unconfirmed,
-    /// The log was shut down, or its thread ended by a panic.
+    /// The log was shut down, or its thread panicked.
     Closed,
-    /// The type of the event isn't in the [`Catalog`]. A record says that such an event
-    /// came, without what was in it.
+    /// The type of the event isn't in the [`Catalog`]. If the log has room, it writes a record that
+    /// names the type (up to 64 bytes), without the event's content.
     Undeclared,
 }
 
@@ -70,7 +73,8 @@ pub(crate) struct Line {
     pub state: State,
     pub format: Format,
     pub charset: Charset,
-    /// The longest record in its format, if it has a limit of its own.
+    /// The longest record in the destination's format, in bytes, if the format or the receiver
+    /// has its own limit.
     pub longest: Option<usize>,
 }
 
@@ -82,15 +86,15 @@ pub(crate) struct Shared {
     most_bytes: usize,
     pub waiting: AtomicUsize,
     pub waiting_bytes: AtomicUsize,
-    /// Repeated events that are counted and of which no record tells yet.
+    /// Repeated events that were counted, and that no record reports yet.
     pub repeated: AtomicU64,
-    /// Held while an event becomes records in the queues, so that a look at both never
-    /// finds it twice, or not at all.
+    /// Held while an event moves from the counters into the destinations' queues, so that
+    /// `status` and `shutdown` count each event exactly once.
     pub moving: Mutex<()>,
     pub closed: AtomicBool,
-    /// Until when the rest is to be written, set before `closed`.
+    /// The deadline for writing the remaining records. It's set before `closed`.
     pub until: OnceLock<Instant>,
-    /// The log's thread sleeps until it's woken.
+    /// Whether the log's thread sleeps until it's woken.
     pub idle: AtomicBool,
     thread: OnceLock<Thread>,
     accepted: AtomicU64,
@@ -109,15 +113,15 @@ pub(crate) struct Message {
     pub time: SystemTime,
     pub weight: usize,
     pub ack: Option<Arc<Ack>>,
-    /// Whether places were reserved with the destinations that stop.
+    /// Whether a place was reserved at each destination with `OnFull::Stop`.
     pub promised: bool,
-    /// The destination that doesn't get it.
+    /// The index of a destination that doesn't get the record.
     pub except: Option<usize>,
 }
 
 impl Shared {
-    /// For the types in a catalog, so many events and bytes that may wait, and the
-    /// destinations.
+    /// Creates the state for the types in a catalog, the limits of the log's queue (events and
+    /// bytes), and the destinations.
     pub fn new(
         catalog: &Catalog,
         privacy: &Privacy,
@@ -158,7 +162,7 @@ impl Shared {
         })
     }
 
-    /// Names the log's thread, once it runs.
+    /// Stores the log's thread, which `wake` unparks.
     pub fn woken_by(&self, thread: Thread) {
         let _ = self.thread.set(thread);
     }
@@ -176,8 +180,8 @@ impl Shared {
         }
     }
 
-    /// Wakes the log's thread only if it sleeps for good or half of what may wait
-    /// does. Otherwise it looks by itself within a few milliseconds, so that a busy
+    /// Wakes the log's thread only if it sleeps until it's woken, or if the queue is half full.
+    /// Otherwise, the thread checks the queue by itself every few milliseconds, so a busy
     /// application makes no system call here.
     fn nudge(&self, before: usize, bytes: usize) {
         let half = before + 1 == self.most.div_ceil(2) || bytes >= self.most_bytes / 2;
@@ -186,11 +190,12 @@ impl Shared {
         }
     }
 
-    /// Reserves a place with every destination that stops, or with none.
+    /// Reserves a place at every destination with `OnFull::Stop`. If one of them refuses,
+    /// reserves none and returns the reason.
     fn promise(&self) -> Result<(), Refused> {
         for (index, state) in self.stops().enumerate() {
             let refused = state.refuses().or_else(|| {
-                // Another thread may have taken the last place meanwhile.
+                // Another thread may have taken the last place since `refuses` was called.
                 let before = state.promised.fetch_add(1, Ordering::SeqCst);
                 (before >= state.capacity.0).then(|| {
                     state.promised.fetch_sub(1, Ordering::SeqCst);
@@ -213,15 +218,15 @@ impl Shared {
         }
     }
 
-    /// Nothing is taken any more, as nobody would make records of it.
+    /// Closes the log after its thread panicked: no thread makes records from events any more.
     pub fn died(&self) {
-        // First, so that whoever is refused finds the reason in the status.
+        // Set before `closed`, so that a caller who is refused finds the reason in the status.
         self.destinations.iter().for_each(|line| line.state.died());
         self.closed.store(true, Ordering::SeqCst);
     }
 
-    /// An event of the log about itself, for all destinations but one. `false` if the log's
-    /// own thread has ended.
+    /// Queues an event about the log itself for all destinations except `except`. Returns `false`
+    /// if the log's thread has ended.
     pub fn tell(&self, sender: &Sender<Message>, event: Event, except: Option<usize>) -> bool {
         self.waiting.fetch_add(1, Ordering::SeqCst);
         let (id, time) = (self.ids.next(), SystemTime::now());
@@ -254,39 +259,43 @@ impl Logger {
         Logger { shared, sender }
     }
 
-    /// An ID for a record that the application wants to know beforehand, for
-    /// example to answer with it.
+    /// Returns an ID for a record, if the application needs the ID in advance, for example to
+    /// include it in an answer.
     #[must_use]
     pub fn new_id(&self) -> RecordId {
         self.shared.ids.next()
     }
 
-    /// Queues an event. It never blocks: the record is made and written on other threads.
+    /// Queues an event. It never blocks: other threads make and write the record.
     ///
     /// # Errors
     ///
-    /// A destination with [`OnFull::Stop`](crate::OnFull::Stop) is full or can't be written,
-    /// or the log was shut down. Don't do then what the event says. Without such a destination,
-    /// an event that finds no place is dropped and counted, and that's no error. An
-    /// event of a type that isn't in the catalog is always one.
+    /// Returns an error if a destination with [`OnFull::Stop`](crate::OnFull::Stop) is full or
+    /// can't be written, or if the log was shut down. The application must then not carry out
+    /// what the event describes. If no destination has `OnFull::Stop`, an event that finds no
+    /// room is dropped and counted, and `Ok` is returned. An event whose type isn't in the
+    /// catalog always returns an error.
     pub fn record(&self, event: Event) -> Result<RecordId, Refused> {
         self.give(event, None)
     }
 
-    /// Queues an event, and waits until its record is kept: with every destination that
-    /// has a file (on the disk with [`Sync::Always`](crate::Sync::Always)) or a spool,
-    /// whatever its [`OnFull`](crate::OnFull), and with the receiver or writer of every other one
-    /// that has [`OnFull::Stop`](crate::OnFull::Stop). It doesn't wait for a receiver or writer
-    /// with [`OnFull::Drop`](crate::OnFull::Drop), so that a SIEM that is down doesn't hold up
-    /// the application. `Ok` means that all of them have the record, and that there is one.
+    /// Queues an event, and waits until its record is kept.
     ///
-    /// It blocks the thread. In async code, call it where blocking is allowed. An event
-    /// that [`repeats`](Event::repeats) is written by itself here.
+    /// It waits for every destination that has a file (on the disk with
+    /// [`Sync::Always`](crate::Sync::Always)) or a spool, whatever its [`OnFull`](crate::OnFull).
+    /// It also waits for the receiver or writer of every other destination that has
+    /// [`OnFull::Stop`](crate::OnFull::Stop). It doesn't wait for a receiver or writer with
+    /// [`OnFull::Drop`](crate::OnFull::Drop), so a SIEM that is down doesn't hold up the
+    /// application. `Ok` means that at least one of these destinations has the record, and so
+    /// does every other one whose format has a form for the event.
+    ///
+    /// This blocks the thread. In async code, call it where blocking is allowed. An event that
+    /// [`repeats`](Event::repeats) gets a record of its own here, and isn't counted.
     ///
     /// # Errors
     ///
-    /// As [`record`](Self::record), and [`Refused::Late`], [`Refused::Dropped`], and
-    /// [`Refused::Unconfirmed`].
+    /// Returns the errors of [`record`](Self::record), and [`Refused::Late`],
+    /// [`Refused::Dropped`], and [`Refused::Unconfirmed`].
     pub fn record_and_wait(&self, event: Event, timeout: Duration) -> Result<RecordId, Refused> {
         let confirms = |line: &&Line| line.state.confirms;
         let ack = Arc::new(Ack::new(
@@ -297,12 +306,13 @@ impl Logger {
         ack.wait(timeout).map(|()| id)
     }
 
-    /// Whether [`record`](Self::record) would accept an event now, to ask before a
-    /// costly decision. The answer can change right after.
+    /// Checks whether [`record`](Self::record) could accept an event now, for example before a
+    /// costly decision. The type and the size of the event aren't checked, and the answer can
+    /// change right after the call.
     ///
     /// # Errors
     ///
-    /// As [`record`](Self::record).
+    /// Returns the same errors as [`record`](Self::record), except [`Refused::Undeclared`].
     pub fn ready(&self) -> Result<(), Refused> {
         if self.shared.closed.load(Ordering::SeqCst) {
             return Err(Refused::Closed);
@@ -323,7 +333,8 @@ impl Logger {
         let mut event = event;
         #[cfg(feature = "decision")]
         if let Some(decision) = &mut event.decision {
-            // What no path lists isn't kept while the event waits.
+            // An input or result that no privacy path lists is dropped here, so that it doesn't
+            // use memory while the event waits.
             if !self.shared.input {
                 decision.input.as_mut().map(leave_out);
             }
@@ -340,13 +351,15 @@ impl Logger {
             shared.waiting_bytes.fetch_sub(weight, Ordering::SeqCst);
             shared.waiting.fetch_sub(1, Ordering::SeqCst);
         };
-        // After `waiting` was raised: at the end, the log's thread waits for it.
+        // Checked after `waiting` was increased, because the log's thread only ends once
+        // `waiting` is 0.
         if shared.closed.load(Ordering::SeqCst) {
             undo();
             return Err(Refused::Closed);
         }
         let id = event.id.unwrap_or_else(|| shared.ids.next());
-        // One alone gets in whatever its size, so that a large one isn't lost for good.
+        // An event is accepted whatever its size if no other event waits. Otherwise, an event
+        // larger than the queue could never be recorded.
         let full = before >= shared.most || (before > 0 && bytes + weight > shared.most_bytes);
         let promised = if full && shared.stops().next().is_some() {
             Err(Refused::Full)
@@ -400,7 +413,7 @@ impl Logger {
         }
     }
 
-    /// The state of the log and of each destination, for metrics and health checks.
+    /// Returns the state of the log and of each destination, for metrics and health checks.
     #[must_use]
     pub fn status(&self) -> Status {
         let load = |count: &AtomicU64| count.load(Ordering::Relaxed);
@@ -408,7 +421,7 @@ impl Logger {
             let (waiting, first, mut status) = line.queue.waiting(|| line.state.status());
             status.waiting += waiting as u64;
             let oldest = line.state.oldest().or(first);
-            // A clock that was set back gives an age of 0.
+            // If the clock was set back to before that time, the age is 0.
             status.oldest = oldest.map(|time| time.elapsed().unwrap_or_default());
             status
         };
@@ -435,8 +448,8 @@ fn leave_out(document: &mut Arc<dyn crate::Document>) {
     *document = Arc::clone(NOTHING.get_or_init(|| Arc::new(serde_json::Value::Null)));
 }
 
-/// A log that runs. Keep it until the application ends, and call
-/// [`shutdown`](Self::shutdown) then.
+/// A running log. Keep it until the application ends, and then call
+/// [`shutdown`](Self::shutdown).
 ///
 /// ```
 /// use std::time::Duration;
@@ -464,24 +477,25 @@ pub struct AuditLog {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Shutdown {
-    /// Records that were lost, because a destination without a spool didn't take
-    /// them in time, counted for each destination. Those that were dropped earlier are in
-    /// [`Status`].
+    /// Records that were lost because they weren't written in time. Those in the queue of a
+    /// destination, which haven't reached its spool either, are counted for each destination.
+    /// Events that no destination has yet are counted once. Records that were dropped earlier are
+    /// counted in [`Status`].
     pub records: u64,
-    /// Records that wait in spools for the next start.
+    /// Records that stay in spools until the next start.
     pub spooled: u64,
-    /// Records that were dropped, or refused and kept in no file, and of which no
-    /// `audit_log.records.drop` tells, because the destination didn't take that in time. One
-    /// more for each file that was found changed while the log shut down, and so without an
-    /// `audit_log.file.recover`. Where that record was begun and not written, it counts in
-    /// `records` instead.
+    /// Lost records that no `audit_log.records.drop` record reports, because the destination
+    /// didn't take that record in time. Records that were dropped count here, and those that a
+    /// receiver refused and that are in no file. Each file that was found changed during the
+    /// shutdown, too late for an `audit_log.file.recover` record, adds one. If such a record was
+    /// queued and not written, it counts in `records` instead.
     pub untold: u64,
-    /// The last line of each chained file. Keep it elsewhere to find out later whether
-    /// lines at the end were removed.
+    /// The last line of each file with a hash chain. Keep these checkpoints elsewhere, to detect
+    /// later whether lines at the end were removed.
     pub checkpoints: Vec<ChainEnd>,
 }
 
-/// The last line of a chained file.
+/// The last line of a file with a hash chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ChainEnd {
@@ -491,7 +505,7 @@ pub struct ChainEnd {
     pub checkpoint: Checkpoint,
 }
 
-/// How long a log that is dropped waits.
+/// How long dropping an [`AuditLog`] waits for the remaining records.
 const DROP_WAIT: Duration = Duration::from_secs(5);
 
 impl AuditLog {
@@ -499,26 +513,26 @@ impl AuditLog {
         AuditLog { logger, threads }
     }
 
-    /// Begins the settings of a log.
+    /// Returns a builder with the default settings.
     pub fn builder(service: Service) -> Builder {
         Builder::new(service)
     }
 
-    /// A [`Logger`] for this log.
+    /// Returns a [`Logger`] for this log.
     #[must_use]
     pub fn logger(&self) -> Logger {
         self.logger.clone()
     }
 
-    /// The state of the log and of each destination.
+    /// Returns the state of the log and of each destination.
     #[must_use]
     pub fn status(&self) -> Status {
         self.logger.status()
     }
 
-    /// Accepts no more events, writes the ones that wait, and stops the threads, after this
-    /// time at the latest. Records that a receiver without a spool didn't take until then are
-    /// lost.
+    /// Stops accepting events, writes the waiting records, and stops the threads, for `timeout` at
+    /// most. Records that haven't reached a destination or its spool by then are lost. A thread
+    /// that is still blocked then ends with the process.
     pub fn shutdown(mut self, timeout: Duration) -> Shutdown {
         self.stop(timeout)
     }
@@ -529,7 +543,9 @@ impl AuditLog {
         let _ = shared.until.set(until);
         shared.closed.store(true, Ordering::SeqCst);
         shared.wake();
-        // The log's own thread is the last of the list. The others end after it.
+        // The log's thread is the last in the list, and is waited for first, so that it can fill
+        // the queues of the destinations. The queues are closed after that, and the destinations'
+        // threads end.
         for thread in self.threads.drain(..).rev() {
             while !thread.is_finished() && Instant::now() < until {
                 thread::sleep(Duration::from_millis(1));
@@ -537,7 +553,8 @@ impl AuditLog {
             for line in &shared.destinations {
                 line.queue.close(until);
             }
-            // One that is still blocked in a system call ends with the process.
+            // A thread that is still blocked in a system call isn't joined. It ends with the
+            // process.
             if thread.is_finished() {
                 let _ = thread.join();
             }
@@ -548,13 +565,14 @@ impl AuditLog {
         let (mut spooled, mut untold) = (0, 0);
         for line in &shared.destinations {
             let state = &line.state;
-            // Also those that the receiver has, as they're sent again.
+            // Includes records that the receiver already has and that the next start sends again.
             let in_spool =
                 || state.spooled.load(Ordering::Relaxed) + state.doubled.load(Ordering::Relaxed);
             let (waiting, _, in_spool) = line.queue.waiting(in_spool);
             records += waiting as u64;
             spooled += in_spool;
-            // What a record has to tell that waits here is lost with it.
+            // A drop report that's still queued is lost too, so the records in it count as
+            // unreported.
             untold += state.telling.load(Ordering::Relaxed) + state.untold.load(Ordering::Relaxed);
         }
         let chain = |line: &Line| {

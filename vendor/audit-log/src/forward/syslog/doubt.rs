@@ -1,9 +1,10 @@
-//! Finds the message over which a receiver ends its connections.
+//! Finds the message that makes a receiver close its connections.
 //!
-//! A receiver of syslog never answers, and what went over a connection counts as taken. If it
-//! ends one connection after another right after it was sent something, either it can't take
-//! a message, or it's down behind a balancer that takes connections in its place. Only the
-//! first is a reason to give a message up: it fails alone, and others don't.
+//! A syslog receiver never replies, and everything that was sent over a connection counts as
+//! taken. If a receiver closes several connections in a row right after data was sent, either
+//! it can't process a message, or it's down behind a load balancer that accepts connections
+//! in its place. A message is only given up in the first case, in which it fails alone while
+//! others succeed.
 
 use std::time::{Duration, Instant};
 
@@ -11,18 +12,19 @@ use super::{PROOF, Sender};
 use crate::Trouble;
 use crate::time::after;
 
-/// How often a message has to fail alone, each time followed by another one that the
-/// receiver keeps its connection open for.
+/// How many times a message must fail alone, each time followed by another message after
+/// which the receiver keeps the connection open.
 const TRIES: u32 = 8;
-/// How long until it's sent again: at first, and at most.
+/// The first and the longest wait before a message is sent again.
 const WAITS: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(2));
-/// How many messages may fail alone in one attempt. The receiver is probably down then.
+/// The most messages that can fail alone in one attempt. After that, the receiver is probably
+/// down.
 const MOST_ALONE: u32 = 2;
 
 /// A message that failed alone.
 pub(super) struct Suspect {
     frame: Vec<u8>,
-    /// It failed, and no other one arrived since.
+    /// Whether the last attempt failed and no other message has arrived since.
     failed: bool,
     tries: u32,
     next: Instant,
@@ -30,8 +32,8 @@ pub(super) struct Suspect {
 }
 
 impl Sender {
-    /// Sends again what went over the last connections, in ever smaller parts, and sets the
-    /// messages apart that fail alone.
+    /// Sends the messages of the last connections again, in smaller and smaller parts, and
+    /// sets aside those that fail alone.
     pub(super) fn find_fault(&mut self, timeout: Duration, end: Instant) -> Result<(), Trouble> {
         let mut alone = 0;
         while let Some(index) = self.again {
@@ -50,7 +52,8 @@ impl Sender {
             };
             (sent.at, sent.twice) = (Instant::now(), true);
             let written = connection.write(&sent.frames, end).is_ok();
-            // No connection ended over one that stood before.
+            // If a connection already stayed open after these messages, there's no need
+            // to wait.
             if written && (sent.stood || connection.stays_open(PROOF)) {
                 self.again = Some(index + 1);
                 if !std::mem::replace(&mut sent.stood, true) {
@@ -79,23 +82,23 @@ impl Sender {
         Ok(())
     }
 
-    /// Whether one of those that failed alone can be sent again now. It doesn't wait for
-    /// another one to arrive: after an outage none may come.
+    /// Returns whether a message that failed alone can be sent again now. This doesn't depend
+    /// on the arrival of another message, because there may be none after an outage.
     pub(super) fn has_due(&self) -> bool {
         let now = Instant::now();
         self.suspects.iter().any(|one| one.next <= now)
     }
 
-    /// Sends some of them again, over a connection of their own: twice as many each time that
-    /// the receiver keeps it open, as after an outage none of them is at fault, and half as
-    /// many if it doesn't.
+    /// Sends some of the messages that failed alone again, over a separate connection. The
+    /// number doubles each time the receiver keeps the connection open, because after an
+    /// outage none of these messages is at fault. It's halved if the connection ends.
     pub(super) fn try_suspects(&mut self, timeout: Duration, end: Instant) {
         let now = Instant::now();
         let left = end.saturating_duration_since(now);
         if left < PROOF * 2 || !self.has_due() {
             return;
         }
-        // One that can't be reached says nothing about the messages.
+        // If the receiver can't be reached, that says nothing about the messages.
         let Ok(mut connection) = self.connect(left.min(timeout)) else {
             return;
         };
@@ -128,8 +131,9 @@ impl Sender {
         self.suspects.append(&mut some);
     }
 
-    /// The receiver kept the connection open over a message: what failed alone before that
-    /// was at fault.
+    /// Called when the receiver kept the connection open after a message. Messages that
+    /// failed alone before that were at fault. Gives up those that have now failed [`TRIES`]
+    /// times.
     pub(super) fn proved(&mut self) {
         self.ended = 0;
         for one in &mut self.suspects {

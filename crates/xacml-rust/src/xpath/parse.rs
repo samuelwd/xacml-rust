@@ -1,6 +1,6 @@
-//! Reading an expression: XPath 1.0, sections 2 and 3, and the parts of XPath
-//! 2.0 that this engine has. What an expression is certain to do wrong is
-//! refused here, for a policy with it could only ever fail.
+//! Parses expressions: XPath 1.0, sections 2 and 3, and the parts of XPath 2.0 that
+//! this engine supports. Unsupported syntax and some type errors are refused here.
+//! Other errors, such as a division by zero in XPath 2.0, occur in the evaluation.
 
 use super::number::Decimal;
 use super::syntax::{
@@ -12,14 +12,13 @@ use crate::names::Parts;
 use crate::text::Text;
 use crate::value::{SPACE, trim};
 
-/// Parentheses, predicates, arguments and bound variables within each other,
-/// at most.
+/// The deepest nesting of parentheses, predicates, arguments, and bound variables.
 const MAX_NESTING: usize = 8;
-/// The longest expression read, in bytes. A step compares a name of it, or a
-/// text, so this limits what one step costs.
+/// The longest expression that is accepted, in bytes. A step compares a name or
+/// text from the expression, so this also limits the cost of one step.
 const MAX_LENGTH: usize = 4096;
 
-/// An expression with what is known of its value.
+/// An expression and the type of its value.
 type Typed = (Expr, Type);
 
 pub(super) struct Parser<'a> {
@@ -28,9 +27,9 @@ pub(super) struct Parser<'a> {
     namespaces: &'a mut dyn FnMut(&str) -> Option<Text>,
     parts: &'a mut Parts,
     nesting: usize,
-    /// The variables that are bound here, the last one last.
+    /// The variables in scope, with the one bound last at the end.
     variables: Vec<(Option<Text>, &'a str)>,
-    /// What `.` is here.
+    /// The type of the context item `.` at this place.
     item: Type,
 }
 
@@ -47,19 +46,20 @@ fn may_be_in_a_name(c: char) -> bool {
         || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
 }
 
-/// The name without a colon that a text begins with (Names in XML 1.0).
+/// Returns the name without a colon at the start of a text (Names in XML 1.0), or
+/// `None` if there is none.
 fn leading_name(text: &str) -> Option<&str> {
     text.starts_with(may_start_a_name).then(|| &text[..text.find(|c| !may_be_in_a_name(c)).unwrap_or(text.len())])
 }
 
-/// Whether a text is a name without a colon.
+/// Returns whether the whole text is a name without a colon.
 pub(super) fn is_name(text: &str) -> bool {
     leading_name(text).is_some_and(|name| name.len() == text.len())
 }
 
 impl<'a> Parser<'a> {
-    /// Reads a whole expression; `namespaces` gives the namespace of a prefix
-    /// where the expression stands.
+    /// Parses a whole expression. `namespaces` returns the namespace of a prefix at
+    /// the place of the expression.
     pub fn read(
         text: &'a str,
         version: Version,
@@ -70,7 +70,8 @@ impl<'a> Parser<'a> {
             return Err(format!("an XPath longer than {MAX_LENGTH} bytes"));
         }
         let rest = trim(text);
-        // The context node is the document, or one that a selector names.
+        // The context item is a node: the document, or a node that a selector
+        // names.
         let mut parser =
             Parser { rest, version, namespaces, parts, nesting: 0, variables: Vec::new(), item: Type::Nodes };
         let expression = parser.sequence()?;
@@ -87,11 +88,11 @@ impl<'a> Parser<'a> {
         self.version == Version::Two
     }
 
-    /// Passes over white space, and over the comments of XPath 2.0 (2.6), which
-    /// may be within each other.
+    /// Skips white space, and in XPath 2.0 also comments, which can be nested
+    /// (2.6).
     fn space(&mut self) {
-        // It is asked for before each token that may come, and mostly there is
-        // none.
+        // A fast path: this method is called before every possible token, and
+        // mostly there is no space.
         if self.rest.as_bytes().first().is_some_and(|&next| next > b' ' && next != b'(') {
             return;
         }
@@ -108,7 +109,8 @@ impl<'a> Parser<'a> {
                     Some(b"(:") => (open, at) = (open + 1, at + 2),
                     Some(b":)") => (open, at) = (open - 1, at + 2),
                     Some(_) => at += 1,
-                    // It has no end, so what comes next finds a fault here.
+                    // The comment has no end. Leaving it unread makes the next
+                    // token an error.
                     None => return,
                 }
                 if open == 0 {
@@ -119,8 +121,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether this comes next. It is no token by itself where a longer one
-    /// begins so.
+    /// Skips white space, and returns whether the text continues with `token`. This
+    /// is also true if `token` is only the start of a longer token, as `<` is of
+    /// `<=`.
     fn sees(&mut self, token: &str) -> bool {
         self.space();
         self.rest.starts_with(token)
@@ -141,19 +144,19 @@ impl<'a> Parser<'a> {
         Err(format!("the XPath has {} where {token} is expected", self.found()))
     }
 
-    /// What comes next, for a message.
+    /// Describes what comes next, for an error message.
     fn found(&self) -> String {
         if self.rest.is_empty() { "its end".into() } else { quoted(self.rest) }
     }
 
-    /// The word that comes next.
+    /// Returns the name that comes next, without reading past it.
     fn word(&mut self) -> Option<&'a str> {
         self.space();
         leading_name(self.rest)
     }
 
-    /// Takes a word where an operator is expected: "an NCName must be
-    /// recognized as an OperatorName" there.
+    /// Reads `word` if it comes next. Only for a place where an operator is
+    /// expected: "an NCName must be recognized as an OperatorName" there.
     fn take_word(&mut self, word: &str) -> bool {
         let sees = self.word() == Some(word);
         if sees {
@@ -162,7 +165,8 @@ impl<'a> Parser<'a> {
         sees
     }
 
-    /// Whether what comes after this word, and white space, begins so.
+    /// Returns whether `token` follows `word`, with or without white space between
+    /// them. `word` must come next.
     fn sees_after(&mut self, word: &str, token: &str) -> bool {
         let before = self.rest;
         self.rest = &before[word.len()..];
@@ -171,7 +175,8 @@ impl<'a> Parser<'a> {
         sees
     }
 
-    /// Takes the first of these operators that comes next.
+    /// Reads the first of these operators that comes next, in the order of
+    /// `operators`.
     fn operator(&mut self, operators: &[(&str, Operator)]) -> Option<Operator> {
         let word = self.word();
         if matches!(self.rest.as_bytes().first(), None | Some(b')' | b']' | b',')) {
@@ -185,12 +190,12 @@ impl<'a> Parser<'a> {
         Some(operator)
     }
 
-    /// Counts what makes a part of the expression.
+    /// Counts one part of the expression, and fails if there are too many.
     fn count(&mut self) -> Result<(), String> {
         self.parts.take().ok_or_else(|| "an XPath with too many steps".into())
     }
 
-    /// Reads what is within something else.
+    /// Parses something nested, and fails if the nesting is too deep.
     fn within<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         self.nesting += 1;
         if self.nesting > MAX_NESTING {
@@ -203,7 +208,8 @@ impl<'a> Parser<'a> {
 
     // ---- expressions (XPath 1.0, section 3) -----------------------------------
 
-    /// `Expr`, which in XPath 2.0 may be several with commas (3.3.1).
+    /// Parses `Expr`. In XPath 2.0, it can be several expressions separated by
+    /// commas (3.3.1).
     fn sequence(&mut self) -> Result<Typed, String> {
         let first = self.single()?;
         if !self.is_later() || !self.sees(",") {
@@ -220,7 +226,7 @@ impl<'a> Parser<'a> {
         Ok((Expr::Sequence(items), if all_nodes { Type::Nodes } else { Type::Any }))
     }
 
-    /// `ExprSingle` of XPath 2.0, and `OrExpr` of 1.0.
+    /// Parses `ExprSingle` of XPath 2.0, or `OrExpr` of XPath 1.0.
     fn single(&mut self) -> Result<Typed, String> {
         if self.is_later()
             && let Some(word) = self.word()
@@ -236,7 +242,7 @@ impl<'a> Parser<'a> {
         self.or()
     }
 
-    /// `if (a) then b else c` (XPath 2.0, 3.8).
+    /// Parses `if (a) then b else c` (XPath 2.0, 3.8).
     fn condition(&mut self) -> Result<Typed, String> {
         self.count()?;
         self.rest = &self.rest["if".len()..];
@@ -254,9 +260,9 @@ impl<'a> Parser<'a> {
         Ok((Expr::If(Box::new([condition, first.0, second.0])), kind))
     }
 
-    /// The rest of `for $a in b, $c in d return e` (XPath 2.0, 3.7), or of
-    /// `some` and `every` with `satisfies` (3.9). Each variable is one within
-    /// that before it.
+    /// Parses the rest of `for $a in b, $c in d return e` (XPath 2.0, 3.7), or of
+    /// `some` or `every` with `satisfies` (3.9). Each variable after a comma
+    /// becomes an expression nested in the one before it.
     fn bound(&mut self, word: &str) -> Result<Typed, String> {
         self.within(|parser| {
             parser.count()?;
@@ -279,7 +285,7 @@ impl<'a> Parser<'a> {
             parser.variables.pop();
             let both = Box::new([through, made]);
             Ok(match word {
-                // It may be for no item, and then there is nothing.
+                // The sequence can be empty, and so can the result.
                 "for" => (Expr::For(both), if kind == Type::Nodes { kind } else { Type::Any }),
                 "some" => (Expr::Some(both), Type::Boolean),
                 _ => (Expr::Every(both), Type::Boolean),
@@ -315,7 +321,7 @@ impl<'a> Parser<'a> {
         Ok((Expr::And(operands), Type::Boolean))
     }
 
-    /// Operands with operators of one precedence between them.
+    /// Parses operands separated by operators of the same precedence.
     fn chain(
         &mut self,
         operators: &[(&str, Operator)],
@@ -349,7 +355,8 @@ impl<'a> Parser<'a> {
             return self
                 .chain(&EQUALITY, Type::Boolean, |parser| parser.chain(&RELATION, Type::Boolean, Self::additive));
         }
-        // XPath 2.0, 3.5: only one, whatever it is.
+        // XPath 2.0, 3.5: comparisons can't be chained without parentheses, as in
+        // `1 = 1 = 1`.
         const NODES: [(&str, Operator); 3] = [("<<", Operator::Before), (">>", Operator::After), ("is", Operator::Is)];
         const VALUES: [(&str, Operator); 6] = [
             ("eq", Operator::Value(Comparison::Equal)),
@@ -361,7 +368,7 @@ impl<'a> Parser<'a> {
         ];
         let first = self.range()?;
         let (operator, kind) = if let Some(operator) = self.operator(&NODES).or_else(|| self.operator(&VALUES)) {
-            // These give nothing when an operand is nothing.
+            // The result is empty if an operand is empty.
             (operator, Type::Any)
         } else if let Some(operator) = self.operator(&EQUALITY).or_else(|| self.operator(&RELATION)) {
             (operator, Type::Boolean)
@@ -373,7 +380,7 @@ impl<'a> Parser<'a> {
         Ok((Expr::Chain(Box::new(first.0), vec![(operator, second.0)]), kind))
     }
 
-    /// `1 to 3` (XPath 2.0, 3.3.1).
+    /// Parses a range such as `1 to 3` (XPath 2.0, 3.3.1).
     fn range(&mut self) -> Result<Typed, String> {
         let first = self.additive()?;
         if !self.take_word("to") {
@@ -384,7 +391,8 @@ impl<'a> Parser<'a> {
         Ok((Expr::Chain(Box::new(first.0), vec![(Operator::To, last.0)]), Type::Any))
     }
 
-    /// What arithmetic gives: in XPath 2.0 nothing, when an operand is nothing.
+    /// Returns the type of an arithmetic result. In XPath 2.0, the result is empty
+    /// if an operand is empty.
     fn sum_type(&self) -> Type {
         if self.is_later() { Type::Any } else { Type::Number }
     }
@@ -405,8 +413,8 @@ impl<'a> Parser<'a> {
         self.chain(&OPERATORS[..count], self.sum_type(), operand)
     }
 
-    /// `-`, which binds looser than `|` in XPath 1.0 (3.5) and tighter in 2.0
-    /// (A.4), where there is a `+` as well.
+    /// Parses an operand with the signs before it. `-` binds more loosely than `|`
+    /// in XPath 1.0 (3.5), and more tightly in XPath 2.0 (A.4), which also has `+`.
     fn unary(&mut self) -> Result<Typed, String> {
         let mut negative = false;
         let mut signs = 0;
@@ -432,7 +440,8 @@ impl<'a> Parser<'a> {
         let first = operand(self)?;
         let mut others = Vec::new();
         loop {
-            // `||` is of a later XPath than 2.0, and no two of this.
+            // `||` is refused, because an operand must follow the first `|`. It's
+            // an operator of later versions than 2.0.
             if !self.take("|") && !(self.is_later() && self.take_word("union")) {
                 break;
             }
@@ -447,8 +456,8 @@ impl<'a> Parser<'a> {
         Ok((Expr::Union(operands?), Type::Nodes))
     }
 
-    /// `intersect` and `except`, with `instance of` and the like after them
-    /// (XPath 2.0, 3.3.3 and 3.10).
+    /// Parses `intersect` and `except`, and refuses `instance of` and the similar
+    /// operators that can follow their operands (XPath 2.0, 3.3.3 and 3.10).
     fn intersection(&mut self) -> Result<Typed, String> {
         const OPERATORS: [(&str, Operator); 2] = [("intersect", Operator::Intersect), ("except", Operator::Except)];
         let first = self.typed()?;
@@ -477,11 +486,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// An operand that has to give nodes, and is refused when it cannot.
+    /// Returns an operand that must select nodes. Refuses an operand that can't.
     fn nodes(&self, (operand, kind): Typed, what: &str) -> Result<Expr, String> {
         match kind {
             Type::Nodes => Ok(operand),
-            // Only in XPath 2.0, which sees it as it evaluates.
+            // This only happens in XPath 2.0, where the evaluation checks the
+            // value.
             Type::Any | Type::Values if self.is_later() => Ok(operand),
             _ => Err(format!("the XPath {what} needs nodes")),
         }
@@ -489,7 +499,7 @@ impl<'a> Parser<'a> {
 
     // ---- paths (XPath 1.0, section 2, and 3.3) --------------------------------
 
-    /// Whether a primary expression comes next, and no step.
+    /// Returns whether a primary expression comes next, and not a step.
     fn sees_primary(&mut self) -> bool {
         self.space();
         let mut bytes = self.rest.bytes();
@@ -508,7 +518,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether a step comes next.
+    /// Returns whether a step comes next.
     fn sees_step(&mut self) -> bool {
         self.space();
         self.rest.starts_with(|c| matches!(c, '@' | '.' | '*') || may_start_a_name(c))
@@ -532,8 +542,8 @@ impl<'a> Parser<'a> {
                 return Ok((Expr::Path(Path { absolute, steps }), Type::Nodes));
             }
         }
-        // What comes before the steps being read: the first expression, and
-        // those after it.
+        // The parts before the steps that are being read: the first expression, and
+        // the ones after it.
         let mut first: Option<Expr> = None;
         let mut later = Vec::new();
         let mut kind;
@@ -566,7 +576,7 @@ impl<'a> Parser<'a> {
             if !below && !self.sees("/") {
                 break;
             }
-            // Only nodes have steps from them.
+            // Only nodes can have a step after them.
             if kind != Type::Nodes && (!matches!(kind, Type::Any | Type::Values) || !self.is_later()) {
                 return Err("the XPath / needs nodes before it".into());
             }
@@ -576,7 +586,7 @@ impl<'a> Parser<'a> {
                 steps.push(self.everywhere()?);
             }
         }
-        // Very many paths may be kept.
+        // Frees the unused capacity, because very many paths can be kept.
         steps.shrink_to_fit();
         if first.is_none() {
             return Ok((Expr::Path(Path { absolute, steps }), Type::Nodes));
@@ -592,7 +602,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Puts the steps that were read after what came before them.
+    /// Adds the steps that were read to the parts before them, as a path.
     fn end_path(first: &mut Option<Expr>, later: &mut Vec<Expr>, absolute: bool, steps: &mut Vec<Step>) {
         let steps = std::mem::take(steps);
         if first.is_none() {
@@ -602,7 +612,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether `.` comes next by itself, with no `/` after it.
+    /// Returns whether a `.` comes next that isn't part of `..` and has no `/`
+    /// after it.
     fn sees_item(&mut self) -> bool {
         self.sees(".") && !self.rest.starts_with("..") && !self.sees_after(".", "/")
     }
@@ -620,7 +631,7 @@ impl<'a> Parser<'a> {
             self.predicates(&mut step.predicates, Type::Nodes)?;
             return Ok(step);
         };
-        // XPath 1.0 has none after an abbreviated step (production 4).
+        // XPath 1.0 allows no predicate after an abbreviated step (production 4).
         let mut step = Step { axis, test, predicates: Vec::new() };
         if self.is_later() {
             self.predicates(&mut step.predicates, Type::Nodes)?;
@@ -635,8 +646,8 @@ impl<'a> Parser<'a> {
         let Some(name) = self.word().filter(|name| self.sees_after(name, "::")) else { return Ok(Axis::Child) };
         let axis =
             AXES.iter().find(|(known, _)| *known == name).ok_or(format!("the XPath axis {name} is not known"))?;
-        // "Whether the implementation supports the namespace axis" is left to
-        // it for XPath 2.0 (core spec, section 6), which deprecates it.
+        // Core spec, section 6, leaves it open "Whether the implementation supports
+        // the namespace axis" in XPath 2.0, which deprecates this axis.
         if axis.1 == Axis::Namespace && self.is_later() {
             return Err("the namespace axis is not supported in XPath 2.0".into());
         }
@@ -688,8 +699,8 @@ impl<'a> Parser<'a> {
         Ok(test)
     }
 
-    /// The target within `processing-instruction()`, which in XPath 2.0 may
-    /// also be a name by itself.
+    /// Parses the target in `processing-instruction()`. In XPath 2.0, it can also
+    /// be a name without quotes.
     fn target(&mut self) -> Result<Text, String> {
         if self.is_later()
             && let Some(name) = self.word()
@@ -713,15 +724,15 @@ impl<'a> Parser<'a> {
     }
 
     fn namespace(&mut self, prefix: &str) -> Result<Text, String> {
-        // Every document has this prefix with no declaration (Namespaces in XML,
-        // section 3).
+        // The prefix `xml` has its namespace without a declaration (Namespaces in
+        // XML, section 3).
         if prefix == "xml" {
             return Ok(Text::new(roxmltree::NS_XML_URI));
         }
         (self.namespaces)(prefix).ok_or(format!("the prefix {prefix} has no namespace"))
     }
 
-    /// Reads the predicates that come next, for items of this type.
+    /// Parses the predicates that come next, for items of type `item`.
     fn predicates(&mut self, into: &mut Vec<Predicate>, item: Type) -> Result<(), String> {
         while self.take("[") {
             self.count()?;
@@ -734,7 +745,9 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Those that need no more than to follow a path have a form of their own.
+    /// Parses the content of a predicate. A position has its own form, which is
+    /// faster to evaluate. In a predicate on nodes, so do a path, and a path that is
+    /// compared by `=` with a string literal on its right.
     fn predicate(&mut self) -> Result<Predicate, String> {
         let (expression, _) = self.sequence()?;
         let is_node = self.item == Type::Nodes;
@@ -752,7 +765,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `FilterExpr` (XPath 1.0, 3.3).
+    /// Parses `FilterExpr` (XPath 1.0, 3.3).
     fn filtered(&mut self) -> Result<Typed, String> {
         let primary = self.primary()?;
         self.with_predicates(primary)
@@ -771,7 +784,7 @@ impl<'a> Parser<'a> {
         Ok((Expr::Filter(Box::new(primary), predicates), kind))
     }
 
-    /// `PrimaryExpr` (XPath 1.0, 3.1).
+    /// Parses `PrimaryExpr` (XPath 1.0, 3.1).
     fn primary(&mut self) -> Result<Typed, String> {
         self.count()?;
         if self.take("(") {
@@ -785,7 +798,7 @@ impl<'a> Parser<'a> {
         if self.take("$") {
             let (namespace, name) = self.variable_name()?;
             let bound = self.variables.iter().rev().position(|known| known.0 == namespace && known.1 == name);
-            // Core spec A.2: the context of an expression has no variables.
+            // Core spec A.2: XACML defines no variables for an expression.
             let bound = bound.ok_or(format!("the XPath variable ${name} has no value: XACML has none"))?;
             return Ok((Expr::Variable(bound), Type::Any));
         }
@@ -809,7 +822,8 @@ impl<'a> Parser<'a> {
         Ok((Some(self.namespace(first)?), local))
     }
 
-    /// A literal. In XPath 2.0 a quote within it may be written twice (3.1.1).
+    /// Parses a string literal. In XPath 2.0, a doubled quote inside it stands for
+    /// one quote (3.1.1).
     fn quoted(&mut self) -> Result<String, String> {
         self.space();
         let unclosed = || "an XPath with a quote that has no end".to_owned();
@@ -826,8 +840,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A number: of XPath 1.0 (production 30) always a double, of 2.0 one of
-    /// three types by how it is written (3.1.1).
+    /// Parses a number. In XPath 1.0, it's always a double (production 30). In
+    /// XPath 2.0, its notation decides between three types (3.1.1).
     fn number(&mut self) -> Result<Typed, String> {
         let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
         let whole = digits(self.rest);
@@ -868,7 +882,7 @@ impl<'a> Parser<'a> {
         Ok((number, Type::Number))
     }
 
-    /// `FunctionCall` (XPath 1.0, 3.2).
+    /// Parses `FunctionCall` (XPath 1.0, 3.2).
     fn call(&mut self, first: &str) -> Result<Typed, String> {
         self.rest = &self.rest[first.len()..];
         let (mut prefix, mut name) = (None, first);
@@ -907,8 +921,10 @@ impl<'a> Parser<'a> {
         Ok((Expr::Call(function, arguments), kind))
     }
 
-    /// An argument, refused when the function takes nodes and this gives none:
-    /// "An argument is converted to type node-set" by no function (3.2).
+    /// Checks an argument, and refuses it if the function takes nodes and the
+    /// argument has another type. XPath 1.0 (3.2): "An argument that is not of type
+    /// node-set cannot be converted to a node-set." In XPath 2.0, the type can be
+    /// unknown here, and the evaluation then checks the value.
     fn argument(&self, function: Function, name: &str, argument: Typed) -> Result<Expr, String> {
         let takes_nodes = match function {
             Function::Count | Function::Sum => !self.is_later(),

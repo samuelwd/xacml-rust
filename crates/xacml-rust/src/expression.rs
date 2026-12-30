@@ -1,5 +1,5 @@
-//! Loading expressions, targets, obligations and advice: XML to the
-//! compiled form, with every type checked (core spec 7.4).
+//! Loads expressions, targets, obligations, and advice. Converts the XML to the
+//! compiled form and checks every type (core spec 7.4).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,34 +23,36 @@ use crate::xml::{
 };
 use crate::xpath::{Version, XPath};
 
-/// A loaded expression with its type, and how deep evaluating it goes.
+/// A loaded expression with its type and the depth of its evaluation, which
+/// includes the variables that it refers to.
 pub(crate) struct Typed {
     pub expr: Expr,
     pub result: Type,
     pub depth: usize,
 }
 
-/// A variable's definition, before, while and after it is loaded. Meeting
-/// one that is being loaded is a circle.
+/// The definition of a variable before, during, and after loading. A reference
+/// to a variable that is still `Loading` is circular.
 enum Variable<'a, 'i> {
     Waiting(Node<'a, 'i>),
     Loading,
     Loaded { result: Type, depth: usize, expr: Option<Expr> },
 }
 
-/// The most attributes that the policies of one load may name together. Each
-/// call has a place for every one.
+/// Maximum number of different attributes that the policies of one load can
+/// refer to. Every call allocates a place for each of them.
 const MAX_SLOTS: usize = 100_000;
-/// The most variables that the policies of one load may define together.
+/// Maximum number of variables that the policies of one load can define.
 const MAX_VARIABLES: usize = 1_000_000;
 
-/// What all the policies of one load share.
+/// The data that all policies of one load share.
 pub(crate) struct Shared<'a> {
     pub table: AttributeTable,
     pub namespaces: Namespaces<'a>,
     pub extensions: &'a Extensions,
     patterns: Patterns,
-    /// The most slots there may be, and how many variables may still come.
+    /// The maximum number of slots, and the number of variables that can still
+    /// be defined.
     pub most_slots: usize,
     pub variables_left: usize,
     pub limits: Limits,
@@ -77,7 +79,8 @@ impl<'a> Shared<'a> {
         Err(fail(node, LoadErrorKind::Limit, format!("the policies name more than {MAX_SLOTS} attributes")))
     }
 
-    /// Compiles a regular expression that the policy writes out.
+    /// Compiles the regular expression of a function call if the first argument
+    /// is a literal. Returns `None` for other functions and arguments.
     fn pattern(
         &mut self,
         node: Node<'_, '_>,
@@ -96,7 +99,8 @@ impl<'a> Shared<'a> {
 /// Loads the parts of one policy or policy set.
 pub(crate) struct ExpressionLoader<'t, 'a, 'i> {
     shared: &'t mut Shared<'a>,
-    /// The XPath version that was declared here or further out (5.5).
+    /// The XPath version declared by this policy or by a policy set around it
+    /// (section 5.5).
     pub xpath: Option<Version>,
     names: HashMap<&'a str, usize>,
     variables: Vec<Variable<'a, 'i>>,
@@ -107,8 +111,8 @@ fn type_error(node: Node<'_, '_>, message: impl Into<Text>) -> LoadError {
     fail(node, LoadErrorKind::Type, message)
 }
 
-/// Reads an `<AttributeValue>`, or an element with the same content, where this
-/// XPath version is declared.
+/// Reads an `<AttributeValue>`, or another element with the same content.
+/// `xpath` is the XPath version that is declared for the element.
 pub(crate) fn literal<'a>(
     node: Node<'a, '_>,
     data: DataType,
@@ -132,7 +136,8 @@ pub(crate) fn literal<'a>(
     value
 }
 
-/// Puts back what is left of the parts, unless they ran out.
+/// Returns the unused parts to `namespaces`. Fails if the document had too many
+/// parts.
 fn keep_parts(node: Node<'_, '_>, namespaces: &mut Namespaces<'_>, parts: Parts) -> Result<(), LoadError> {
     if parts.ran_out {
         return Err(fail(node, LoadErrorKind::Limit, "the XPaths and X.500 names have too many parts"));
@@ -153,8 +158,8 @@ fn attribute_value<'a>(
     literal(node, data, xpath, &mut shared.namespaces)
 }
 
-/// The function of a match, or of a `<Function>` element: one that takes
-/// and gives single values.
+/// Returns the function named by a `<Match>` or a `<Function>` element. It must
+/// take and return single values.
 fn inner_function(node: Node<'_, '_>, uri: &str, extensions: &Extensions) -> Result<Inner, LoadError> {
     match function(node, uri, extensions)? {
         Function::Scalar(function) => Ok(Inner::Scalar(function)),
@@ -175,7 +180,8 @@ fn function(node: Node<'_, '_>, uri: &str, extensions: &Extensions) -> Result<Fu
         .ok_or_else(|| fail(node, LoadErrorKind::Unsupported, format!("the function {uri:?} is not known")))
 }
 
-/// Checks a named function against the single values it will be given.
+/// Checks that a `<Match>` or a higher-order function can call `inner` with
+/// single values of these types, and returns the type of the result.
 fn check_inner(
     node: Node<'_, '_>,
     inner: Inner,
@@ -195,8 +201,9 @@ fn check_inner(
     Ok(result)
 }
 
-/// Only a person reads a `<Description>`, so whatever an engine should would
-/// be lost in one. The schema gives it text alone.
+/// Checks a `<Description>`. The schema allows only text in it. An element or
+/// attribute in it would have no effect, so it's an error, except for the
+/// schema hints that every element can have.
 pub(crate) fn description(node: Node<'_, '_>) -> Result<(), LoadError> {
     only_attributes(node, &[])?;
     text_only(node).map(drop)
@@ -214,8 +221,9 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
         ExpressionLoader { shared, xpath, names: HashMap::new(), variables: Vec::new(), nesting: 0 }
     }
 
-    /// Declares a policy's `<VariableDefinition>`s; they may stand in any
-    /// order and refer to each other.
+    /// Declares a `<VariableDefinition>` of a policy. All variables are
+    /// declared before any is loaded, because definitions can be in any order
+    /// and can refer to each other.
     pub fn declare(&mut self, definition: Node<'a, 'i>) -> Result<(), LoadError> {
         only_attributes(definition, &["VariableId"])?;
         let id = required(definition, "VariableId")?;
@@ -236,8 +244,8 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
         Ok(())
     }
 
-    /// Loads every variable, also those nothing refers to, so that a fault
-    /// in one is found now.
+    /// Loads every variable, including unused ones, so that an error in any of
+    /// them is found when the policy is loaded.
     pub fn load_variables(&mut self, policy: Node<'_, '_>) -> Result<(), LoadError> {
         for index in 0..self.variables.len() {
             self.variable(policy, index)?;
@@ -245,7 +253,8 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
         Ok(())
     }
 
-    /// The variables' expressions, once the whole policy is loaded.
+    /// Returns the expressions of the variables. Call it after the whole policy
+    /// is loaded.
     pub fn take_variables(&mut self) -> Vec<Expr> {
         let variables = std::mem::take(&mut self.variables);
         variables
@@ -318,7 +327,7 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
             description(*first)?;
             children.remove(0);
         }
-        // A higher-order function's first argument names its function.
+        // The first argument of a higher-order function is a `<Function>`.
         let inner = match function {
             Function::HigherOrder(_) => {
                 let first = children.first().copied();
@@ -366,7 +375,8 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
         let (Function::HigherOrder(function), Some(inner)) = (function, inner) else {
             return Err(type_error(node, "a function with no types"));
         };
-        // The older ones, of XACML 2.0, took no more than this.
+        // The functions of XACML 2.0 allow fewer kinds of arguments than those
+        // of 3.0.
         let older = uri.starts_with("urn:oasis:names:tc:xacml:1.0:");
         let fits = match function {
             HigherOrder::AnyOf | HigherOrder::AllOf => matches!(types[..], [first, second] if !first.bag && second.bag),
@@ -404,8 +414,9 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
         }
         only_attributes(node, &["Category", "ContextSelectorId", "Path", "DataType", "MustBePresent"])?;
         self.require_xpath(node)?;
-        // The types that core spec 7.3.7 gives no way to make from a node. It
-        // leaves an extension's own to the extension, which reads the text.
+        // Core spec 7.3.7 doesn't define how to create values of these types
+        // from a node. For custom types, it leaves this to the extension, whose
+        // `parse` reads the text of the node.
         let unmakeable = [
             DataType::X500Name,
             DataType::Rfc822Name,
@@ -449,8 +460,8 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
         some_children(node, "Match")?.into_iter().map(|one| self.one_match(one)).collect()
     }
 
-    /// Core spec 7.6: the literal is the function's first argument, each
-    /// value of the bag its second.
+    /// Loads a `<Match>` (core spec 7.6). The literal is the first argument of
+    /// the function, and each value of the bag is the second.
     fn one_match(&mut self, node: Node<'a, 'i>) -> Result<Match, LoadError> {
         only_attributes(node, &["MatchId"])?;
         let children = elements(node)?;
@@ -505,7 +516,8 @@ impl<'t, 'a, 'i> ExpressionLoader<'t, 'a, 'i> {
     }
 }
 
-/// The types of a higher-order function (core spec A.3.12).
+/// Checks the arguments of a higher-order function, and returns the type of its
+/// result (core spec A.3.12).
 fn higher_order(
     node: Node<'_, '_>,
     function: HigherOrder,
@@ -541,7 +553,7 @@ pub(crate) fn effect(node: Node<'_, '_>, attribute: &str) -> Result<Effect, Load
     }
 }
 
-/// The children, all of which must have the name.
+/// Returns the children of an element. Fails if one has a different name.
 fn named_children<'a, 'i>(node: Node<'a, 'i>, wanted: &str) -> Result<Vec<Node<'a, 'i>>, LoadError> {
     let children = elements(node)?;
     for &child in &children {
@@ -553,7 +565,7 @@ fn named_children<'a, 'i>(node: Node<'a, 'i>, wanted: &str) -> Result<Vec<Node<'
     Ok(children)
 }
 
-/// As [`named_children`], with one at least.
+/// Like [`named_children`], but also fails if there are no children.
 fn some_children<'a, 'i>(node: Node<'a, 'i>, wanted: &str) -> Result<Vec<Node<'a, 'i>>, LoadError> {
     let children = named_children(node, wanted)?;
     if children.is_empty() {

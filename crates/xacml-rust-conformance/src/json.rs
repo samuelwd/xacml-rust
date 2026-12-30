@@ -1,5 +1,6 @@
-//! A case in the JSON Profile's format: its request written in JSON must get
-//! the same response, and the response in JSON must say what the XML does.
+//! Checks a case in the JSON Profile's format: the request written in JSON must
+//! get the same response, and the response written in JSON must have the same
+//! content as in XML.
 
 use serde_json::Value as Json;
 use xacml_rust::testing::{compare_with_json, request_as_json};
@@ -8,10 +9,12 @@ use xacml_rust::{DataType, Decision, Limits, Outcome, Pdp, Request, Response, St
 use crate::answer::{Answer, Single};
 use crate::suite::Case;
 
-/// Ways to write the request: all plain, all short, and some of each.
+/// Styles for writing the request: with no alternative notation, with all of
+/// them, and with mixtures. Each bit turns on one notation.
 const WAYS: [u64; 6] = [0, 0xff, 0x55, 0xaa, 0x0f, 0xf0];
 
-/// `response` is that of the XML request, and `found` what its XML says.
+/// Checks one case. `response` is the response to the XML request, and `found`
+/// is the content of that response in XML.
 pub(crate) fn check(case: &Case, pdp: &Pdp, response: &Response, found: &Answer) -> Result<(), String> {
     match response.to_json() {
         Ok(json) => {
@@ -20,7 +23,8 @@ pub(crate) fn check(case: &Case, pdp: &Pdp, response: &Response, found: &Answer)
                 return Err(format!("the response in JSON is {same:#?}, and in XML {found:#?}"));
             }
         }
-        // The only one that the JSON Profile has no way to write (3.3.4).
+        // The JSON Profile can't represent these doubles (3.3.4). Nothing else
+        // may prevent writing the response.
         Err(_) if has_unsupported_double(response) => {}
         Err(error) => return Err(error.to_string()),
     }
@@ -34,12 +38,14 @@ pub(crate) fn check(case: &Case, pdp: &Pdp, response: &Response, found: &Answer)
             response.results.iter().map(|one| (one.decision, one.status.code)).collect::<Vec<_>>()
         };
         let is_same = match (is_read, Request::from_json(&json, pdp.request_limits()).is_ok()) {
-            // To the last step and message.
+            // Everything must be equal, including the steps and messages.
             (true, true) => format!("{:?}", in_json.results) == format!("{:?}", response.results),
-            // Of a double that the JSON Profile has not (3.3.4), which
-            // `compare_with_json` made sure of.
+            // `compare_with_json` allows JSON to reject an unsupported double
+            // (JSON Profile 3.3.4) or an element that exceeds the attribute
+            // limit after namespace declarations are added.
             (true, false) => codes(&in_json) == [(Decision::Indeterminate, StatusCode::SyntaxError)],
-            // Only the message may be another.
+            // XML rejected the request. JSON may accept it if the XML nesting
+            // exceeded the depth limit. Compare only decisions and status codes.
             (false, _) => codes(&in_json) == codes(response),
         };
         if !is_same {
@@ -63,8 +69,8 @@ fn has_unsupported_double(response: &Response) -> bool {
     response.results.iter().flat_map(sent).any(|value| is_unsupported(&value))
 }
 
-/// Whether the request of a case has an equal in JSON, which is accepted if it
-/// is.
+/// Returns whether the request of a case can be written in JSON, and is
+/// accepted or refused in both formats alike.
 pub(crate) fn has_equal(case: &Case) -> bool {
     let limits = Limits::requests();
     request_as_json(&case.request, 0).is_some_and(|json| {
@@ -77,7 +83,8 @@ impl Answer {
     ///
     /// # Errors
     ///
-    /// Returns a message if the text isn't such a response.
+    /// Returns a message if the text isn't JSON, has no `Response` array, or
+    /// has a result that can't be read.
     pub fn read_json(json: &str) -> Result<Self, String> {
         let document: Json = serde_json::from_str(json).map_err(|error| format!("the response is no JSON: {error}"))?;
         let results = document.get("Response").and_then(Json::as_array).ok_or("no \"Response\" array")?;
@@ -85,7 +92,8 @@ impl Answer {
     }
 }
 
-/// A member that is a string, or `-` as for an attribute that XML lacks.
+/// Returns a member that is a string, or `-` if there is none, as the XML
+/// reader does for a missing attribute.
 fn text<'a>(object: &'a Json, name: &str) -> &'a str {
     object.get(name).and_then(Json::as_str).unwrap_or("-")
 }

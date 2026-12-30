@@ -1,5 +1,5 @@
-//! The four naming types of core spec A.2: X.500 names, mail addresses, IP
-//! addresses and DNS names. Each keeps the text it was written as.
+//! The four naming types of core spec A.2: X.500 names, email addresses, IP
+//! addresses, and DNS names. Each value keeps the text that it was written as.
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -15,26 +15,26 @@ pub struct X500Name {
     parts: Arc<[Part]>,
 }
 
-/// A type and its value, normalised as `x500Name-equal` needs them (core spec
-/// A.3.1). Those of one relative name are sorted. Two names or ends of names
-/// are the same when their parts are.
+/// One attribute type and its value, normalized for `x500Name-equal` (core spec
+/// A.3.1). The parts of one relative name are sorted. Two names, or the ends of
+/// two names, are the same if their parts are equal.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Part {
-    /// Whether a relative name starts here.
+    /// Whether this is the first part of a relative name.
     is_first: bool,
     of_type: Text,
-    /// Whether the value is no text, but bytes in hexadecimal.
+    /// Whether the value is a sequence of bytes in hexadecimal instead of text.
     is_bytes: bool,
     value: Text,
 }
 
-/// How many parts the values of a document may still have: the parts of X.500
-/// names, and the steps and predicates of XPaths. Each takes far more memory
-/// than its text, which may be of two bytes, so each counts as a node of the
-/// document.
+/// How many more parts the values of a document can have, such as the parts of
+/// X.500 names, and the steps and predicates of XPath expressions. A part can
+/// be only two bytes of text but takes far more memory, so each part counts as
+/// a node of the document.
 pub(crate) struct Parts {
     left: usize,
-    /// Whether one was refused.
+    /// Whether a part was refused because none was left.
     pub ran_out: bool,
 }
 
@@ -43,7 +43,8 @@ impl Parts {
         Parts { left, ran_out: false }
     }
 
-    /// For what no document holds. Something else limits it.
+    /// For values that aren't in a document. Their size is limited in another
+    /// way.
     pub fn unlimited() -> Self {
         Parts::new(usize::MAX)
     }
@@ -52,14 +53,14 @@ impl Parts {
         self.left
     }
 
-    /// Takes the nodes of another document, which was read with no more left
-    /// than there are.
+    /// Subtracts the nodes of another document. That document was parsed with
+    /// the remaining number as its limit.
     #[cfg(feature = "json")]
     pub fn take_nodes(&mut self, count: usize) {
         self.left = self.left.saturating_sub(count);
     }
 
-    /// Takes one, `None` when none is left.
+    /// Takes one part. Returns `None` if none is left.
     pub fn take(&mut self) -> Option<()> {
         match self.left.checked_sub(1) {
             Some(left) => self.left = left,
@@ -69,7 +70,8 @@ impl Parts {
     }
 }
 
-/// The types RFC 2253 gives a name to, as numbers; a name may use either.
+/// The attribute types that RFC 2253 gives a name to. A distinguished name can
+/// use either the number or the name.
 const TYPE_NUMBERS: [(&str, &str); 9] = [
     ("2.5.4.3", "cn"),
     ("2.5.4.7", "l"),
@@ -83,7 +85,7 @@ const TYPE_NUMBERS: [(&str, &str); 9] = [
 ];
 
 fn normal_type(name: &str) -> Option<Text> {
-    // Nearly always in lower case or short already, which takes no memory.
+    // Nearly every name is lowercase and doesn't need a copy.
     let mut name = Cow::Borrowed(name.trim());
     if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
         name.to_mut().make_ascii_lowercase();
@@ -99,8 +101,8 @@ fn normal_type(name: &str) -> Option<Text> {
     letters.then(|| Text::new(&name))
 }
 
-/// Values compare with no regard to case, outer space, or how much inner
-/// space there is (RFC 3280, 4.1.2.4).
+/// Normalizes a value. Case, white space around the value, and the amount of
+/// white space inside it don't matter (RFC 3280, 4.1.2.4).
 fn normal_value(value: &str) -> Text {
     if value.bytes().all(|byte| byte.is_ascii_graphic() && !byte.is_ascii_uppercase()) {
         return Text::new(value);
@@ -108,10 +110,11 @@ fn normal_value(value: &str) -> Text {
     Text::lower_case(&value.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// Reads a value as RFC 2253, 2.4 writes one that may be no text: `#` and its
-/// encoding in hexadecimal, up to what [`read_value`] stops at. `after` is
-/// what follows the `#`. Only plain spaces can stand around it (RFC 2253, 4):
-/// any other white space belongs to a text.
+/// Reads a value in the form of RFC 2253, 2.4 for values that may not be text:
+/// `#` and the encoded value in hexadecimal. `after` is the text after the `#`.
+/// Reading stops at the same characters as in [`read_value`]. Only plain spaces
+/// can be around the value (RFC 2253, 4). Any other white space is part of a
+/// text.
 fn read_encoded_value(after: &str) -> Option<(Encoded, Option<char>, &str)> {
     let length = after.bytes().take_while(u8::is_ascii_hexdigit).count();
     let value = ber::read(&after[..length])?;
@@ -122,10 +125,11 @@ fn read_encoded_value(after: &str) -> Option<(Encoded, Option<char>, &str)> {
     }
 }
 
-/// Reads one value up to an unescaped `,`, `;` or `+`, which is returned.
-/// Quotes may stand around all of a value, and nowhere else (RFC 2253, 3).
+/// Reads one value up to a `,`, `;`, or `+` that is neither escaped nor in
+/// quotes. Also returns that character, or `None` at the end of the name.
+/// Quotes are only allowed around the whole value (RFC 2253, 3).
 fn read_value<'t>(rest: &mut &'t str) -> Option<(Cow<'t, str>, Option<char>)> {
-    // Most are of plain letters alone, and need no copy.
+    // Most values have only plain characters and don't need a copy.
     let plain = |byte: &u8| byte.is_ascii_graphic() && !b",;+\"\\<>".contains(byte);
     let length = rest.bytes().take_while(plain).count();
     let end = rest[length..].chars().next();
@@ -150,7 +154,8 @@ fn read_any_value(rest: &mut &str) -> Option<(String, Option<char>)> {
             '"' if bytes.iter().all(|byte| *byte == b' ') => quoted = true,
             '\\' => {
                 let (_, escaped) = chars.next()?;
-                // `\2C` is a byte in hexadecimal, `\,` the character itself.
+                // `\2C` is a byte in hexadecimal, and `\,` is the character
+                // itself.
                 match (escaped.to_digit(16), chars.peek().and_then(|next| next.1.to_digit(16))) {
                     (Some(high), Some(low)) => {
                         chars.next();
@@ -184,12 +189,12 @@ impl X500Name {
     pub(crate) fn read(text: &str, left: &mut Parts) -> Option<Self> {
         let mut parts: Vec<Part> = Vec::new();
         let mut rest = text;
-        // Where the relative name that is being read starts.
+        // The index of the first part of the current relative name.
         let mut first = 0;
         while !text.is_empty() {
             let (name, value) = rest.split_once('=')?;
             rest = value;
-            // An escaped `#`, or one in quotes, is the character itself.
+            // A `#` that is escaped or in quotes is an ordinary character.
             let (is_bytes, value, end) = if let Some(after) = rest.trim_start_matches(' ').strip_prefix('#') {
                 let (value, end, after) = read_encoded_value(after)?;
                 rest = after;
@@ -233,7 +238,8 @@ impl X500Name {
         self.parts.hash(state);
     }
 
-    /// `x500Name-match` (A.3.14): this name is the end of the other.
+    /// `x500Name-match` (A.3.14): returns whether the other name ends with this
+    /// name.
     pub(crate) fn ends(&self, other: &Self) -> bool {
         other.parts.ends_with(&self.parts)
     }
@@ -248,9 +254,9 @@ pub struct Rfc822Name {
     domain: Text,
 }
 
-/// `Local-part = Dot-string / Quoted-string` (RFC 2821, 4.1.2), of the
-/// characters that RFC 2822 names (3.2.4 and 3.2.5). A space may stand
-/// between quotes, but no control character.
+/// `Local-part = Dot-string / Quoted-string` (RFC 2821, 4.1.2), with the
+/// characters that RFC 2822 defines (3.2.4 and 3.2.5). A quoted string can
+/// contain spaces but no control characters.
 fn valid_local_part(text: &str) -> bool {
     let atom = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&byte);
     let Some(rest) = text.strip_prefix('"') else {
@@ -279,10 +285,9 @@ fn valid_label(text: &str) -> bool {
         && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-/// `Domain` of RFC 2821, 4.1.2. One label is enough, as section 2.3.5 there
-/// says. An address may stand in brackets. Of those only the forms for IPv4
-/// and IPv6 exist: any other needs a tag that a standard defines, and none
-/// does.
+/// `Domain` of RFC 2821, 4.1.2. A single label is allowed (section 2.3.5 of
+/// that RFC). An address in brackets is also allowed, but only for IPv4 and
+/// IPv6. Any other form needs a tag that a standard defines, and there is none.
 fn valid_mail_domain(text: &str) -> bool {
     let Some(rest) = text.strip_prefix('[') else {
         return text.split('.').all(valid_label);
@@ -297,7 +302,7 @@ fn valid_mail_domain(text: &str) -> bool {
 impl Rfc822Name {
     /// Parses an email address. Returns `None` if it isn't valid.
     pub fn parse(text: &str) -> Option<Self> {
-        // No domain has an `@`, but a local part in quotes may.
+        // A domain never contains an `@`, but a quoted local part can.
         let (local, domain) = text.rsplit_once('@')?;
         if !valid_local_part(local) || !valid_mail_domain(domain) {
             return None;
@@ -325,16 +330,17 @@ impl Rfc822Name {
         self.domain.hash(state);
     }
 
-    /// `rfc822Name-match` (A.3.14): `pattern` is a whole address, a domain, or
-    /// a domain with a leading dot, for itself and all below it: `.east.sun.com`
-    /// matches `Anderson@east.sun.com` and `anne.anderson@ISRG.EAST.SUN.COM`.
+    /// `rfc822Name-match` (A.3.14). `pattern` is a whole address, a domain, or
+    /// a domain with a leading dot, which matches the domain itself and
+    /// everything below it. For example, `.east.sun.com` matches
+    /// `Anderson@east.sun.com` and `anne.anderson@ISRG.EAST.SUN.COM`.
     pub(crate) fn matches(&self, pattern: &str) -> bool {
         if let Some((local, domain)) = pattern.rsplit_once('@') {
             return self.local == *Text::new(local).compared() && self.domain == Text::lower_case(domain);
         }
         let pattern = Text::lower_case(pattern);
         match pattern.strip_prefix('.') {
-            // Nothing is below an address in brackets.
+            // An address in brackets has no subdomains.
             Some(_) if self.domain.starts_with('[') => false,
             Some(domain) => *self.domain == *domain || self.domain.ends_with(pattern.as_str()),
             None => self.domain == pattern,
@@ -353,7 +359,7 @@ fn valid_ports(text: &str) -> bool {
     }
 }
 
-/// `address [ "/" mask ] [ ":" [ portrange ] ]`, an IPv6 address or mask in
+/// `address [ "/" mask ] [ ":" [ portrange ] ]`. An IPv6 address or mask is in
 /// square brackets (A.2).
 pub(crate) fn valid_ip_address(text: &str) -> bool {
     fn address(text: &str) -> Option<&str> {
@@ -377,7 +383,7 @@ pub(crate) fn valid_ip_address(text: &str) -> bool {
     }
 }
 
-/// `hostname [ ":" portrange ]`, where the first label may be `*` (A.2).
+/// `hostname [ ":" portrange ]`. The first label can be `*` (A.2).
 pub(crate) fn valid_dns_name(text: &str) -> bool {
     let (host, ports) = match text.split_once(':') {
         Some((host, ports)) => (host, Some(ports)),
@@ -386,7 +392,7 @@ pub(crate) fn valid_dns_name(text: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
     let labels = host.strip_prefix("*.").unwrap_or(host);
     // `toplabel = alpha | alpha *( alphanum | "-" ) alphanum` (RFC 2396,
-    // 3.2.2), so that no IPv4 address is a host name.
+    // 3.2.2). An IPv4 address is therefore not a host name.
     let top = labels.rsplit('.').next().unwrap_or_default();
     labels.split('.').all(valid_label)
         && top.starts_with(|first: char| first.is_ascii_alphabetic())
@@ -451,8 +457,9 @@ mod tests {
         }
     }
 
-    /// RFC 2253, 4 lets plain spaces alone stand before and after a value.
-    /// Libraries write a common name that begins so without escaping its `#`.
+    /// RFC 2253, 4 only allows plain spaces before and after a value. If a
+    /// common name starts with other white space and a `#`, libraries write the
+    /// `#` without escaping it.
     #[test]
     fn other_white_space_before_a_number_sign_makes_a_text() {
         assert!(name("cn=  #0c0161  ").same(&name("cn=a")));
@@ -517,7 +524,7 @@ mod tests {
         assert!(Rfc822Name::parse("nobody").is_none());
     }
 
-    /// RFC 2821, 4.1.2, as core spec A.2 asks.
+    /// Core spec A.2 refers to RFC 2821, 4.1.2.
     #[test]
     fn an_address_is_a_mailbox() {
         for right in [

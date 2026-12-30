@@ -41,7 +41,7 @@ impl fmt::Display for Address {
 }
 
 impl Address {
-    /// Whether no other machine can reach it.
+    /// Returns whether other machines can't reach the address.
     pub fn is_local(&self) -> bool {
         match self {
             Address::Tcp(address) => address.ip().is_loopback(),
@@ -50,11 +50,11 @@ impl Address {
     }
 }
 
-/// What gives connections.
+/// A listener that accepts connections.
 pub(crate) trait Accept: Send + Sync + 'static {
     type Stream: AsyncRead + AsyncWrite + Send + Unpin + 'static;
 
-    /// The next connection, and the address of the client if it has one.
+    /// Returns the next connection, and the client's address if there is one.
     fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, Option<SocketAddr>)>> + Send;
 }
 
@@ -63,7 +63,8 @@ impl Accept for TcpListener {
 
     async fn accept(&self) -> io::Result<(TcpStream, Option<SocketAddr>)> {
         let (stream, address) = TcpListener::accept(self).await?;
-        // A response is written as a whole, so there's nothing to wait for.
+        // Sends data without delay. A response is written as a whole, so waiting
+        // for more data has no benefit.
         let _ = stream.set_nodelay(true);
         Ok((stream, Some(address)))
     }
@@ -77,33 +78,36 @@ impl Accept for UnixSocket {
     }
 }
 
-/// A Unix socket, whose file is removed with it.
+/// A Unix socket. Dropping it removes its file.
 pub(crate) struct UnixSocket {
     listener: UnixListener,
     path: PathBuf,
-    /// The device and number of the file.
+    /// The device and inode numbers of the socket's file.
     file: (u64, u64),
 }
 
 impl UnixSocket {
-    /// Listens on a path. Nobody can connect before the file has its mode: it's
-    /// made in a folder that is closed to others, and moved from there.
+    /// Listens on a path. The file is created in a folder that is closed to
+    /// others, gets its mode there, and is then moved to the path, so nobody can
+    /// connect before the mode is set.
     pub fn bind(path: &Path, mode: u32) -> io::Result<Self> {
         if let Ok(found) = std::fs::symlink_metadata(path) {
-            // Of a server that didn't end well, or of one that runs.
+            // The file can be left over from a server that didn't stop cleanly, or
+            // belong to one that is running.
             if !found.file_type().is_socket() {
                 return Err(io::Error::other("there's a file that isn't a socket"));
             }
             match std::os::unix::net::UnixStream::connect(path) {
-                // Nobody listens.
+                // No server listens on the old socket, so it can be replaced.
                 Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {}
                 Ok(_) => return Err(io::ErrorKind::AddrInUse.into()),
                 Err(error) => return Err(io::Error::other(format!("the socket there may be in use: {error}"))),
             }
         }
         path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        // By chance, as in a container each server has the same process ID. Short,
-        // as the path of a socket can have only about 100 bytes.
+        // The name of the folder is random, because servers in different
+        // containers can have the same process ID. The name is short, because the
+        // path of a socket is limited to about 100 bytes.
         let id = new_id().ok_or_else(|| io::Error::other("there are no random numbers"))?;
         let closed = path.with_file_name(format!(".{}", &id.to_string()[..8]));
         DirBuilder::new().mode(0o700).create(&closed)?;
@@ -124,7 +128,7 @@ impl UnixSocket {
 
 impl Drop for UnixSocket {
     fn drop(&mut self) {
-        // Another server may have its own there by now.
+        // Another server may have replaced the file with its own.
         let is_ours = std::fs::symlink_metadata(&self.path).is_ok_and(|now| (now.dev(), now.ino()) == self.file);
         if is_ours {
             let _ = std::fs::remove_file(&self.path);

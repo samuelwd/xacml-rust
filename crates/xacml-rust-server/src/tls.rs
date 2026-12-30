@@ -1,4 +1,4 @@
-//! The certificates and settings of TLS.
+//! Reads certificates, and makes the TLS configuration.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -16,14 +16,15 @@ use crate::load::{Failure, FailureKind};
 
 fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, Failure> {
     let read: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(&files::read_bytes(path, files::LARGEST)?).collect();
-    // The error can quote the file, which can have a private key too.
+    // The parser's error can quote the file, and the file may also contain a
+    // private key.
     let found = read.map_err(|_| Failure::of(path, "it isn't valid PEM"))?;
     if found.is_empty() { Err(Failure::of(path, "there's no certificate in it")) } else { Ok(found) }
 }
 
 /// Reads the server's certificate and its key.
 pub(crate) fn server_certificate(files: &TlsFiles) -> Result<Arc<CertifiedKey>, Failure> {
-    // The error of a key file says nothing of what is in it.
+    // The error for a key file reveals nothing about its content.
     let key = PrivateKeyDer::from_pem_slice(&files::read_bytes(&files.key, files::LARGEST)?)
         .map_err(|_| Failure::of(&files.key, "no private key can be read"))?;
     let provider = rustls::crypto::aws_lc_rs::default_provider();
@@ -31,7 +32,7 @@ pub(crate) fn server_certificate(files: &TlsFiles) -> Result<Arc<CertifiedKey>, 
     read.map(Arc::new).map_err(|error| Failure::of(&files.certificate, error))
 }
 
-/// What client certificates are checked with.
+/// The CA certificates for checking client certificates.
 #[derive(Clone)]
 pub(crate) struct ClientCa {
     pub certificates: Vec<CertificateDer<'static>>,
@@ -39,11 +40,13 @@ pub(crate) struct ClientCa {
 }
 
 impl ClientCa {
-    /// With `or_token`, a client that shows no certificate can send a token
-    /// instead. A certificate that it shows must be valid either way.
+    /// Reads the CA certificates. With `or_token`, a client without a certificate
+    /// can connect and send a token instead. If a client sends a certificate, it
+    /// must be valid either way.
     pub fn read(path: &Path, or_token: bool) -> Result<Self, Failure> {
         let mut certificates = certificates(path)?;
-        // The same ones in another order are no change.
+        // Sorted, so that the same certificates in a different order don't count
+        // as a change.
         certificates.sort_unstable_by(|one, other| one.as_ref().cmp(other.as_ref()));
         let mut roots = RootCertStore::empty();
         for certificate in &certificates {
@@ -54,13 +57,14 @@ impl ClientCa {
         if or_token {
             verifier = verifier.allow_unauthenticated();
         }
-        // Otherwise there's no handshake without a certificate from one of these.
+        // Without `or_token`, the handshake fails for a client without a
+        // certificate from one of these CAs.
         let verifier = verifier.build().map_err(|error| Failure::of(path, error))?;
         Ok(ClientCa { certificates, verifier })
     }
 }
 
-/// A configuration that serves HTTP/1.1.
+/// Returns a configuration for HTTP/1.1.
 pub(crate) fn config(certificate: &Arc<CertifiedKey>, ca: Option<&ClientCa>) -> Result<Arc<ServerConfig>, Failure> {
     let builder = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
@@ -71,7 +75,8 @@ pub(crate) fn config(certificate: &Arc<CertifiedKey>, ca: Option<&ClientCa>) -> 
     };
     let mut config = builder.with_cert_resolver(Arc::new(SingleCertAndKey::from(Arc::clone(certificate))));
     if ca.is_some() {
-        // A resumed session has no new check of the client's certificate.
+        // Turns off session resumption, because a resumed session wouldn't check
+        // the client's certificate again.
         config.session_storage = Arc::new(NoServerSessionStorage {});
     }
     config.alpn_protocols = vec![b"http/1.1".to_vec()];

@@ -1,4 +1,4 @@
-//! Counters, in the text format of Prometheus.
+//! Counters, written in the text format of Prometheus.
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -9,7 +9,7 @@ use xacml_rust::Decision;
 use crate::events::{Event, Refusal};
 use crate::load::Part;
 
-/// Every status that this server's own code answers with.
+/// Every status that this server's own code can answer with.
 const STATUSES: [u16; 15] = [200, 400, 401, 403, 404, 405, 406, 408, 409, 413, 415, 421, 500, 501, 503];
 const DECISIONS: [Decision; 4] = [Decision::Permit, Decision::Deny, Decision::NotApplicable, Decision::Indeterminate];
 
@@ -20,7 +20,8 @@ pub(crate) struct Metrics {
     refused_connections: AtomicU64,
     failed_handshakes: AtomicU64,
     failed_loads: [AtomicU64; Part::ALL.len()],
-    /// Whether what is in use is older than the files, as the last load failed.
+    /// 1 if the last load failed, so that the server may use older content than
+    /// the files have. Otherwise, 0.
     last_load_failed: [AtomicU64; Part::ALL.len()],
 }
 
@@ -38,7 +39,7 @@ impl Metrics {
         match event {
             Event::Refused(Refusal::TooManyConnections) => add(&self.refused_connections),
             Event::Refused(Refusal::Handshake(..)) => add(&self.failed_handshakes),
-            // The number of a part is its place in `Part::ALL`.
+            // The number of a part is its index in `Part::ALL`.
             Event::LoadFailed(part, _) => {
                 add(&self.failed_loads[*part as usize]);
                 self.last_load_failed[*part as usize].store(1, Relaxed);
@@ -50,7 +51,7 @@ impl Metrics {
                     counter.fetch_add(of_kind.count() as u64, Relaxed);
                 }
             }
-            // Those that a status counts, and what isn't counted.
+            // These events are counted by their HTTP status or not at all.
             _ => {}
         }
     }

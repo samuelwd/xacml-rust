@@ -1,4 +1,4 @@
-//! Evaluating a loaded policy over a request (core spec section 7).
+//! Evaluates a loaded policy for a request (core spec section 7).
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -22,22 +22,23 @@ use crate::text::Text;
 use crate::value::Value;
 use crate::xml::escaped_length;
 
-/// A bag no longer than this is always read through.
+/// Bags up to this length are always searched one value after the other.
 const SHORT_BAG: usize = 16;
 
-/// The steps of calling a function of the program's own, besides those for what
-/// it is given and gives.
+/// The steps that a call of a custom function costs, in addition to the steps
+/// for its arguments and its result.
 const CALL: usize = 8;
 
-/// What an expression gave: one value or a bag, borrowed where it can be.
+/// The result of an expression: one value or a bag, borrowed where possible.
 #[derive(Debug, Clone)]
 enum Found<'c> {
     One(Cow<'c, Value>),
     Bag(Cow<'c, [Value]>),
 }
 
-/// The variables of the policy being evaluated. Each is evaluated when it
-/// is first referred to, and then kept (core spec 7.8).
+/// The variables of the policy that is being evaluated. A variable is evaluated
+/// when an expression first refers to it, and its result is then kept (core
+/// spec 7.8).
 struct Variables<'c> {
     definitions: &'c [Expr],
     found: Vec<OnceCell<Result<Found<'c>, Box<Status>>>>,
@@ -45,12 +46,13 @@ struct Variables<'c> {
 
 impl<'c> Variables<'c> {
     fn new(definitions: &'c [Expr]) -> Self {
-        // An empty Vec takes no memory, which is the usual case.
+        // Most policies define no variables, and an empty `Vec` allocates no
+        // memory.
         Variables { definitions, found: definitions.iter().map(|_| OnceCell::new()).collect() }
     }
 }
 
-/// The result of a target or a part of one (core spec 7.7).
+/// The result of a target, or of a part of a target (core spec 7.7).
 enum Matched {
     Yes,
     No,
@@ -59,13 +61,15 @@ enum Matched {
 
 pub(crate) struct Evaluator<'c> {
     context: &'c Context<'c>,
-    /// The program's own, by their place.
+    /// The custom functions. `Expr::Custom` has the index of its function.
     functions: &'c [Registered],
-    /// The policies that applied, when the request asks for them.
+    /// The policies that applied. `None` if the request doesn't ask for them.
     applied: Option<RefCell<Vec<Arc<PolicyName>>>>,
-    /// The error of the first rule, policy or set that was "Indeterminate".
+    /// The error of the first rule, policy, or policy set that was evaluated to
+    /// "Indeterminate". Empty if there was none.
     failed: OnceCell<Box<Status>>,
-    /// The values that indexes have read.
+    /// The number of values that policy indexes have scanned in string and
+    /// URI bags during this evaluation.
     read: Cell<usize>,
 }
 
@@ -73,8 +77,9 @@ fn wrong_shape() -> Failure {
     Status::processing("an expression gave a bag for a value, or a value for a bag").into()
 }
 
-/// "True" if any item is; otherwise "Indeterminate" if any could not be
-/// told; otherwise "False".
+/// Returns `true` at the first true result. A stopped evaluation returns
+/// immediately with its error. Otherwise, returns the first error if any test
+/// failed, or `false` if all results were false.
 fn any<T>(
     items: impl IntoIterator<Item = T>,
     mut test: impl FnMut(T) -> Result<bool, Failure>,
@@ -93,7 +98,9 @@ fn any<T>(
     unknown.map_or(Ok(false), Err)
 }
 
-/// "False" if any item is; otherwise as [`any`] the other way about.
+/// Returns `false` at the first false result. A stopped evaluation returns
+/// immediately with its error. Otherwise, returns the first error if any test
+/// failed, or `true` if all results were true.
 fn all<T>(
     items: impl IntoIterator<Item = T>,
     mut test: impl FnMut(T) -> Result<bool, Failure>,
@@ -107,23 +114,26 @@ impl<'c> Evaluator<'c> {
         Evaluator { context, functions, applied, failed: OnceCell::new(), read: Cell::new(0) }
     }
 
-    /// The policies that applied, and the error of the first rule, policy or set
-    /// that was "Indeterminate".
+    /// Returns the policies that applied, or none if the request doesn't ask
+    /// for them. Also returns the error of the first rule, policy, or policy
+    /// set that was evaluated to "Indeterminate", if any.
     pub fn finish(self) -> (Vec<Arc<PolicyName>>, Option<Box<Status>>) {
         (self.applied.map(RefCell::into_inner).unwrap_or_default(), self.failed.into_inner())
     }
 
-    /// The value of a rule, policy or set that could not be evaluated. Every
-    /// "Indeterminate" of this evaluator is made here, so that the first is
-    /// kept whatever a combining algorithm then makes of it. An index passes
-    /// over no child that would have been one: see [`crate::guard`].
+    /// Returns the "Indeterminate" verdict of a rule, policy, or policy set,
+    /// and stores its error in `failed` if it's the first. Every new error must
+    /// be passed to this method, because a combining algorithm can discard the
+    /// verdict. An index never skips a child that would be "Indeterminate": see
+    /// [`crate::guard`].
     #[cold]
     fn unknown(&self, extent: Extent, status: Box<Status>) -> Verdict {
         self.failed.get_or_init(|| status.clone());
         Verdict::Indeterminate(extent, status)
     }
 
-    /// The children to evaluate: all, or those the index does not pass over.
+    /// Returns the children to evaluate: all of them, or those that the index
+    /// doesn't skip.
     fn order<'e>(&'e self, index: Option<&'e PolicyIndex>, count: usize) -> Order<'e, 'c> {
         match index {
             Some(index) => Order::Likely(Likely::new(index, self.context, self.applied.is_some(), &self.read)),
@@ -159,7 +169,8 @@ impl<'c> Evaluator<'c> {
         if matches!(matched, Matched::No) {
             return Ok(Verdict::NotApplicable);
         }
-        // A place is made for each, used or not.
+        // `Variables::new` creates a cell for each variable, even if it's never
+        // used.
         self.context.budget.steps(policy.variables.len() / 4)?;
         let variables = Variables::new(&policy.variables);
         let combined = combine(
@@ -185,8 +196,10 @@ impl<'c> Evaluator<'c> {
         self.conclude(matched, combined, &set.duties, &Variables::new(&[]))
     }
 
-    /// Core spec C.9: asks each child's target alone, then evaluates the
-    /// one that applies.
+    /// Evaluates a policy set with `only-one-applicable` (core spec C.9): first
+    /// the targets of the children, and then only the child whose target
+    /// matches. The result is "Indeterminate" as soon as a target fails or a
+    /// second one matches.
     fn only_one_applicable(&self, set: &'c PolicySet) -> Result<Verdict, BudgetExceeded> {
         let unknown = |status| Ok(self.unknown(Extent::Both, status));
         let mut selected = None;
@@ -209,7 +222,7 @@ impl<'c> Evaluator<'c> {
         }
         match selected {
             Some(child) => match self.node(child)? {
-                // This algorithm does not track the extent of an error (C.1).
+                // This algorithm doesn't track the extent of an error (C.1).
                 Verdict::Indeterminate(_, status) => unknown(status),
                 verdict => Ok(verdict),
             },
@@ -217,8 +230,9 @@ impl<'c> Evaluator<'c> {
         }
     }
 
-    /// Adds the policy's own obligations and advice to the combined result,
-    /// and lets an "Indeterminate" target have its say (Table 7).
+    /// Adds the obligations and advice of the policy or policy set to the
+    /// combined result. If the target is "Indeterminate", returns the result
+    /// that Table 7 gives for it instead.
     fn conclude(
         &self,
         matched: Matched,
@@ -239,7 +253,7 @@ impl<'c> Evaluator<'c> {
         }
     }
 
-    /// Core spec 7.11, Table 4.
+    /// Evaluates a rule (core spec 7.11, Table 4).
     fn rule(&self, rule: &'c Rule, variables: &Variables<'c>) -> Result<Verdict, BudgetExceeded> {
         self.context.budget.step()?;
         let unknown = |status| Ok(self.unknown(rule.effect.into(), status));
@@ -258,8 +272,9 @@ impl<'c> Evaluator<'c> {
         self.with_duties(rule.effect, Duties::default(), &rule.duties, variables)
     }
 
-    /// Core spec 7.18: evaluates what goes with this effect. If any of it is
-    /// "Indeterminate", so is the whole rule or policy.
+    /// Evaluates the obligations and advice for this effect (core spec 7.18),
+    /// and adds them to `duties`. If one is "Indeterminate", so is the whole
+    /// rule or policy.
     fn with_duties(
         &self,
         effect: Effect,
@@ -278,7 +293,8 @@ impl<'c> Evaluator<'c> {
         Ok(Verdict::Decided(effect, duties))
     }
 
-    /// Core spec 5.39: one assignment for each value, none for an empty bag.
+    /// Evaluates one obligation or advice (core spec 5.39). Each value of a bag
+    /// gives one attribute assignment, and an empty bag gives none.
     #[inline(never)]
     fn duty(&self, duty: &'c DutyExpression, variables: &Variables<'c>) -> Result<Duty, Failure> {
         self.context.budget.written(escaped_length(&duty.id))?;
@@ -289,7 +305,8 @@ impl<'c> Evaluator<'c> {
                 Found::One(value) => std::slice::from_ref(value.as_ref()),
                 Found::Bag(values) => values,
             };
-            // Each value may be written into every one of many results.
+            // Counts the size of the output, because each value can be written
+            // into every one of many results.
             let names = escaped_length(&assignment.id)
                 + assignment.category.as_deref().map_or(0, escaped_length)
                 + assignment.issuer.as_deref().map_or(0, escaped_length);
@@ -308,7 +325,7 @@ impl<'c> Evaluator<'c> {
 
     // ---- targets ----------------------------------------------------------
 
-    /// Core spec 7.7, Tables 1 to 3.
+    /// Evaluates a target (core spec 7.7, Tables 1 to 3).
     fn target(&self, target: &'c Target) -> Result<Matched, BudgetExceeded> {
         let matched = all(target, |any_of| any(any_of, |all_of| all(all_of, |one| self.one_match(one))));
         match matched {
@@ -318,7 +335,8 @@ impl<'c> Evaluator<'c> {
         }
     }
 
-    /// Core spec 7.6: true when the function is, for any value of the bag.
+    /// Evaluates a `<Match>` (core spec 7.6), which is true if its function is
+    /// true for any value of the bag.
     fn one_match(&self, one: &'c Match) -> Result<bool, Failure> {
         let budget = self.context.budget;
         budget.step()?;
@@ -332,11 +350,12 @@ impl<'c> Evaluator<'c> {
         })
     }
 
-    /// Whether the bag that a source gave holds the value.
+    /// Returns whether `bag`, the bag of `source`, contains the value.
     fn is_in(&self, value: &Value, bag: &[Value], source: &Source) -> Result<bool, Failure> {
         match source {
-            // Only a long bag may be worth an index: a short one is read
-            // through here, with none of the cost of finding out.
+            // `Context::holds` can build an index for a bag, which is only
+            // worthwhile for a long one. For a short bag, even checking whether
+            // to build it would cost too much.
             Source::Attribute { slot, .. } if bag.len() > SHORT_BAG => self.context.holds(*slot, value),
             _ => apply::is_in(value, bag, self.context.budget),
         }
@@ -357,7 +376,7 @@ impl<'c> Evaluator<'c> {
         }
     }
 
-    /// Core spec 7.3.7.
+    /// Evaluates an `<AttributeSelector>` (core spec 7.3.7).
     fn selector(&self, selector: &'c Selector) -> Result<Vec<Value>, Failure> {
         let budget = self.context.budget;
         let nothing = || {
@@ -391,7 +410,7 @@ impl<'c> Evaluator<'c> {
         let mut values = Vec::with_capacity(nodes.len());
         for node in nodes {
             budget.steps(KEPT + content.end(node) - node)?;
-            // This counts the bytes that were put together too.
+            // `count_parsing` also counts the bytes that are joined here.
             let text: String = content.texts(node).collect();
             apply::count_parsing(selector.data_type, &text, budget)?;
             values.push(Value::parse(selector.data_type, &text).map_err(Status::processing)?);
@@ -411,7 +430,8 @@ impl<'c> Evaluator<'c> {
                     None => {
                         let result = match self.expression(&variables.definitions[*index], variables) {
                             Ok(found) => Ok(found),
-                            // A stopped evaluation is not kept: it ends here.
+                            // A stopped evaluation isn't kept, because the whole
+                            // evaluation ends here.
                             Err(failure) => Err(failure.status()?),
                         };
                         variables.found[*index].get_or_init(|| result)
@@ -472,7 +492,8 @@ impl<'c> Evaluator<'c> {
         variables: &Variables<'c>,
     ) -> Result<Found<'c>, Failure> {
         let result = if let [first, second] = arguments {
-            // Two arguments, the usual number, need no list on the heap.
+            // Most functions have two arguments, which need no list on the
+            // heap.
             let (first, second) = (self.one(first, variables)?, self.one(second, variables)?);
             self.apply(function, &[&first, &second], pattern)
         } else {
@@ -483,8 +504,9 @@ impl<'c> Evaluator<'c> {
         result.map(|value| Found::One(Cow::Owned(value)))
     }
 
-    /// Applies a function to single values. `pattern` is the first argument's
-    /// regular expression when the loader could compile it.
+    /// Applies a function to single values. `pattern` is the compiled regular
+    /// expression of the first argument, or `None` if it wasn't known when the
+    /// policy was loaded.
     #[inline]
     fn apply(&self, function: &Scalar, arguments: &[&Value], pattern: Option<&Pattern>) -> Result<Value, Failure> {
         let budget = self.context.budget;
@@ -499,9 +521,10 @@ impl<'c> Evaluator<'c> {
         Ok(Value::Boolean(matched))
     }
 
-    /// Core spec A.3.5. An argument that decides the answer does so also
-    /// after one that is "Indeterminate": `or` SHALL be "True" if at least
-    /// one argument is, and `and` "False" if one is.
+    /// Evaluates a logical function (core spec A.3.5). An argument that decides
+    /// the result does so even after an "Indeterminate" argument: `or` SHALL be
+    /// "True" if at least one argument is "True", and `and` SHALL be "False" if
+    /// at least one is "False".
     fn logic(&self, function: Logic, arguments: &'c [Expr], variables: &Variables<'c>) -> Result<bool, Failure> {
         match (function, arguments) {
             (Logic::Or, _) => any(arguments, |argument| self.truth(argument, variables)),
@@ -533,7 +556,8 @@ impl<'c> Evaluator<'c> {
         }
         let could_reach = found + unknown.len() >= wanted;
         match unknown.into_iter().next() {
-            // Only errors that could have made the difference count.
+            // An error only matters if the argument could have changed the
+            // result.
             Some(status) if could_reach => Err(Failure::Indeterminate(status)),
             _ => Ok(false),
         }
@@ -591,8 +615,8 @@ impl<'c> Evaluator<'c> {
         }
     }
 
-    /// The bag an expression gave, with what was kept of searches in it when
-    /// it is the request's own.
+    /// Returns the bag of an expression. If the bag comes directly from the
+    /// request, it includes the search data that is kept for its slot.
     fn kept<'b>(&'b self, expression: &Expr, values: &'b [Value]) -> apply::Bag<'b> {
         let kept = match expression {
             Expr::Request(Source::Attribute { slot, .. }) => self.context.kept(*slot),
@@ -601,10 +625,10 @@ impl<'c> Evaluator<'c> {
         apply::Bag { values, kept }
     }
 
-    /// Applies the function a match or a higher-order function names. It is
-    /// inlined and has the function by reference, as this is done for each pair
-    /// of two long bags: taking a function apart to hand it on, with a data type
-    /// in it, takes longer than reading it where it is.
+    /// Applies the function of a `<Match>` or of a higher-order function. For
+    /// two long bags, this method can run once for each pair of values, so it's
+    /// inlined and takes `function` by reference. Copying the function with its
+    /// data type into the call was slower.
     #[inline(always)]
     fn inner(&self, function: &Inner, arguments: &[&Value], pattern: Option<&Pattern>) -> Result<Value, Failure> {
         self.context.budget.steps(1 + arguments.len() / 16)?;
@@ -616,8 +640,9 @@ impl<'c> Evaluator<'c> {
         }
     }
 
-    /// Apart, as the functions of XACML go through the one above for each pair
-    /// of two long bags.
+    /// Applies a custom function to single values. This is a separate function
+    /// that is never inlined, so that `inner`, which can run for each pair of
+    /// values of two long bags, stays small.
     #[inline(never)]
     fn custom_inner(&self, function: u16, arguments: &[&Value]) -> Result<Value, Failure> {
         let arguments: Vec<Argument<'_>> = arguments.iter().copied().map(Argument::One).collect();
@@ -649,8 +674,9 @@ impl<'c> Evaluator<'c> {
         })
     }
 
-    /// Calls a function of the program's own. The call is counted, and what it
-    /// is given and gives by their size; what it does with them is not known.
+    /// Calls a custom function. The budget counts the call itself, and the
+    /// sizes of the arguments and the result. It can't count the work that the
+    /// function does with them.
     #[inline(never)]
     fn call(&self, function: u16, arguments: &[Argument<'_>]) -> Result<ExpressionValue, Failure> {
         let budget = self.context.budget;
@@ -665,7 +691,8 @@ impl<'c> Evaluator<'c> {
             values.iter().try_for_each(|value| budget.steps(value.size() / 16))?;
         }
         let failed = |message: Text| {
-            // It is quoted wherever this call is evaluated.
+            // The message is copied into a status each time this call is
+            // evaluated.
             budget.steps(message.len() / 4)?;
             Err(Status::processing(format!("the function {} failed: {message}", function.identifier)).into())
         };
@@ -688,7 +715,7 @@ impl<'c> Evaluator<'c> {
         Ok(result)
     }
 
-    /// Core spec A.3.12.
+    /// Evaluates a higher-order function (core spec A.3.12).
     fn higher_order(
         &self,
         function: HigherOrder,
@@ -699,7 +726,8 @@ impl<'c> Evaluator<'c> {
     ) -> Result<Found<'c>, Failure> {
         let found: Vec<Found<'c>> =
             arguments.iter().map(|argument| self.expression(argument, variables)).collect::<Result<_, _>>()?;
-        // A single value is a bag of one here: its type was checked.
+        // The loader has checked the types, so a single value can be treated as
+        // a bag of one value here.
         let bags: Vec<&[Value]> = found
             .iter()
             .map(|found| match found {
@@ -712,7 +740,8 @@ impl<'c> Evaluator<'c> {
         let result = match (function, &bags[..]) {
             (HigherOrder::AnyOfAll, [first, second]) => all(*second, |second| any(*first, |first| pair(first, second))),
             (HigherOrder::AllOfAny, [first, second]) => all(*first, |first| any(*second, |second| pair(first, second))),
-            // Else the first would be gone through with no step.
+            // With an empty second bag, the next arm would go through the whole
+            // first bag without counting any steps.
             (HigherOrder::AllOfAll, [_, []]) => Ok(true),
             (HigherOrder::AllOfAll, [first, second]) => all(*first, |first| all(*second, |second| pair(first, second))),
             (HigherOrder::AnyOf | HigherOrder::AnyOfAny, _) => any(Tuples::new(&bags), |tuple| test(&tuple)),
@@ -729,8 +758,9 @@ impl<'c> Evaluator<'c> {
         Ok(Found::One(Cow::Owned(Value::Boolean(result?))))
     }
 
-    /// Core spec A.3.15. With no `<Content>` nothing is selected, which
-    /// gives the zero and the "False" that it asks for.
+    /// Evaluates an XPath function (core spec A.3.15). Without a `<Content>`,
+    /// no nodes are selected, so the result is 0 or "False", as the section
+    /// requires.
     fn xpath(&self, function: XPathFunction, arguments: &[&Value]) -> Result<Value, Failure> {
         let budget = self.context.budget;
         let mut selected = Vec::with_capacity(2);
@@ -745,12 +775,14 @@ impl<'c> Evaluator<'c> {
         }
         let result = match (function, &selected[..]) {
             (XPathFunction::Count, [(_, _, nodes)]) => Value::Integer(nodes.len().into()),
-            // Nodes of two categories are of two documents, so never the same.
+            // Nodes of two categories belong to two documents, so they are
+            // never the same.
             (_, [(category, Some(content), first), (other, _, second)]) if category == other => {
                 Value::Boolean(any(first, |&node| {
                     budget.step()?;
-                    // Both are in document order, and what is below a node
-                    // comes right after it.
+                    // Both lists are in document order, and the nodes below a
+                    // node come directly after it. So if any node of `second`
+                    // matches, the first one that isn't before `node` does.
                     let after = second.partition_point(|&other| content.place(other) < content.place(node));
                     let same = |&other: &usize| {
                         other == node || function == XPathFunction::SameOrBelow && content.has_within(node, other)
@@ -764,7 +796,8 @@ impl<'c> Evaluator<'c> {
     }
 }
 
-/// Every way to take one value from each bag, as an odometer counts.
+/// Iterates over every way to take one value from each bag. The last bag
+/// changes fastest, like the last digit of a counter.
 struct Tuples<'b> {
     bags: &'b [&'b [Value]],
     at: Vec<usize>,

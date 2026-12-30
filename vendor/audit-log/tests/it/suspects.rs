@@ -1,4 +1,5 @@
-//! One record over which a receiver fails, told from a receiver that is down.
+//! Tests that a single record that makes a receiver fail is told apart from a receiver that
+//! is down.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -10,7 +11,8 @@ use crate::forward::{Receiver, all, give, start};
 
 const FAILED: Delivery = Delivery::Failed(Trouble::Busy);
 
-/// Takes everything but what has one of these numbers in it.
+/// Returns a receiver that fails if a request has a number for which `bad` returns `true`, and
+/// otherwise takes the request.
 fn fails_over(bad: impl Fn(i64) -> bool + Send + 'static) -> Receiver {
     Receiver::new(move |numbers| {
         if numbers.iter().any(|number| bad(*number)) {
@@ -21,7 +23,8 @@ fn fails_over(bad: impl Fn(i64) -> bool + Send + 'static) -> Receiver {
     })
 }
 
-/// Gives good records, numbered from 1000, until so many were refused. Says how many.
+/// Gives good records, numbered from 1000, until this many records were refused. Returns how
+/// many were given.
 fn give_until_refused(log: &AuditLog, refused: u64) -> i64 {
     let mut number = 1000;
     let begun = Instant::now();
@@ -40,7 +43,7 @@ fn sorted(mut numbers: Vec<i64>) -> Vec<i64> {
     numbers
 }
 
-/// The numbers of the records in a file of refused ones.
+/// Returns the numbers of the records in a file of refused records.
 fn refused_in(path: &Path) -> Vec<i64> {
     let number = |line: &serde_json::Value| {
         let record: serde_json::Value =
@@ -63,7 +66,7 @@ fn a_record_that_breaks_the_receiver_holds_up_no_other() {
     wait("the others", || receiver.taken().len() == 19);
     let requests = receiver.0.lock().unwrap().batches.len();
     assert!(requests < 40, "{requests} requests");
-    // It isn't given up before others were taken again and again.
+    // The record is only refused after 12 failures, each followed by a request that succeeds.
     let status = log.status().destinations.remove(0);
     assert_eq!((status.refused, status.waiting), (0, 1));
     assert!(status.oldest.is_some());
@@ -77,7 +80,7 @@ fn a_record_that_breaks_the_receiver_holds_up_no_other() {
 
 #[test]
 fn a_document_that_always_fails_holds_up_no_other() {
-    // As Elasticsearch answers: each has a fate of its own.
+    // Elasticsearch also answers with a separate fate for each record.
     let receiver = Receiver::new(|numbers| {
         let fate = |number: &i64| match number {
             3 => Fate::Failed(Trouble::Busy),
@@ -105,7 +108,8 @@ fn an_outage_refuses_nothing() {
         }
         let log = start(destination);
         give(&log, 0..200);
-        // Many attempts, alone too, and more than can be set aside.
+        // This gives time for many attempts, also with single records. There are more records
+        // than can be set aside.
         wait("attempts", || {
             receiver.0.lock().unwrap().batches.len() > 200
         });
@@ -129,7 +133,7 @@ fn an_outage_refuses_nothing() {
 
 #[test]
 fn a_receiver_that_fails_most_of_the_time_gets_every_record() {
-    // 9 of 10 requests fail, whatever is in them.
+    // About 9 of 10 requests fail, whatever their content.
     let mut random = 7_u64;
     let receiver = Receiver::new(move |_| {
         random ^= random << 13;
@@ -157,7 +161,7 @@ fn a_receiver_that_fails_most_of_the_time_gets_every_record() {
 
 #[test]
 fn many_bad_records_hold_up_no_other() {
-    // More than can be set aside, and in a row.
+    // There are more bad records than can be set aside, and many of them follow each other.
     let is_bad = |number: i64| (100..170).contains(&number) || number % 10 == 3;
     let folder = Folder::new();
     for spooled in [false, true] {
@@ -182,7 +186,7 @@ fn many_bad_records_hold_up_no_other() {
 
 #[test]
 fn once_no_more_can_be_set_aside_the_worst_ones_go_first() {
-    // By their waits alone, none of them would be refused within minutes.
+    // With their normal waits, none of the records would be refused within minutes.
     let receiver = fails_over(|number| number < 300 && number % 3 == 0);
     let slow = Duration::from_secs(1);
     let log = start(receiver.destination().retry(slow, slow * 60));
@@ -194,7 +198,7 @@ fn once_no_more_can_be_set_aside_the_worst_ones_go_first() {
 #[test]
 fn a_shutdown_ends_the_search_for_a_bad_record_in_a_spool() {
     let folder = Folder::new();
-    // Slow, and it fails over everything.
+    // The receiver is slow and always fails.
     let receiver = Receiver::new(|_| {
         std::thread::sleep(Duration::from_millis(50));
         FAILED
@@ -206,7 +210,8 @@ fn a_shutdown_ends_the_search_for_a_bad_record_in_a_spool() {
     wait("a request", || requests() > 1);
     let before = requests();
     let left = log.shutdown(LONG);
-    // One that was set aside is sent again with the others too.
+    // A record that was set aside is counted twice, because it's also among the others that
+    // will be sent again.
     let batches = receiver.0.lock().unwrap().batches.clone();
     let alone = batches.iter().filter(|size| **size == 1).count() as u64;
     assert_eq!(left.spooled, 400 + alone);
@@ -215,7 +220,7 @@ fn a_shutdown_ends_the_search_for_a_bad_record_in_a_spool() {
 
 #[test]
 fn one_bad_record_does_not_stop_the_application() {
-    // It comes first, and nothing else shows that the receiver works.
+    // The bad record comes first, and nothing else shows that the receiver works.
     let receiver = fails_over(|number| number == 0);
     let log = start(receiver.destination().on_full(OnFull::Stop));
     let logger = log.logger();
@@ -233,7 +238,8 @@ fn one_bad_record_does_not_stop_the_application() {
 #[test]
 fn what_is_set_aside_survives_a_restart_and_keeps_no_room_in_the_spool() {
     let folder = Folder::new();
-    // Each of three records fails alone once, and then the receiver has no time for it.
+    // Each of the first three records fails alone once. After that, the receiver is too busy
+    // for it.
     let mut failed = Vec::new();
     let receiver = Receiver::new(move |numbers| match numbers {
         [number @ 0..3] if failed.contains(number) => Delivery::Again(Trouble::Busy, None),
@@ -256,7 +262,7 @@ fn what_is_set_aside_survives_a_restart_and_keeps_no_room_in_the_spool() {
         let event = event(number).detail("note", "x".repeat(900));
         logger.record(event).is_ok()
     };
-    // Three times what the spool has room for.
+    // These records take three times the room of the spool.
     for number in 0..3000 {
         wait("room", || record(number));
     }
@@ -266,7 +272,7 @@ fn what_is_set_aside_survives_a_restart_and_keeps_no_room_in_the_spool() {
     let left = log.shutdown(LONG);
     assert_eq!((left.records, left.spooled), (0, 3));
 
-    // The receiver takes them in the second run, each once.
+    // In the second run, the receiver takes each of the three records once.
     receiver.answers(|_| Delivery::Taken);
     let log = start(destination());
     wait("the three", || log.status().destinations[0].waiting == 0);
@@ -298,7 +304,7 @@ fn a_shutdown_keeps_what_is_set_aside_in_the_file_of_refused_records() {
 #[test]
 fn a_batch_taken_in_part_is_counted_once() {
     let folder = Folder::new();
-    // It takes all but one record, and has no time for another request after that.
+    // The receiver takes all records except number 7, for which it's always too busy.
     let receiver = Receiver::new(|numbers| {
         let fate = |number: &i64| match number {
             7 => Fate::Again(Trouble::Busy),
@@ -327,7 +333,7 @@ fn a_batch_taken_in_part_is_counted_once() {
         siem.sent == 99
     });
     assert!(begun.elapsed() < LONG);
-    // A restart would send them all again.
+    // After a restart, all records would be sent again.
     let left = log.shutdown(LONG);
     assert_eq!((left.records, left.spooled), (0, 100));
 }
@@ -337,20 +343,21 @@ fn the_file_of_refused_records_is_the_one_at_its_path() {
     let folder = Folder::new();
     let path = folder.path("refused");
     let receiver = Receiver::new(|_| Delivery::Refused);
-    // One line fits, and a second one doesn't.
+    // One line fits into the file, and a second one doesn't.
     let destination = || receiver.destination().refused_records(&path, 600);
     let log = start(destination());
     let refuse = |number: i64| {
         give(&log, number..number + 1);
         wait("the refusal", || {
-            // At once: between two looks it goes from one queue to the other.
+            // Both numbers come from one status. With two calls, the record could move from
+            // one queue to the other in between, and be counted in neither.
             let status = log.status();
             status.waiting == 0 && status.destinations[0].waiting == 0
         });
     };
     refuse(1);
     assert_eq!(refused_in(&path), [1]);
-    // The operator dealt with it, in each of three ways.
+    // The operator handles the record, and removes, moves, or empties the file.
     std::fs::remove_file(&path).unwrap();
     refuse(2);
     assert_eq!(refused_in(&path), [2]);
@@ -367,15 +374,15 @@ fn the_file_of_refused_records_is_the_one_at_its_path() {
     refuse(4);
     assert_eq!(refused_in(&path), [4]);
 
-    // Nobody else writes it meanwhile.
+    // No other log can write the file meanwhile.
     let second = builder().to(destination()).start().unwrap_err();
     assert!(second.to_string().contains("another process"), "{second}");
     let left = log.shutdown(LONG);
     assert_eq!((left.records, left.untold), (0, 0));
 }
 
-/// Gives records while the receiver is down, until the spool and the queue are full. Says how
-/// many went in.
+/// Gives records while the receiver is down, until the log drops or refuses one. Returns how many
+/// calls succeeded.
 fn fill(log: &AuditLog) -> i64 {
     let mut number = 0;
     let before = |log: &AuditLog| log.status().destinations[0].dropped;
@@ -390,7 +397,8 @@ fn fill(log: &AuditLog) -> i64 {
     number
 }
 
-/// Whether the log takes a record again. With `OnFull::Drop` it's one that isn't dropped.
+/// Gives new records until the receiver has taken one. With `OnFull::Drop`, some may be
+/// dropped before that.
 fn goes_on(log: &AuditLog, receiver: &Receiver, number: i64) {
     let mut next = number;
     wait("a new record", || {
@@ -402,7 +410,7 @@ fn goes_on(log: &AuditLog, receiver: &Receiver, number: i64) {
 
 #[test]
 fn records_that_always_fail_do_not_hold_up_a_spool_that_is_full() {
-    // As many as can be set aside, and more.
+    // There's one bad record, or more of them than can be set aside.
     std::thread::scope(|scope| {
         for (bad, on_full) in [
             (1, OnFull::Stop),
@@ -425,7 +433,7 @@ fn records_that_always_fail_do_not_hold_up_a_spool_that_is_full() {
                     }
                 });
                 goes_on(&log, &receiver, given);
-                // Each is refused once enough others were taken.
+                // Each bad record is refused once enough others were taken.
                 let mut number = given + 1_000_000;
                 wait("the end", || {
                     let _ = log.logger().record(event(number));
@@ -462,7 +470,8 @@ fn records_that_have_to_wait_do_not_hold_up_a_spool_that_is_full() {
     };
     let log = start(destination());
     let given = fill(&log);
-    // It fails over each of them once, and then has no time for it.
+    // The receiver fails for each request with one of these records. Once a record has failed
+    // alone, the receiver is too busy for it when it comes alone again.
     let mut failed = std::collections::HashSet::new();
     receiver.answers(move |numbers| match numbers {
         [number @ 3..67] if !failed.insert(*number) => Delivery::Again(Trouble::Busy, None),
@@ -473,7 +482,7 @@ fn records_that_have_to_wait_do_not_hold_up_a_spool_that_is_full() {
     let left = log.shutdown(LONG);
     assert_eq!((left.records, left.untold), (0, 0));
     assert!(left.spooled >= 64);
-    // In the next run it takes them, each once.
+    // In the next run, the receiver takes each of them once.
     receiver.answers(|_| Delivery::Taken);
     let log = start(destination());
     wait("the rest", || log.status().destinations[0].waiting == 0);
@@ -493,7 +502,7 @@ fn a_full_spool_of_one_segment_from_an_earlier_run_is_delivered() {
     let log = start(destination());
     let given = fill(&log);
     let left = log.shutdown(Duration::from_millis(100));
-    // One segment has all of them, as version 0.1 wrote it if many came at once.
+    // All records are in one segment, as version 0.1 wrote them if many arrived at once.
     let mut segments: Vec<_> = std::fs::read_dir(folder.path("spool"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -514,7 +523,7 @@ fn a_full_spool_of_one_segment_from_an_earlier_run_is_delivered() {
             Delivery::Taken
         }
     });
-    // The first run may still have a write that it was in.
+    // The first run may still be finishing a write.
     let mut log = None;
     wait("the end of the first run", || {
         log = builder().to(destination()).start().ok();
@@ -549,8 +558,8 @@ fn a_disk_that_takes_nothing_holds_up_the_spool_only_as_long_as_it_does() {
             Delivery::Taken
         }
     });
-    // What it has goes out, but for one that couldn't be set aside.
-    // The spool has room for some 800, and the others wait in memory.
+    // The records in the spool are delivered, except the one that couldn't be set aside. The
+    // spool has room for about 800 records, and the others wait in memory.
     wait("what is in the spool", || receiver.taken().len() > 500);
     std::thread::sleep(Duration::from_millis(300));
     assert!(log.logger().ready().is_err() && log.status().destinations[0].failing);

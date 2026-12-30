@@ -72,8 +72,8 @@ mod json {
 
     #[test]
     fn json_timestamp_defaults_to_rfc3339_with_nanosecond_precision() {
-        // Differs: microseconds, as RFC 5424 has no more, so that the same text can go
-        // everywhere.
+        // Differs: the time has microseconds, because RFC 5424 allows no more. The same
+        // text can then be used in every format.
         let time = std::time::UNIX_EPOCH + Duration::from_nanos(1_798_126_245_123_456_789);
         let line = text(
             Format::Json,
@@ -98,8 +98,8 @@ mod json {
 
     #[test]
     fn json_escapes_html_unsafe_characters() {
-        // Differs: `<` is no danger in a line of JSON. A page that shows the log escapes
-        // what it shows.
+        // Differs: `<` isn't dangerous in a line of JSON. A page that shows the log must
+        // escape its content.
         assert!(line("<script>&").contains("<script>&"));
     }
 
@@ -111,8 +111,8 @@ mod json {
 
     #[test]
     fn json_handles_long_string_values_without_truncation() {
-        // Differs: a text is cut at the bound that its type declares, and the record
-        // says so.
+        // Differs: a text is cut at the limit that its type declares, and the record
+        // lists the field.
         line(&"x".repeat(4096));
         let long = text(
             Format::Json,
@@ -168,8 +168,8 @@ mod cef {
 
     #[test]
     fn cef_custom_severity_function_maps_event_types() {
-        // Differs: the catalog has the severity, one of four. The severities clamped to
-        // 0 and 10 there can't be given here.
+        // Differs: the catalog sets one of four severities. The original test's
+        // severities that are clamped to 0 and 10 can't be set here.
         let of = |name| severity(&line(Event::new(name))).to_owned();
         assert_eq!(
             [of("test.severity.info"), of("test.severity.low")],
@@ -183,7 +183,7 @@ mod cef {
 
     #[test]
     fn cef_extension_fields_use_default_mapping() {
-        // Differs: the actor's ID is `suid`, and only a name is `suser`.
+        // Differs: the actor's ID is in `suid`, and `suser` only has a name.
         let line = line(user_create("a").actor(Party::new("user", "u-1").name("alice")));
         for field in [" suid=u-1 ", " suser=alice ", " outcome=success "] {
             assert!(line.contains(field), "{line}");
@@ -227,7 +227,7 @@ mod cef {
 
     #[test]
     fn cef_control_characters_stripped_from_extension_values() {
-        // Differs: they're written as text, so that nobody takes the value for another.
+        // Differs: control characters are written as text, so that they stay visible.
         let line = line(user_create("a").reason("a\u{0}b\u{1b}c"));
         assert!(
             line.contains(" reason=aU+0000bU+001Bc ") && !line.chars().any(char::is_control),
@@ -237,8 +237,8 @@ mod cef {
 
     #[test]
     fn cef_framework_fields_use_correct_extension_keys() {
-        // Differs: the product in the header is the application, and the time is in
-        // UTC, so there's no `dtz`.
+        // Differs: the product in the header is the application. The time is in UTC, so
+        // there's no `dtz`.
         assert!(line(user_create("a")).contains(" dvchost=prod-01"));
     }
 
@@ -449,7 +449,7 @@ mod multi_output_fanout {
         builder().to(one).to(two).start().unwrap()
     }
 
-    /// `per_output_buffer_config.feature`: a bound that is left out has a default.
+    /// `per_output_buffer_config.feature`: a limit that isn't set has a default.
     #[test]
     fn syslog_output_defaults_buffer_size_when_omitted() {
         let log = auditor(Destination::syslog(Syslog::tcp("127.0.0.1:1")));

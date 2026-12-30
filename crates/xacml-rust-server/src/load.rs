@@ -1,5 +1,5 @@
-//! Reads all that the server takes from files: the policies, certificates, and
-//! tokens, each by itself. A load that fails changes nothing.
+//! Loads everything that the server reads from files: the policies, certificates, and
+//! tokens. Each part is loaded separately. A load that fails changes nothing.
 
 use std::fmt::{self, Write as _};
 use std::path::Path;
@@ -14,8 +14,8 @@ use crate::config::Config;
 use crate::policies::{Policies, Taken};
 use crate::tls::{self, ClientCa};
 
-/// What is loaded by itself, so that one that is wrong doesn't keep the others
-/// from being loaded.
+/// A set of files that is loaded separately, so that an error in one part doesn't prevent
+/// the others from being loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Part {
     Tokens,
@@ -25,10 +25,10 @@ pub(crate) enum Part {
 }
 
 impl Part {
-    /// In the order in which they're reported.
+    /// All parts, in the order in which they're reported.
     pub const ALL: [Part; 4] = [Part::Tokens, Part::ServerCertificate, Part::ClientCa, Part::Policies];
 
-    /// As logs, metrics and answers have it.
+    /// Returns the name of the part in logs, metrics, and answers.
     pub fn name(self) -> &'static str {
         match self {
             Part::Tokens => "tokens",
@@ -38,7 +38,7 @@ impl Part {
         }
     }
 
-    /// The parts that the settings have.
+    /// Returns the parts that the settings configure.
     pub fn of(config: &Config) -> impl Iterator<Item = Part> {
         let (has_tokens, tls) = (config.tokens.is_some(), config.tls.as_ref());
         let (has_tls, has_ca) = (tls.is_some(), tls.is_some_and(|files| files.client_ca.is_some()));
@@ -51,15 +51,16 @@ impl Part {
     }
 }
 
-/// What a load has taken.
+/// The result of a load that succeeded.
 #[derive(Debug, Clone)]
 pub(crate) struct Loaded {
     pub part: Part,
-    /// The tokens, certificates, or root policies.
+    /// The number of tokens, client CA certificates, or root policies. A loaded server
+    /// certificate chain counts as one.
     pub count: usize,
-    /// The policies that others refer to.
+    /// The number of policies that others refer to.
     pub references: usize,
-    /// Of the policies.
+    /// The revision of the policies. `None` for other parts.
     pub revision: Option<Arc<str>>,
 }
 
@@ -74,18 +75,18 @@ impl fmt::Display for Loaded {
     }
 }
 
-/// How clients connect and say who they are.
+/// The settings for connections and authentication.
 #[derive(Clone, Default)]
 pub(crate) struct Access {
     pub tls: Option<Arc<ServerConfig>>,
-    /// `None` if a client needs no token.
+    /// `None` if clients need no token.
     pub tokens: Option<Arc<Tokens>>,
-    /// Goes up when the certificates of the client CA change, so that a connection
-    /// from before can be told.
+    /// Increases when the certificates of the client CA change, so that connections from
+    /// before the change can be recognized.
     pub authority: u64,
 }
 
-/// What [`Access::tls`] is made of.
+/// The parts from which [`Access::tls`] is made.
 #[derive(Default)]
 struct Tls {
     certificate: Option<Arc<CertifiedKey>>,
@@ -96,8 +97,8 @@ struct Tls {
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub kind: FailureKind,
-    /// It names the file, and has the text of a policy error only if the settings
-    /// ask for it.
+    /// The error text names the file when a path is available. Policy error details are
+    /// included only when the settings request them.
     text: String,
 }
 
@@ -105,9 +106,9 @@ pub(crate) struct Failure {
 pub(crate) enum FailureKind {
     /// A file is missing, or can't be read.
     Unreadable,
-    /// What is in the files is wrong.
+    /// The content of a file is wrong.
     Invalid,
-    /// It took too long.
+    /// The load took too long.
     Timeout,
     Internal,
 }
@@ -117,7 +118,7 @@ impl Failure {
         Failure { kind, text: text.into() }
     }
 
-    /// For a file with something wrong in it.
+    /// An error for a file with invalid content.
     pub fn of(path: &Path, what: impl fmt::Display) -> Self {
         Self::new(FailureKind::Invalid, format!("{path:?}: {what}"))
     }
@@ -126,15 +127,15 @@ impl Failure {
         Self::new(FailureKind::Unreadable, format!("{path:?}: {error}"))
     }
 
-    /// For a load that panicked.
+    /// An error for a load that panicked.
     pub fn internal() -> Self {
         Self::new(FailureKind::Internal, "internal error")
     }
 }
 
 impl fmt::Display for Failure {
-    /// On one line, as an error can quote a policy, and whoever wrote that could
-    /// make up lines of the log.
+    /// Writes the text on one line. An error can quote a policy, and the author of the
+    /// policy could otherwise forge lines in the log.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.text.chars().try_for_each(|one| match one.is_control() {
             true => write!(f, "{}", one.escape_default()),
@@ -143,7 +144,7 @@ impl fmt::Display for Failure {
     }
 }
 
-/// All that is loaded, and loaded again.
+/// Everything that is loaded from files, with the methods to reload it.
 pub(crate) struct Files {
     pdp: ReloadablePdp,
     /// What the last load read.
@@ -156,9 +157,11 @@ pub(crate) struct Files {
 /// The policies of one load.
 pub(crate) struct InUse {
     pub pdp: Arc<Pdp>,
-    /// The same for the same policies: `sha256:` and a hash.
+    /// The hash of the policies, starting with `sha256:`. The same policies always have
+    /// the same revision.
     pub revision: Arc<str>,
-    /// The ID of the root policy, if there's one that isn't combined with others.
+    /// The ID of the root policy, if there is only one and the settings name no combining
+    /// algorithm.
     pub root: Option<Arc<str>>,
     roots: usize,
     references: usize,
@@ -183,7 +186,8 @@ impl Files {
         Self::load_with(Pdp::builder(), config)
     }
 
-    /// The same, with what else a builder has, such as functions.
+    /// Like [`Files::load`], with a builder that can have more settings, such as custom
+    /// functions.
     pub fn load_with(builder: PdpBuilder, config: &Config) -> Result<Self, (Part, Failure)> {
         let taken = Arc::default();
         let mut builder = builder
@@ -204,7 +208,7 @@ impl Files {
         Ok(files)
     }
 
-    /// Loads one part again. After an error, what is in use stays.
+    /// Loads one part again. After an error, the previous files stay in use.
     pub fn reload(&self, part: Part, config: &Config) -> Result<Loaded, Failure> {
         let missing = || Failure::new(FailureKind::Internal, "the settings don't have it");
         match part {
@@ -223,7 +227,8 @@ impl Files {
             }
             Part::Policies => {
                 self.pdp.reload().map_err(|error| describe(&error, &self.taken, config))?;
-                // One load of a part runs at a time, so these are of the same one.
+                // Only one load of a part runs at a time, so `pdp` and `taken` are from
+                // the same load.
                 let new = InUse::of(self.pdp.current(), &self.taken);
                 *self.in_use.write().unwrap_or_else(PoisonError::into_inner) = new;
             }
@@ -235,7 +240,8 @@ impl Files {
         change(&mut self.access.write().unwrap_or_else(PoisonError::into_inner));
     }
 
-    /// Replaces a part of what TLS is made of, if both parts go together.
+    /// Replaces the certificate or the client CA. After an error, for example if TLS
+    /// refuses the combination, nothing changes.
     fn change_tls(&self, change: impl FnOnce(&Tls) -> Tls) -> Result<(), Failure> {
         let mut now = self.tls();
         let new = change(&now);
@@ -244,7 +250,8 @@ impl Files {
         let certificates = |tls: &Tls| tls.ca.as_ref().map(|ca| ca.certificates.clone());
         let has_new_ca = certificates(&now) != certificates(&new);
         *now = new;
-        // Together, so a handshake that was checked with the old one has its number.
+        // Both change under one lock, so a handshake that used the old CA also has the old
+        // number.
         self.change(|access| {
             access.tls = config;
             access.authority += u64::from(has_new_ca);
@@ -256,7 +263,7 @@ impl Files {
         self.tls.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What is in use of a part.
+    /// Returns the counts and, for policies, the revision currently in use for this part.
     pub fn loaded(&self, part: Part) -> Loaded {
         if part == Part::Policies {
             let InUse { roots: count, references, revision, .. } = &*self.policies();
@@ -279,11 +286,11 @@ impl Files {
     }
 }
 
-/// Whether a message is a path and what is wrong with the file or folder there. Others can
-/// quote a policy.
+/// Returns whether a message consists of a path and a problem with the file or folder
+/// there. Other messages can quote a policy.
 fn says_only_of_files(message: &str) -> bool {
     let Some((_, what)) = message.split_once("\": ") else { return false };
-    // Such as "No such file or directory (os error 2)".
+    // A system error, such as "No such file or directory (os error 2)".
     let number = what.rsplit_once("(os error ").and_then(|(_, rest)| rest.strip_suffix(')')?.parse().ok());
     number.is_some_and(|number| std::io::Error::from_raw_os_error(number).to_string() == what)
         || [
@@ -311,9 +318,11 @@ fn describe(error: &LoadError, taken: &Mutex<Taken>, config: &Config) -> Failure
     }
     let path = match &error.document {
         Some(PolicyDocument::Provided(path)) => Some(format!("{path:?}")),
-        // Of a file that couldn't be read. The message begins with its path.
+        // The error is about a file that couldn't be read. The message begins with the
+        // file's path.
         _ if is_unread => message.split_once("\": ").map(|(path, _)| format!("{path}\"")),
-        // The library's messages for these two name its methods.
+        // The library's messages for no root policy and for several name its methods, so
+        // they are replaced.
         None => match taken.lock().unwrap_or_else(PoisonError::into_inner).roots.len() {
             0 => return Failure::new(kind, "there's no root policy"),
             1 => None,

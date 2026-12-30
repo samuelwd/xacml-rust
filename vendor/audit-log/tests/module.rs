@@ -1,7 +1,8 @@
-//! The FIPS build without its module. OpenSSL reads its configuration once for a
-//! process, so each case has a process of its own.
+//! Tests of the `fips` build when the FIPS module is missing, isn't the default, or fails
+//! later, and when another provider is loaded beside it. OpenSSL reads its configuration
+//! once per process, so each case runs in its own process.
 //!
-//! `scripts/fips-env.sh` writes the configurations and runs these tests.
+//! Run these tests with `scripts/fips-env.sh`, which writes the OpenSSL configurations.
 #![cfg(feature = "fips")]
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
@@ -19,23 +20,25 @@ use common::{Folder, Gate, LONG, builder, event, wait};
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 
-/// The configurations' folder.
+/// Returns the folder with the OpenSSL configurations.
 fn folder() -> PathBuf {
     let folder = std::env::var_os("AUDIT_LOG_FIPS");
     let folder = folder.expect("run the tests of the FIPS build with scripts/fips-env.sh");
     PathBuf::from(folder)
 }
 
-/// Runs one of the tests below in a process with this configuration.
+/// Runs one of the ignored tests below in a new process with this OpenSSL configuration.
+/// `says` is passed on in `SAYS` and `ACME`, and `preload` is a library for `LD_PRELOAD`.
+/// Returns what the test printed.
 #[track_caller]
 fn alone(test: &str, configuration: &str, says: &str, preload: &Path) -> String {
     let out = Command::new(std::env::current_exe().expect("the test knows its file"))
         .args(["--exact", test, "--ignored", "--nocapture"])
-        // An absolute path stands for itself.
+        // If `configuration` is an absolute path, `join` returns it unchanged.
         .env("OPENSSL_CONF", folder().join(configuration))
         .env("LD_PRELOAD", preload)
         .env("SAYS", says)
-        // What `acme.c` has, where the configuration names it.
+        // Selects what the provider in `acme.c` offers, if the configuration loads it.
         .env("ACME", says)
         .output()
         .expect("the test runs itself");
@@ -48,7 +51,7 @@ fn alone(test: &str, configuration: &str, says: &str, preload: &Path) -> String 
     said.into_owned()
 }
 
-/// Makes a library of a file in `tests/module`.
+/// Compiles `tests/module/<name>.c` to a shared library, and returns its path.
 fn library(name: &str) -> PathBuf {
     let library = folder().join(format!("{name}.so"));
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/module");
@@ -77,7 +80,9 @@ fn without_the_module_nothing_starts() {
     }
 }
 
-/// Before the module in the list, OpenSSL would take what the other has from there.
+/// A provider that claims `fips=yes` and has SHA-256 or a kind of key that the log uses is refused,
+/// whether it's listed before or after the module. If it's listed first, OpenSSL would select its
+/// algorithms instead of the module's.
 #[test]
 fn another_provider_that_says_it_is_approved_is_refused() {
     library("acme");
@@ -85,7 +90,8 @@ fn another_provider_that_says_it_is_approved_is_refused() {
         for has in ["sha256", "hmac", "ed25519", "generate"] {
             alone("nothing_starts", configuration, has, Path::new(""));
         }
-        // A MAC without the kind of key is never asked for.
+        // OpenSSL never uses the HMAC operation of a provider without HMAC keys, so this
+        // provider isn't refused.
         alone(
             "hashes_are_the_modules",
             configuration,
@@ -113,8 +119,8 @@ fn hashes_are_the_modules() {
     assert!(text.contains(&mac), "{text}");
 }
 
-/// OpenSSL keeps the errors of a thread until somebody asks. A host that never asks has
-/// them there when this library comes.
+/// Adds the errors of a failed call to OpenSSL's error queue of this thread, `count` times, as a
+/// host program does that doesn't read the errors of its own calls.
 fn leave_errors(count: usize) {
     let errors = openssl::x509::X509::from_pem(b"none").unwrap_err();
     for _ in 0..count {
@@ -141,7 +147,8 @@ fn errors_that_the_host_left_are_not_the_modules() {
     }
 }
 
-/// Every kind of log, and one whose settings are wrong.
+/// Returns the settings of a log for several kinds of destinations, and of two logs without a
+/// destination, which are invalid.
 #[cfg_attr(not(feature = "forward"), allow(unused_mut))]
 fn logs(folder: &Folder) -> Vec<Builder> {
     let file = || LogFile::new(folder.path("audit.log"));
@@ -167,18 +174,19 @@ fn nothing_starts() {
         let text = error.to_string();
         let why = text.strip_prefix("the OpenSSL FIPS module can't be used: ");
         let says = match &*says {
-            // Before the module it is the default too, which is seen first.
+            // Two checks can find this provider, and both messages name SHA-256. If it's
+            // listed before the module, it's also the default, which is checked first.
             "sha256" => "SHA-256",
             "hmac" => "HMAC also comes from outside the module",
             "ed25519" | "generate" => "Ed25519 also comes from outside the module",
             says => says,
         };
         assert!(why.is_some_and(|why| why.contains(says)), "{text}");
-        // The error that the host left isn't shown with it.
+        // The message doesn't include the error that `leave_errors` left.
         assert!(!text.contains("no start line"), "{text}");
     };
     let folder = Folder::new();
-    // Twice: a first try must not leave the process in a state that passes.
+    // Runs twice, because a failed first attempt must not make a later one succeed.
     for _ in 0..2 {
         for log in logs(&folder) {
             leave_errors(1);
@@ -186,7 +194,7 @@ fn nothing_starts() {
             assert!(matches!(error, StartError::Fips(_)), "{error}");
             refuses(&error);
         }
-        // Before the files are looked for.
+        // The file doesn't exist, but the module is checked first.
         let error = verify(&[folder.path("none")], &[]).unwrap_err();
         assert!(matches!(error, VerifyError::Fips(_)), "{error}");
         refuses(&error);
@@ -201,7 +209,8 @@ fn nothing_starts() {
     assert_eq!(std::fs::read_dir(folder.path("")).unwrap().count(), 0);
 }
 
-/// OpenSSL's own provider may be there too, when the default property keeps it out.
+/// The test also runs with OpenSSL's `default` provider loaded, in `beside.cnf`. That
+/// provider isn't used while `fips=yes` is a default property.
 #[test]
 fn a_process_that_stops_using_the_module_loses_no_record() {
     let library = library("lose");
@@ -217,8 +226,9 @@ fn a_process_that_stops_using_the_module_loses_no_record() {
     }
 }
 
-/// A host can put its own generator of random numbers in OpenSSL's place, by a call or by
-/// the configuration, and every check of the module still passes.
+/// A host program can replace OpenSSL's random number generator, by a call or in the
+/// configuration, and every check of the module still passes. Record IDs must not depend on
+/// that generator.
 #[test]
 fn random_numbers_are_the_modules_whatever_the_host_uses() {
     let library = library("random");
@@ -230,8 +240,8 @@ fn random_numbers_are_the_modules_whatever_the_host_uses() {
                 .find_map(|line| Some(line.split_once("the ID ")?.1.to_owned()));
             id.expect("the test says it")
         };
-        // The first ID of a log says nothing but its random key. By the host's
-        // numbers, both would be the same, or there would be none.
+        // The first ID of a log depends only on its random key. With the replaced generator,
+        // the two IDs would be equal, or the log wouldn't start.
         assert_ne!(id(), id(), "{configuration}");
     }
 }
@@ -244,8 +254,8 @@ fn an_id_is_made() {
     println!("the ID {}", log.logger().new_id());
 }
 
-/// `lose.c` takes the default property away, and gives it back. `random.c` spoils
-/// the host's random numbers.
+/// Calls `getppid`, which the preloaded library replaces. `lose.c` removes the default
+/// property `fips=yes`, or restores it. `random.c` replaces OpenSSL's random numbers.
 fn turn() {
     assert!(std::os::unix::process::parent_id() > 0);
 }
@@ -254,7 +264,7 @@ fn is_failing(log: &AuditLog) -> bool {
     let status = log.status().destinations.remove(0);
     let trouble = status.trouble.map(|trouble| trouble.kind);
     assert!(trouble.is_none_or(|kind| kind == audit_log::Trouble::Fips));
-    // It says which check failed, also once that is over.
+    // `fips_error` has the failed check, and keeps it after the module works again.
     let error = status.fips_error;
     assert!(trouble.is_none() || error.is_some());
     assert!(error.is_none_or(|text| text.contains("`default_properties` isn't `fips=yes`")));
@@ -292,7 +302,7 @@ fn a_chained_file_waits() {
     assert_eq!((lines(), common::numbers(&path)), (6, (0..6).collect()));
     assert!(!is_failing(&running));
 
-    // What isn't written until the end is counted.
+    // `shutdown` returns the number of records that it couldn't write in time.
     turn();
     give(&running, 6..8);
     let left = running.shutdown(std::time::Duration::from_millis(200));
@@ -323,7 +333,7 @@ fn a_value_without_its_hash_says_so() {
     wait("the first", || log.status().destinations[0].sent == 1);
 
     turn();
-    // It is written, and the hash is all that it lacks.
+    // `record_and_wait` returns `Ok`, because the record is written with `[unhashed]`.
     let event_with_note = event(1).detail("note", "Zoë");
     logger.record_and_wait(event_with_note, LONG).unwrap();
     wait("the second", || log.status().destinations[0].sent == 2);
@@ -360,7 +370,8 @@ mod remote {
 
     use super::*;
 
-    /// Takes everything once it's open.
+    /// A transport that asks for the records again until `is_open(true)`, and then takes them and
+    /// stores their numbers.
     #[derive(Clone, Default)]
     pub struct Receiver(Arc<Mutex<(bool, Vec<u64>)>>);
 
@@ -379,7 +390,7 @@ mod remote {
 
         fn taken(&self) -> Vec<u64> {
             let mut taken = self.0.lock().unwrap().1.clone();
-            // A position that can't be written has some sent twice.
+            // If the read position of the spool can't be saved, some records are sent twice.
             taken.sort_unstable();
             taken.dedup();
             taken
@@ -400,7 +411,7 @@ mod remote {
         }
     }
 
-    /// Asks OpenSSL for something on the thread that also reads the spool.
+    /// A transport that leaves OpenSSL errors on the thread that also reads the spool.
     struct Careless(Receiver, usize);
 
     impl Transport for Careless {
@@ -450,7 +461,8 @@ mod remote {
         let before = size();
 
         turn();
-        // Neither read nor written: the first is in hand.
+        // While the module fails, the spool is neither read nor written. The receiver can
+        // still get the first record, which was read before.
         give(4..6);
         receiver.is_open(true);
         let kind = || {
@@ -472,8 +484,8 @@ mod remote {
     }
 }
 
-/// The check asks OpenSSL for things that it refuses. That must hold for many threads at
-/// once.
+/// Each check of the module makes requests that OpenSSL refuses. The checks must also work on
+/// many threads at the same time.
 #[test]
 fn many_threads_ask_at_once() {
     let folder = Folder::new();

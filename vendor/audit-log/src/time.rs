@@ -2,21 +2,21 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The moment after this time, or one in a hundred years if it's longer than a clock
-/// can count.
+/// Returns the moment after this time. Times above about 100 years are shortened to
+/// that, which an `Instant` can represent. If it can't, returns the current moment.
 pub(crate) fn after(time: Duration) -> Instant {
     const CENTURY: Duration = Duration::from_secs(100 * 366 * 86_400);
     let now = Instant::now();
     now.checked_add(time.min(CENTURY)).unwrap_or(now)
 }
 
-/// Time since 1970. A clock set before that gives 0.
+/// Returns the time since 1970, or 0 if the clock is set to an earlier time.
 pub(crate) fn since_epoch(time: SystemTime) -> Duration {
     time.duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
-/// Year, month, and day of a count of days since 1970-01-01, in the proleptic
-/// Gregorian calendar.
+/// Converts a count of days since 1970-01-01 to the year, month, and day in the
+/// proleptic Gregorian calendar.
 fn civil(days: u64) -> (u64, u64, u64) {
     let shifted = days + 719_468;
     let era = shifted / 146_097;
@@ -44,7 +44,7 @@ struct Parts {
     nanos: u32,
 }
 
-/// RFC 3339 has four digits for the year, so 9999 is the last one.
+/// The last second of the year 9999. RFC 3339 has only four digits for the year.
 const LAST_SECOND: u64 = 253_402_300_799;
 
 fn parts(time: SystemTime) -> Parts {
@@ -97,7 +97,7 @@ pub(crate) fn java(time: SystemTime) -> String {
     )
 }
 
-/// Reads what [`rfc3339`] wrote.
+/// Parses the format that [`rfc3339`] writes.
 pub(crate) fn parse(text: &str) -> Option<SystemTime> {
     let bytes = text.as_bytes();
     let shape = b"0000-00-00T00:00:00.000000Z";

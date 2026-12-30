@@ -35,7 +35,7 @@ def is_permitted(team, action):
 class App(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
-        # Your application takes the user from its session.
+        # Keeps the example short. A real application takes the user from its session.
         user = urllib.parse.parse_qs(url.query).get("user", [""])[0]
         if url.path != "/report":
             status, text = 404, "not found\n"

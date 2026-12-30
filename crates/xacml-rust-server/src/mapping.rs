@@ -1,8 +1,8 @@
-//! AuthZEN requests as XACML requests, and XACML results as AuthZEN decisions.
+//! Converts AuthZEN requests to XACML requests, and XACML results to AuthZEN decisions.
 //!
-//! `docs/authzen.md` has the mapping. It follows the working group's draft of an
-//! [XACML profile](https://hackmd.io/@oidf-wg-authzen/xacml-to-authzen), and
-//! settles what the draft leaves open. Nothing here knows of HTTP.
+//! `docs/authzen.md` describes the mapping. It follows the working group's draft of an
+//! [XACML profile](https://hackmd.io/@oidf-wg-authzen/xacml-to-authzen), and defines what
+//! the draft leaves open. This module doesn't depend on HTTP.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -15,20 +15,20 @@ pub(crate) const SUBJECT_ID: &str = "urn:oasis:names:tc:xacml:1.0:subject:subjec
 pub(crate) const RESOURCE_ID: &str = "urn:oasis:names:tc:xacml:1.0:resource:resource-id";
 pub(crate) const ACTION_ID: &str = "urn:oasis:names:tc:xacml:1.0:action:action-id";
 
-/// The most bytes in the names of all nested members of a request. Each name has
-/// those of the objects around it, so a short request can have very long ones.
+/// The maximum bytes of the names of all nested members of a request. Each name includes
+/// the names of the objects around it, so a short request can produce very long names.
 const MOST_NAMES: usize = 1 << 20;
 
-/// What becomes of a `Permit` with obligations.
+/// How a `Permit` with obligations is answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Obligations {
-    /// It's a deny, as a PEP may not read the context.
+    /// As a deny, because a PEP may not read the context.
     Deny,
-    /// It's a permit, with the obligations in the context.
+    /// As a permit, with the obligations in the context.
     InContext,
 }
 
-/// Why a request can't be written in XACML.
+/// The reason that a request can't be written in XACML.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NotMapped(String);
 
@@ -38,10 +38,11 @@ impl fmt::Display for NotMapped {
     }
 }
 
-/// The XACML request for one evaluation.
+/// Returns the XACML request for one evaluation.
 ///
-/// Adds to `steps` what it took, in units of about an evaluation step, also after an error.
-/// The evaluations of a batch can share a large entity, and it's mapped for each of them.
+/// Adds the work to `steps`, also after an error. One unit is about as much work as an
+/// evaluation step. The work must be counted because the evaluations of a batch can share a
+/// large entity, which is mapped again for each of them.
 pub(crate) fn request(asked: &EvaluationRequest, steps: &mut u64) -> Result<Request, NotMapped> {
     let (subject, action, resource) = (&*asked.subject, &*asked.action, &*asked.resource);
     let mut mapping = Mapping { request: Request::new(), names_left: MOST_NAMES, steps };
@@ -63,17 +64,18 @@ struct Mapping<'s> {
     steps: &'s mut u64,
 }
 
-/// One of the four parts of a request, which is a category in XACML.
+/// One of the four parts of a request. Each part is a category in XACML.
 struct Entity {
     name: &'static str,
     category: &'static str,
-    /// The names of its attributes, each of which has one origin.
+    /// The names of the attributes so far. Each attribute must come from a single member.
     taken: HashSet<String>,
 }
 
 impl Mapping<'_> {
-    /// `own` are the members that aren't properties. No property can add a value to
-    /// them, or a PEP that passes on properties would let others choose the subject.
+    /// Maps an entity. `own` has the members that aren't properties. A property must not
+    /// add a value to one of them. Otherwise, a PEP that passes on properties would let
+    /// others choose the subject.
     fn entity(
         &mut self,
         name: &'static str,
@@ -96,7 +98,8 @@ impl Mapping<'_> {
         Ok(())
     }
 
-    /// The nesting is at most [`authzen_rust::json::DEEPEST`].
+    /// Maps a property and its nested members. The nesting is at most
+    /// [`authzen_rust::json::DEEPEST`], so the recursion is bounded.
     fn property(&mut self, entity: &mut Entity, id: String, value: &Json) -> Result<(), NotMapped> {
         let values = match value {
             Json::Object(members) => {
@@ -129,7 +132,8 @@ impl Mapping<'_> {
                 integer.map(Value::Integer).or_else(double).ok_or_else(wrong)
             }
             Json::String(text) => self.string(entity, text),
-            // Not a value of its own, so whoever adds one here is told.
+            // Callers handle these values before, so this error shows a mistake in a new
+            // caller.
             Json::Null | Json::Array(_) | Json::Object(_) => {
                 Err(NotMapped(format!("{}: a value has no data type", entity.name)))
             }
@@ -138,7 +142,8 @@ impl Mapping<'_> {
 
     fn canonical(&mut self, entity: &Entity, value: &Json) -> Result<Value, NotMapped> {
         let text = canonical(value);
-        // A short value in a list takes much longer than its bytes in a string.
+        // Counts more steps for each byte than for a string, because a list of many short
+        // values takes much longer to convert.
         *self.steps += text.len() as u64 / 4;
         self.string(entity, &text)
     }
@@ -153,7 +158,8 @@ impl Mapping<'_> {
         *self.steps += 8 * (1 + values.len() as u64) + id.len() as u64 / 16;
         check(entity, &id)?;
         if !entity.taken.insert(id.clone()) {
-            // A name can be as long as the request.
+            // The error quotes only the start of the name, because a name can be as long as
+            // the request.
             let start: String = id.chars().take(100).collect();
             return Err(NotMapped(format!("{}: two members are the attribute {start:?}", entity.name)));
         }
@@ -167,7 +173,7 @@ fn is_plain(value: &Json) -> bool {
     matches!(value, Json::Bool(_) | Json::Number(_) | Json::String(_))
 }
 
-/// A string of XACML has only characters that XML can hold.
+/// Refuses characters that XML can't represent, because an XACML string can't contain them.
 fn check(entity: &Entity, text: &str) -> Result<(), NotMapped> {
     let is_xml = |one: char| matches!(one, '\t' | '\n' | '\r' | ' '..='\u{FFFD}' | '\u{10000}'..);
     match text.chars().find(|one| !is_xml(*one)) {
@@ -178,8 +184,8 @@ fn check(entity: &Entity, text: &str) -> Result<(), NotMapped> {
     }
 }
 
-/// JSON without white space, and with the members of objects in the order of
-/// their names, so that equal values have equal texts.
+/// Returns the JSON text without white space between tokens, and with the members of objects sorted
+/// by name, so that the order of members makes no difference.
 fn canonical(value: &Json) -> String {
     fn write(value: &Json, out: &mut String) {
         match value {
@@ -215,14 +221,16 @@ fn canonical(value: &Json) -> String {
     out
 }
 
-/// An obligation or advice that JSON can't hold.
+/// The error for an obligation or advice that JSON can't represent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NotWritten;
 
-/// The AuthZEN decision for a result: `true` for a `Permit` alone, and for one
-/// with obligations only if `obligations` says so.
+/// Returns the AuthZEN decision for a result. The decision is `true` only for a `Permit`
+/// without obligations, or for a `Permit` with obligations if `obligations` is
+/// [`Obligations::InContext`].
 ///
-/// After an error, deny access: the PEP would miss a part of an obligation.
+/// Returns `NotWritten` if an obligation or advice can't be represented. The caller
+/// must deny access because the PEP would receive incomplete information.
 pub(crate) fn decision(outcome: &Outcome, obligations: Obligations) -> Result<Decision, NotWritten> {
     let is_permit = outcome.decision == XacmlDecision::Permit
         && (outcome.obligations.is_empty() || obligations == Obligations::InContext);
@@ -248,7 +256,7 @@ pub(crate) fn decision(outcome: &Outcome, obligations: Obligations) -> Result<De
     Ok(Decision::from(is_permit).with_context(context))
 }
 
-/// Obligations or advice as the JSON Profile writes them (sections 5.2.5 and
+/// Writes obligations or advice in the format of the JSON Profile (sections 5.2.5 and
 /// 5.2.6).
 fn duties(duties: &[Duty]) -> Result<Json, NotWritten> {
     let assignment = |assignment: &AttributeAssignment| {
@@ -274,7 +282,8 @@ fn duties(duties: &[Duty]) -> Result<Json, NotWritten> {
     duties.iter().map(duty).collect()
 }
 
-/// A value as the PEP can read it back: AuthZEN's JSON has integers of 64 bits.
+/// Writes a value so that the PEP can read the same value back. AuthZEN's JSON has only
+/// integers of 64 bits.
 fn value(value: &Value) -> Result<Json, NotWritten> {
     match value {
         Value::Boolean(value) => Ok((*value).into()),
@@ -283,7 +292,7 @@ fn value(value: &Value) -> Result<Json, NotWritten> {
             value.to_i64().map(Json::from).or_else(large).ok_or(NotWritten)
         }
         Value::Double(value) => Number::from_f64(*value).map(Json::Number).ok_or(NotWritten),
-        // Its text alone doesn't say which category and namespaces it's for.
+        // The text of an XPath alone doesn't include its category and namespaces.
         Value::XPathExpression(_) => Err(NotWritten),
         other => Ok(other.to_string().into()),
     }

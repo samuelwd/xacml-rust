@@ -1,4 +1,4 @@
-//! TLS from files that may be replaced while the application runs.
+//! TLS settings from files that may be replaced while the application runs.
 
 use std::fmt;
 use std::fs::File;
@@ -12,7 +12,7 @@ use rustls::{ClientConfig, RootCertStore};
 
 use crate::primitives::sha256;
 
-/// A credential, certificate, or key is no longer than this.
+/// The most bytes that a file with a credential, certificate, or key can have.
 const LONGEST: u64 = 1 << 20;
 
 pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
@@ -33,25 +33,25 @@ pub(super) struct Tls {
     pub identity: Option<(PathBuf, PathBuf)>,
 }
 
-/// A certificate with those of its issuers, and its private key as PEM.
+/// A certificate followed by those of its issuers, and the private key as PEM.
 pub(super) struct Identity {
     pub chain: Vec<CertificateDer<'static>>,
     pub key: Vec<u8>,
 }
 
-/// What the files hold now.
+/// The current content of the files.
 pub(super) struct Material {
     pub roots: Option<Vec<CertificateDer<'static>>>,
     pub identity: Option<Identity>,
-    /// Tells whether anything changed.
+    /// A hash that changes when a file changes.
     pub fingerprint: [u8; 32],
 }
 
-/// Why there's no TLS with these settings.
+/// Why TLS can't be used with these settings.
 #[derive(Debug)]
 pub(super) enum Unusable {
     Files,
-    /// Nobody named a file, and the system has none.
+    /// No file with CA certificates is set, and the system has none.
     NoSystemRoots,
 }
 
@@ -123,13 +123,13 @@ impl Tls {
 }
 
 impl Material {
-    /// The settings of rustls.
+    /// Creates the settings for rustls.
     pub fn config(&self) -> Result<ClientConfig, Unusable> {
         self.config_for(true)
     }
 
-    /// Whether the files fit together, for a connection without TLS, which doesn't need the
-    /// certificates of the system.
+    /// Checks that the files belong together, for a connection without TLS. The system's
+    /// certificates aren't needed for that.
     pub fn check(&self) -> Result<(), Unusable> {
         self.config_for(false).map(|_| ())
     }
@@ -149,7 +149,8 @@ impl Material {
         } else if !connects {
             builder.with_root_certificates(RootCertStore::empty())
         } else {
-            // rustls calls any verifier but its own dangerous. This one asks the system.
+            // rustls calls every verifier except its own dangerous. This verifier uses the
+            // one of the operating system.
             let verifier = rustls_platform_verifier::Verifier::new(provider)
                 .map_err(|_| Unusable::NoSystemRoots)?;
             builder

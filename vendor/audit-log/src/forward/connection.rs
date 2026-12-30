@@ -1,4 +1,4 @@
-//! A connection to a syslog receiver, which never answers.
+//! A connection to a syslog receiver. The syslog protocols have no replies.
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -20,19 +20,22 @@ pub(super) enum Connection {
     Unix(std::os::unix::net::UnixDatagram),
 }
 
-/// What a look at a connection shows.
+/// The state of a connection.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Health {
     Open,
-    /// The receiver ended it, and had read everything as far as the system tells.
+    /// The receiver closed the connection without an error. That doesn't show whether
+    /// it read everything.
     Ended,
     Broken,
 }
 
-/// A connection on which the receiver confirms nothing for so long is broken.
+/// How long a connection can be idle before the system checks it with keepalive probes.
+/// On Linux and Android, also how long the receiver's system may leave data
+/// unacknowledged before the connection counts as broken.
 const SILENCE: Duration = Duration::from_secs(30);
 
-/// A stream whose reads and writes all end by one moment, however slowly the other
+/// A stream with a single deadline for all reads and writes, however slowly the other
 /// side sends its bytes.
 pub(super) struct Timed<'s> {
     pub stream: &'s TcpStream,
@@ -68,8 +71,8 @@ impl Write for Timed<'_> {
     }
 }
 
-/// Has the system find out that nobody is at the other end, which it does after 15
-/// minutes otherwise, or never while nothing is sent.
+/// Makes the operating system detect a receiver that is gone. By default, it takes
+/// about 15 minutes to do so, and never does while nothing is sent.
 pub(super) fn watch(stream: &TcpStream) -> io::Result<()> {
     let socket = socket2::SockRef::from(stream);
     let probes = socket2::TcpKeepalive::new()
@@ -82,7 +85,8 @@ pub(super) fn watch(stream: &TcpStream) -> io::Result<()> {
 }
 
 impl Connection {
-    /// Whether the receiver has closed it. Nothing else says so, as it never answers.
+    /// Checks whether the receiver has closed the connection. There's no other sign
+    /// of it, because a syslog receiver never replies.
     pub fn health(&mut self) -> Health {
         let look = |stream: &TcpStream, look: &mut dyn FnMut() -> io::Result<Health>| {
             if stream.set_nonblocking(true).is_err() {
@@ -98,7 +102,8 @@ impl Connection {
             }
             found
         };
-        // What it sends is thrown away, some of it at each look.
+        // Data that the receiver sends is discarded, up to this many reads in each
+        // check.
         const READS: usize = 64;
         match self {
             #[cfg(unix)]
@@ -137,7 +142,7 @@ impl Connection {
         }
     }
 
-    /// Whether the receiver leaves it open for so long.
+    /// Returns whether the receiver keeps the connection open for this time.
     pub fn stays_open(&mut self, time: Duration) -> bool {
         let end = after(time);
         loop {
@@ -151,7 +156,9 @@ impl Connection {
         }
     }
 
-    /// Writes it all by then. After an error nobody knows how much arrived.
+    /// Writes all bytes before `end`. After an error, it isn't known how many bytes
+    /// arrived. Does nothing for a Unix socket, which is written to in
+    /// `send_datagrams`.
     pub fn write(&mut self, bytes: &[u8], end: Instant) -> io::Result<()> {
         match self {
             #[cfg(feature = "syslog-tls")]
@@ -168,9 +175,9 @@ impl Connection {
         }
     }
 
-    /// Tells the receiver that nothing more comes, and lets it read the rest: a
-    /// connection that is dropped at once can take back what is on the way. Returns
-    /// whether it broke meanwhile.
+    /// Tells the receiver that no more data follows, and gives it up to 500 ms to
+    /// read the rest. If the connection were dropped at once, data on its way could
+    /// be lost. Returns whether the connection broke during that time.
     pub fn close(self) -> bool {
         let end = after(Duration::from_millis(500));
         let stream = match self {
@@ -203,7 +210,8 @@ impl Connection {
                 Ok(0) => return false,
                 Ok(_) => {}
                 Err(error) => {
-                    // No answer isn't a break: many receivers leave their side open.
+                    // Many receivers leave their side open, so a missing reply
+                    // doesn't count as a broken connection.
                     return !matches!(
                         error.kind(),
                         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock

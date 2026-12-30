@@ -1,4 +1,4 @@
-//! What a spool keeps, and what it does with a disk that others write to.
+//! Tests of what a spool keeps, and of a spool whose files were changed by others.
 
 use std::fs;
 use std::path::PathBuf;
@@ -9,7 +9,7 @@ use audit_log::{Delivery, OnFull, Spool, StartError, Trouble};
 use crate::common::{Folder, LONG, builder, event, wait};
 use crate::forward::{Receiver, all, give, start};
 
-/// The segments of a spool, the oldest first.
+/// Returns the segments of a spool, the oldest first.
 fn segments(folder: &std::path::Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = fs::read_dir(folder)
         .unwrap()
@@ -48,7 +48,8 @@ fn what_is_damaged_while_it_runs_is_counted_and_told() {
             let event = event(number).detail("note", "x".repeat(400));
             log.logger().record(event).unwrap();
         }
-        // `status` also counts those that are still on their way to the disk.
+        // `status` also counts records that haven't reached the disk yet, so the files are
+        // read.
         let records = |path: &PathBuf| {
             let bytes = fs::read(path).unwrap();
             bytes.windows(6).filter(|part| part == b"\"id\":\"").count()
@@ -92,7 +93,7 @@ fn a_batch_waits_for_more_however_much_the_spool_has_had() {
             .spool(Spool::new(folder.path("spool")))
     };
     let log = start(destination());
-    // More than a batch has room for, in bytes, all of it delivered.
+    // These records have more bytes than a batch can hold. All of them are delivered.
     for number in 0..500 {
         let event = event(number).detail("note", "x".repeat(4000));
         log.logger().record(event).unwrap();
@@ -107,7 +108,7 @@ fn a_batch_waits_for_more_however_much_the_spool_has_had() {
     std::thread::sleep(Duration::from_millis(200));
     let status = log.status().destinations.remove(0);
     assert_eq!((status.sent, status.waiting), (500, 99), "it didn't wait");
-    // The first of them is the oldest while the batch waits for more.
+    // While the batch waits for more records, the first one in it is the oldest.
     assert!(status.oldest.unwrap() >= Duration::from_millis(150));
     give(&log, 599..600);
     wait("the batch", || receiver.taken().len() == 600);
@@ -147,7 +148,8 @@ fn a_spool_with_nothing_to_deliver_has_all_its_room() {
         .start()
         .unwrap();
     let logger = log.logger();
-    // The first two of three lie in one segment, and beside it is no room for the third.
+    // Three records in a row don't fit in the spool together, so the room of delivered records must
+    // become free.
     for number in 0..30 {
         let large = |texts| vec!["x".repeat(4000); texts];
         let event = match number % 3 {
@@ -185,8 +187,8 @@ fn a_spool_that_somebody_made_holds_up_nothing() {
     let folder = Folder::new();
     let path = folder.path("spool");
     fs::create_dir(&path).unwrap();
-    // Every fourth byte begins what looks like a frame, some longer than the file. What that
-    // may cost is in the tests of the frames.
+    // Every fourth byte looks like the start of a frame, and some of these frames would be
+    // longer than the file. The unit tests of the frames check how much work this may cause.
     let header = b"audit-log spool 1 json\n";
     let whole = |length: u32| {
         let mut bytes = header.to_vec();
@@ -205,7 +207,7 @@ fn a_spool_that_somebody_made_holds_up_nothing() {
     let log = start(receiver.destination().spool(Spool::new(&path)));
     give(&log, 0..1);
     wait("the record", || receiver.taken().len() == 1);
-    // What was there is told.
+    // At least one record is counted as lost for each of the three files.
     assert!(log.status().destinations[0].dropped >= 3);
     log.shutdown(LONG);
 }
@@ -234,7 +236,7 @@ fn a_spool_is_never_longer_than_its_size() {
 fn damage_in_what_the_receiver_has_is_no_loss() {
     let folder = Folder::new();
     let path = folder.path("spool");
-    // It takes the first ones.
+    // The receiver takes the first five records.
     let receiver = Receiver::new(|numbers| match numbers[0] {
         0..5 => Delivery::Taken,
         _ => Delivery::Again(Trouble::Connect, None),
@@ -251,7 +253,7 @@ fn damage_in_what_the_receiver_has_is_no_loss() {
     assert_eq!(log.shutdown(LONG).spooled, 5);
     let segment = segments(&path).remove(0);
     let mut bytes = fs::read(&segment).unwrap();
-    // In the second record.
+    // This changes the second record.
     let at = bytes
         .windows(10)
         .position(|part| part == b"\"number\":1")

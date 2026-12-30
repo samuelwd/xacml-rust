@@ -1,4 +1,5 @@
-//! TLS on a system without CA certificates, such as an image made from scratch.
+//! Tests of TLS on a system without CA certificates, such as a container image built
+//! from scratch.
 
 use std::fs;
 use std::process::Command;
@@ -8,8 +9,8 @@ use audit_log::{Destination, Endpoint, StartError, Syslog};
 use crate::common::{Folder, LONG, builder, wait};
 use crate::server::{Certificates, Http, give, ok, start};
 
-/// The variables that name the system's certificates are read by the whole process, so
-/// that each test needs one of its own.
+/// The variables that name the system's certificates apply to a whole process, so the
+/// test runs in a process of its own.
 #[test]
 fn only_tls_without_a_ca_needs_the_certificates_of_the_system() {
     let folder = Folder::new();
@@ -60,7 +61,7 @@ fn child() {
         Err(StartError::Settings(_, text)) => text,
         other => panic!("{other:?}"),
     };
-    // Nothing connects at the start.
+    // The log starts without a connection.
     let tcp = Destination::syslog(Syslog::tcp("127.0.0.1:1"));
     drop(builder().to(tcp).start().unwrap());
     let tls = || Syslog::tls("127.0.0.1:1");
@@ -78,7 +79,7 @@ fn child() {
             "{text}"
         );
     }
-    // Files that don't fit are told as before, also where TLS isn't used.
+    // Files that don't belong together are reported as such, even if TLS isn't used.
     let other = certificates.path("other.key");
     for wrong in [http(), https().ca_file(&ca)] {
         let text = error(Destination::http(wrong.client_certificate(&chain, &other)));

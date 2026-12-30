@@ -1,22 +1,22 @@
-//! The values of XPath: node-sets, booleans, numbers and strings (XPath 1.0,
-//! section 1), and in XPath 2.0 sequences of nodes and of atomic values.
+//! The values of XPath: node-sets, booleans, numbers, and strings (XPath 1.0,
+//! section 1), and in XPath 2.0 also sequences of nodes and atomic values.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use super::number::Decimal;
 
-/// A value that is no node. The strings are in Unicode's Normalization Form C,
-/// as every operation is to take them (core spec 7.1.1).
+/// A value that isn't a node. Its strings are in Unicode Normalization Form C,
+/// which every operation needs (core spec 7.1.1).
 #[derive(Debug, Clone)]
 pub(super) enum Atom<'c> {
     Boolean(bool),
-    /// The one kind of number of XPath 1.0.
+    /// The only type of number in XPath 1.0.
     Double(f64),
     String(Cow<'c, str>),
-    // Of XPath 2.0 from here on.
-    /// The text of an element or an attribute, which has no type without a
-    /// schema (`xs:untypedAtomic`).
+    // The rest are only in XPath 2.0.
+    /// The text of a node other than a comment, a processing instruction, or a
+    /// namespace. Without a schema, it has no type (`xs:untypedAtomic`).
     Untyped(Cow<'c, str>),
     Integer(i64),
     Decimal(Decimal),
@@ -28,19 +28,19 @@ pub(super) enum Item<'c> {
     Atom(Atom<'c>),
 }
 
-/// What an expression gives.
+/// The value of an expression.
 #[derive(Debug, Clone)]
 pub(super) enum Value<'c> {
-    /// In XPath 1.0 in document order, each once. In 2.0 as they come, and the
-    /// empty sequence is one of these.
+    /// A list of nodes, or an empty sequence. In XPath 1.0 the nodes are in
+    /// document order without duplicates. In XPath 2.0 they can be in any order.
     Nodes(Vec<usize>),
     One(Atom<'c>),
     /// Two or more items that are not all nodes.
     Items(Vec<Item<'c>>),
 }
 
-/// The bytes of memory that a node and an item take, as steps. A list has room
-/// for up to twice as many as it holds, and is copied as it grows.
+/// The steps to charge for the memory of one node or item in a list. A list can
+/// have capacity for twice as many items as it holds, and is copied when it grows.
 pub(super) const NODE: usize = 2;
 pub(super) const ITEM: usize = 16;
 
@@ -87,7 +87,7 @@ impl<'c> Value<'c> {
 }
 
 impl<'c> Atom<'c> {
-    /// The text of a string, or of a value with no type.
+    /// Returns the text of a string or an untyped value.
     pub fn as_text(&self) -> Option<&Cow<'c, str>> {
         match self {
             Atom::String(text) | Atom::Untyped(text) => Some(text),
@@ -95,7 +95,7 @@ impl<'c> Atom<'c> {
         }
     }
 
-    /// The number, as a double.
+    /// Returns the number as a double.
     pub fn as_double(&self) -> Option<f64> {
         match self {
             Atom::Double(number) => Some(*number),
@@ -113,8 +113,9 @@ impl<'c> Atom<'c> {
         }
     }
 
-    /// How two numbers compare, as the wider of their types (XPath 2.0, B.1).
-    /// `None` when one is no number, `Some(None)` when one is NaN.
+    /// Compares two numbers in the wider of their two types (XPath 2.0, B.1).
+    /// Returns `None` if either value isn't a number, and `Some(None)` if either is
+    /// NaN.
     #[expect(clippy::option_option, reason = "neither has another meaning")]
     pub fn compare_numbers(&self, other: &Self) -> Option<Option<Ordering>> {
         if let (Atom::Integer(first), Atom::Integer(second)) = (self, other) {

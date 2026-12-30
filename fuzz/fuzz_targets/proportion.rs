@@ -1,33 +1,34 @@
-//! Loads the input as a policy, a zero byte, and a request, then decides, and
-//! asserts that the time stays in proportion to the bytes that are read and
-//! the steps that are counted. The memory is held by `-malloc_limit_mb` and
-//! `-rss_limit_mb`.
+//! Loads the input as a policy, a zero byte, and a request, and then decides.
+//! Asserts that the time stays in proportion to the number of bytes read and steps
+//! counted. The options `-malloc_limit_mb` and `-rss_limit_mb` limit the memory.
 //!
-//! What takes time by the square of its size shows only when it is large, so
-//! a part of the input is also repeated until it is, in two sizes.
+//! Work that takes time in proportion to the square of its size is only noticeable
+//! with large inputs. The target therefore also repeats a part of the input until
+//! the input is large, in two sizes.
 //!
-//! The time is the processor's for this thread, so that what else runs on the
-//! machine makes little difference. It needs Linux.
+//! The target measures the processor time of its thread, so other work on the
+//! machine makes little difference. This needs Linux.
 
 #![no_main]
 
 use xacml_rust::{Pdp, Request};
 
 const BUDGET: u64 = 100_000;
-/// How much slower than a release build this one is, with its checks.
+/// How many times slower this build is than a release build, because of its checks.
 const SLOWER: u64 = 40;
-/// How long the parts are that are repeated: the first, and so many times it.
+/// The length in bytes of the repeated parts, and the factor for the second size.
 const LARGE: usize = 1 << 15;
 const LARGER: usize = 4;
 
-/// In nanoseconds.
+/// Returns the processor time of this thread in nanoseconds.
 fn time() -> u64 {
     let schedule = std::fs::read_to_string("/proc/thread-self/schedstat").expect("Linux");
     schedule.split(' ').next().and_then(|time| time.parse().ok()).expect("a time")
 }
 
-/// The clock moves by some milliseconds at once, and a first call may have to
-/// set something up. So a time that is too long is measured once more.
+/// Asserts that `run` doesn't take too long for the work that it returns. The clock
+/// advances by several milliseconds at a time, and a first call can include some
+/// initialization. A time that is too long is therefore measured again.
 fn hold(what: &str, more: u64, mut run: impl FnMut() -> u64) {
     let mut measure = || {
         let before = time();
@@ -42,11 +43,11 @@ fn hold(what: &str, more: u64, mut run: impl FnMut() -> u64) {
     }
 }
 
-/// All three parts of an answer, each held to its own work.
+/// Checks loading, reading, and deciding, each against its own amount of work.
 fn ask(policy: &str, xml: &str) {
     let load = || Pdp::builder().root(policy).budget(BUDGET).build();
-    // A regular expression may be far larger than its text. What all of them
-    // take together is a limit of its own, which costs.rs tests.
+    // A regular expression can be far larger than its text. The total for all of
+    // them has its own limit, which costs.rs tests.
     let patterns = if policy.contains("regexp-match") { 5_000_000_000 } else { 0 };
     hold("loading", patterns, || {
         drop(load());
@@ -69,11 +70,12 @@ fn ask(policy: &str, xml: &str) {
         };
         (policy.len() + xml.len()) as u64 + steps
     });
-    // The first result takes no steps for what it repeats of the request.
+    // A single result repeats parts of the request without counting steps for them.
+    // With several results, each of them counts.
     assert!(written <= 1_000_000 + 10 * (policy.len() + xml.len()) + 16 * BUDGET as usize, "{written} bytes");
 }
 
-/// Numbers that depend on the input alone.
+/// Pseudorandom numbers that depend only on the input.
 struct Numbers(u64);
 
 impl Numbers {
@@ -85,8 +87,8 @@ impl Numbers {
     }
 }
 
-/// A part of the text, by its first byte and the one after its last: elements,
-/// an attribute, or any other.
+/// Returns the range of bytes of a part of the text, without its end: some elements,
+/// an attribute, or any other piece.
 fn part(text: &str, numbers: &mut Numbers) -> (usize, usize) {
     let from = numbers.below(text.len());
     let after = |at: usize, wanted: char| text.get(at..).and_then(|rest| rest.find(wanted)).map(|found| at + found);
@@ -108,8 +110,10 @@ fn part(text: &str, numbers: &mut Numbers) -> (usize, usize) {
     found.unwrap_or((from, text.len()))
 }
 
-/// The text with the part repeated up to so many bytes, each with a number
-/// after its name; and cut after them, if that is wanted.
+/// Returns the text with the part repeated until the copies have at least this many
+/// bytes. If `is_numbered` is true, each copy has a number before its first `=`, `>`,
+/// or `/`, which is usually after a name. If `is_cut` is true, the text ends after
+/// the copies.
 fn grown(text: &str, (from, to): (usize, usize), bytes: usize, is_numbered: bool, is_cut: bool) -> String {
     let (before, part, after) = (&text[..from], &text[from..to], &text[to..]);
     let name = part.find(['=', '>', '/']).unwrap_or(part.len());

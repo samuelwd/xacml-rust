@@ -1,9 +1,9 @@
-//! Times loading and deciding, without HTTP.
+//! Times loading and evaluation, without HTTP.
 //!
-//! `cargo bench -p xacml-rust --bench evaluate -- [case] [seconds] [words]`
-//! runs one case, or `all`. The seconds are for each measurement: one by default,
-//! and three or more for figures that you want to keep. With words, only the
-//! measurements whose names have them run, such as `JSON`, which also needs
+//! `cargo bench -p xacml-rust --bench evaluate -- [case] [seconds] [words]` runs
+//! one case, or `all`. The seconds are for each measurement: one by default, and
+//! three or more for figures that you want to keep. With words, only the
+//! measurements whose names contain them run, such as `JSON`, which also needs
 //! `--features json`. Each case runs in its own process, so that its peak memory
 //! can be read.
 //!
@@ -11,10 +11,10 @@
 //! to `BENCH_DIR` (`.local/bench` by default).
 //! `tools/speed/SpeedDriver.java` reads them to time AuthzForce Core.
 //!
-//! Two measurements are of the decision alone. "The same request decided many
-//! times" uses one `Request`, which keeps an index of a long attribute after
-//! enough searches. "A request decided once" uses a new `Request` for each call,
-//! built before the timing starts. `docs/speed.md` explains the method.
+//! Two measurements time only the decision. "The same request decided many times"
+//! uses one `Request`, which keeps an index of a long attribute after enough
+//! searches. "A request decided once" uses a new `Request` for each call, built
+//! before the timing starts. `docs/speed.md` explains the method.
 
 use std::fmt::Write;
 use std::hint::black_box;
@@ -35,7 +35,7 @@ struct Case {
     name: &'static str,
     policy: String,
     request: String,
-    /// The same request in JSON. The cases with a prefix have none.
+    /// The same request in JSON. The cases with a prefix don't have one.
     request_json: Option<String>,
     expected: &'static str,
 }
@@ -58,7 +58,7 @@ fn target(category: &str, id: &str, text: &str) -> String {
     )
 }
 
-/// One rule: the named team may read.
+/// Returns a policy with one rule, which permits reading if the condition is true.
 fn policy(id: &str, target_xml: &str, condition: &str) -> String {
     format!(
         r#"<Policy xmlns="{NAMESPACE}" PolicyId="{id}" Version="1.0" RuleCombiningAlgId="urn:oasis:names:tc:xacml:3.0:rule-combining-algorithm:deny-unless-permit">{target_xml}<Rule RuleId="read" Effect="Permit">{}<Condition>{condition}</Condition></Rule></Policy>"#,
@@ -89,8 +89,9 @@ fn request(teams: impl Iterator<Item = String>, resource: &str) -> String {
     )
 }
 
-/// The same request as the JSON Profile writes it, with the categories in an array.
-/// Every value has its data type, which AuthzForce needs and xacml-rust does not.
+/// Returns the same request in the format of the JSON Profile, with the categories
+/// in an array. Every value has its data type, which AuthzForce needs and
+/// xacml-rust doesn't.
 fn request_json(teams: impl Iterator<Item = String>, resource: &str) -> String {
     let attribute = |category: &str, id: &str, value: &str| {
         format!(
@@ -106,7 +107,7 @@ fn request_json(teams: impl Iterator<Item = String>, resource: &str) -> String {
     )
 }
 
-/// The same request with a namespace prefix on every element, as many XML
+/// Returns the same request with a namespace prefix on every element, as many XML
 /// libraries write it.
 fn prefixed(request: &str) -> String {
     request.replace("</", "\0").replace('<', "<ns2:").replace('\0', "</ns2:").replacen("xmlns=", "xmlns:ns2=", 1)
@@ -123,8 +124,8 @@ fn cases() -> Vec<Case> {
         thousand += &policy(&format!("policy-{index}"), &target, &member_of("team-000003"));
     }
     thousand += "</PolicySet>";
-    // Each policy asks for another of the person's teams, and all but one for
-    // a team they are not in.
+    // Each policy requires a different team. The person is in only one of these
+    // teams.
     let mut many_teams = format!(
         r#"<PolicySet xmlns="{NAMESPACE}" PolicySetId="teams" Version="1.0" PolicyCombiningAlgId="urn:oasis:names:tc:xacml:3.0:policy-combining-algorithm:permit-overrides"><Target/>"#
     );
@@ -133,7 +134,8 @@ fn cases() -> Vec<Case> {
     }
     many_teams = many_teams.replacen("team-000999", "team-999999", 1).replace("team-001998", "team-000500");
     many_teams += "</PolicySet>";
-    // Compares each value with each: 100 million comparisons, no match.
+    // Compares each value with the lowercase form of each value: 100 million
+    // comparisons without a match.
     let equal = r#"<Function FunctionId="urn:oasis:names:tc:xacml:1.0:function:string-equal"/>"#;
     let slow = format!(
         r#"<Apply FunctionId="urn:oasis:names:tc:xacml:3.0:function:any-of-any">{equal}{}<Apply FunctionId="urn:oasis:names:tc:xacml:3.0:function:map"><Function FunctionId="urn:oasis:names:tc:xacml:1.0:function:string-normalize-to-lower-case"/>{}</Apply></Apply>"#,
@@ -201,7 +203,7 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// The most memory this process has held, in KiB.
+/// Returns the peak memory of this process in KiB.
 fn peak_memory() -> u64 {
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
     let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
@@ -209,14 +211,15 @@ fn peak_memory() -> u64 {
 }
 
 struct Times {
-    /// Calls timed as one long run, so with no clock in it.
+    /// Mean time per call in nanoseconds. `measure` times a batch to spread the
+    /// clock overhead across calls. `measure_new` averages individual timings.
     mean: f64,
     median: u64,
     p99: u64,
     calls: usize,
 }
 
-/// Warms up for half the time, then times.
+/// Warms up for half the time, and then measures.
 fn measure(time: Duration, mut call: impl FnMut()) -> Times {
     let start = Instant::now();
     let mut warm = 0_u32;
@@ -240,7 +243,8 @@ fn measure(time: Duration, mut call: impl FnMut()) -> Times {
     Times { mean, median: times[times.len() / 2], p99: times[times.len() * 99 / 100], calls: times.len() }
 }
 
-/// As [`measure`], with something made anew for each call and not timed.
+/// Like [`measure`], but makes a new input for each call. The time for making it
+/// isn't measured.
 fn measure_new<T>(time: Duration, make: impl Fn() -> T, call: impl Fn(&T)) -> Times {
     let mut times = Vec::with_capacity(200_000);
     let start = Instant::now();
@@ -265,12 +269,12 @@ fn print(case: &str, what: &str, times: &Times) {
     println!("{line}");
 }
 
-/// A request that is decided again and again keeps the index of a long bag,
-/// which one decided once never makes.
+/// Reusing a request preserves any bag index built by an earlier evaluation.
+/// A fresh request starts without an index and can build one during evaluation.
 const SAME_REQUEST: &str = "the same request decided many times";
 
-/// What a program would have in hand: each attribute's category, name and
-/// texts. Every value here is a string.
+/// The data that a program would have: the category, name, and texts of each
+/// attribute. Every value here is a string.
 type Texts = Vec<(String, String, Vec<String>)>;
 
 fn texts_of(request: &Request) -> Texts {
@@ -308,7 +312,7 @@ fn run(folder: &Path, name: &str, time: Duration, words: &str) {
     let outcome = pdp.decide(&request).expect("there is no budget");
     assert_eq!(outcome.decision.name(), expected.trim());
     println!("rust\t{name}\tsteps\t{}", outcome.steps);
-    // Before the timing, whose own list of times would be counted.
+    // Printed before the timing, because the list of times would add to the memory.
     println!("rust\t{name}\tpeak memory\t{} KiB", peak_memory());
     let what = "stopped by the default budget";
     if name == "slow" && asked(what) {
@@ -351,7 +355,7 @@ fn run(folder: &Path, name: &str, time: Duration, words: &str) {
 }
 
 fn main() {
-    // Cargo adds `--bench` to what it is given.
+    // Cargo adds `--bench` to the arguments.
     let arguments: Vec<String> = env::args().skip(1).filter(|argument| !argument.starts_with("--")).collect();
     let wanted = arguments.first().map_or("all", String::as_str);
     let seconds = arguments.get(1).map_or(1.0, |text| text.parse().expect("a number of seconds"));

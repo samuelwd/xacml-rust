@@ -16,7 +16,7 @@ use crate::common::{Folder, Gate, LONG, records, wait};
 
 const NO_TIME: Duration = Duration::from_millis(100);
 
-/// An output that panics.
+/// A destination that panics.
 struct Panics;
 
 impl Write for Panics {
@@ -55,7 +55,7 @@ mod async_buffer_shutdown {
             .map(|_| {
                 let logger = log.logger();
                 std::thread::spawn(move || {
-                    // Each is taken, or refused as the log is closed.
+                    // Each event is accepted, or refused because the log is closed.
                     let taken = (0..200).map(|_| logger.record(user_create("a")));
                     taken
                         .map(|one| one.map_err(|error| assert_eq!(error, Refused::Closed)))
@@ -84,7 +84,7 @@ mod async_buffer_shutdown {
         for number in numbered(50) {
             log.logger().record(user_create(number)).unwrap();
         }
-        // The error lasts until the file has them all.
+        // The first destination fails until the file has all records.
         let shutdown = std::thread::spawn(|| log.shutdown(LONG));
         let text = || std::fs::read_to_string(folder.path("audit.log")).unwrap();
         wait("the file", || text().lines().count() == 50);
@@ -136,7 +136,7 @@ mod async_buffer_shutdown {
 
     #[test]
     fn file_output_with_buffer_size_0_coerces_to_default_capacity() {
-        // Differs: to the least that works, one record.
+        // Differs: the smallest capacity that works is used, which is one record.
         let gate = Gate::default();
         let log = builder()
             .queue(0, 0)
@@ -151,7 +151,8 @@ mod async_buffer_shutdown {
         assert_eq!(markers(&gate.records()), ["a"]);
     }
 
-    /// Every record that was taken is written, or told of as dropped.
+    /// Checks that every accepted record was written, or was counted in a drop
+    /// report.
     fn invariant(gate: &Gate, log: AuditLog, taken: u64) {
         let logger = log.logger();
         assert_eq!(log.shutdown(LONG).records, 0);
@@ -179,8 +180,8 @@ mod async_buffer_shutdown {
 
     #[test]
     fn delivery_accounting_invariant_holds_when_an_output_write_returns_an_error() {
-        // Differs: a record that couldn't be written is written later, not counted as
-        // failed.
+        // Differs: a record that can't be written is written later, and doesn't count
+        // as failed.
         let gate = Gate::default();
         gate.set(false, true);
         let log = auditor(Destination::writer(gate.clone()));
@@ -231,7 +232,8 @@ mod graceful_shutdown {
 
     #[test]
     fn close_with_zero_outputs_completes_successfully() {
-        // Differs: a log that writes nowhere doesn't start, as it's a mistake.
+        // Differs: a log without a destination doesn't start, because it would be a
+        // mistake.
         assert!(matches!(builder().start(), Err(StartError::NoDestination)));
     }
 
@@ -271,7 +273,7 @@ mod graceful_shutdown {
             .unwrap();
         log.logger().record(user_create("a")).unwrap();
         log.shutdown(LONG);
-        // Closed, as each can be opened again.
+        // The files are closed, because each can be opened again.
         let again = names
             .iter()
             .fold(builder(), |builder, name| builder.to(file(&folder, name)))
@@ -369,7 +371,7 @@ mod per_output_buffer_drops {
         let gate = Gate::default();
         gate.set(true, false);
         let log = auditor(Destination::writer(gate.clone()).queue(1, 1 << 20));
-        // None is refused.
+        // No event is refused.
         assert!((0..50).all(|_| log.logger().record(user_create("a")).is_ok()));
         assert_eq!((log.status().refused, log.status().dropped), (0, 0));
         gate.set(false, false);
@@ -422,8 +424,9 @@ mod sync_delivery {
 
     #[test]
     fn audit_event_returns_only_after_every_output_has_received_the_event() {
-        // Differs: every output that is told to stop when full. Another can lose the
-        // record, so there would be nothing to wait for.
+        // Differs: this only waits for writers like these with `OnFull::Stop`. With
+        // `OnFull::Drop`, they can drop the record, so there would be nothing to wait
+        // for.
         let gates = [Gate::default(), Gate::default(), Gate::default()];
         let to = |(number, gate): (usize, &Gate)| {
             Destination::writer(gate.clone())
@@ -451,8 +454,9 @@ mod sync_delivery {
 
     #[test]
     fn synchronous_delivery_recovers_a_panicking_output_and_returns_no_error() {
-        // Differs: the caller asked for the record to be written, and it isn't, so it
-        // gets an error. It never hangs, and the process lives.
+        // Differs: the caller asked for confirmation that the record is written. It
+        // isn't, so the caller gets an error. The call returns in time, and the
+        // process continues.
         let log = auditor(Destination::writer(Panics).on_full(OnFull::Stop));
         let _ = log
             .logger()
@@ -508,7 +512,7 @@ mod stdout_output {
 
     #[test]
     fn new_stdout_writes_emitted_events_to_os_stdout() {
-        // The test's own program, so that its output can be read.
+        // The test starts itself as another process, so that it can read the output.
         if std::env::var_os("AUDIT_LOG_STDOUT").is_some() {
             let log = auditor(Destination::stdout());
             log.logger().record(user_create("to-stdout")).unwrap();
@@ -564,7 +568,7 @@ mod core_audit {
         written(event).1
     }
 
-    /// What `record` says, and the record.
+    /// Returns the result of `record` without the ID, and the first written record.
     fn written(event: Event) -> (Result<(), Refused>, serde_json::Value) {
         let gate = Gate::default();
         let log = auditor(Destination::writer(gate.clone()));
@@ -623,7 +627,8 @@ mod core_audit {
 
     #[test]
     fn unsupported_fields_value_type_rejected_in_strict_mode() {
-        // Differs: the event is recorded without the value, and says which it was.
+        // Differs: the event is recorded without the value, and the record lists the
+        // field.
         let record = one(user_create("a").detail("size", "large"));
         assert_eq!(
             (record["details"].get("size"), &record["undeclared"]),
@@ -633,7 +638,7 @@ mod core_audit {
 
     #[test]
     fn unknown_event_type_returns_error_with_exact_message() {
-        // Differs: the log has a record of the mistake as well.
+        // Differs: the log also records the mistake.
         let (taken, record) = written(Event::new("no.such.event").detail("a", "b"));
         assert_eq!(taken, Err(Refused::Undeclared));
         assert_eq!(
@@ -667,8 +672,8 @@ mod core_audit {
 
     #[test]
     fn omit_empty_true_omits_zero_value_optional_fields() {
-        // Differs: there's no other mode. What isn't known isn't there, and an empty
-        // text that was given is.
+        // Differs: there's no other mode. An unknown value is left out, and an empty
+        // text that was given is written.
         let record = one(user_create(""));
         assert_eq!(
             (&record["details"]["marker"], record.get("address")),
@@ -677,7 +682,7 @@ mod core_audit {
     }
 }
 
-/// Notes what a transport learns of each record.
+/// A transport that stores the type and the severity of each record.
 struct Notes(Arc<Mutex<Vec<(String, Severity)>>>);
 
 impl Transport for Notes {
@@ -740,7 +745,7 @@ mod metrics {
         wait("the drops", || log.status().destinations[0].dropped > 0);
         gate.set(false, false);
         log.shutdown(LONG);
-        // The log itself has it too, with the reason.
+        // The log also has a record of the drops, with the name of the destination.
         let record = gate
             .records()
             .into_iter()
@@ -766,7 +771,7 @@ mod metrics {
         let log = AuditLog::builder(Service::new("myapp", "1.0")).catalog(super::super::catalog());
         let log = log.to(Destination::writer(io::sink())).start().unwrap();
         (0..5).for_each(|_| write(&log.logger(), user_create("a")));
-        // One that isn't declared counts too.
+        // An event whose type isn't declared counts too.
         assert!(log.logger().record(Event::new("no.such.event")).is_err());
         assert_eq!(log.status().accepted, 6);
         wait("the output", || log.status().destinations[0].sent == 6);

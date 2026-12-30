@@ -6,9 +6,9 @@ use hyper::header::{ACCEPT, CONTENT_ENCODING, CONTENT_TYPE};
 /// The representation of a XACML request or response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
-    /// XACML core, as RFC 7061 names it.
+    /// The XML format of XACML. RFC 7061 defines its media type.
     Xml,
-    /// The JSON Profile of XACML 3.0 Version 1.1.
+    /// The format of the JSON Profile of XACML 3.0 Version 1.1.
     Json,
 }
 
@@ -36,7 +36,8 @@ impl Format {
     }
 }
 
-/// The format of a request body, or `None` for one that isn't supported.
+/// Returns the format of a request body, or `None` if its media type or
+/// encoding isn't supported.
 pub(crate) fn of_request(headers: &HeaderMap) -> Option<Format> {
     let mut types = headers.get_all(CONTENT_TYPE).iter();
     let (Some(one), None) = (types.next(), types.next()) else { return None };
@@ -47,14 +48,16 @@ pub(crate) fn of_request(headers: &HeaderMap) -> Option<Format> {
     FORMATS.into_iter().find(|format| is_ours && media.name.eq_ignore_ascii_case(format.name()))
 }
 
-/// The format for the response, or `None` if the client accepts none. Of two
-/// that it likes equally, it's the one of the request.
+/// Returns the format for the response, or `None` if the client accepts
+/// neither. If the client accepts both equally, returns the format of the
+/// request.
 pub(crate) fn of_response(headers: &HeaderMap, request: Format) -> Option<Format> {
     let rank = |format: Format| (quality(headers, format.name()), format == request);
     FORMATS.into_iter().max_by_key(|format| rank(*format)).filter(|format| quality(headers, format.name()) > 0)
 }
 
-/// What `Accept` gives a media type, from 0 to 1000 (RFC 9110, section 12.5.1).
+/// Returns the quality that `Accept` gives a media type, from 0 to 1000
+/// (RFC 9110, section 12.5.1).
 pub(crate) fn quality(headers: &HeaderMap, name: &str) -> u16 {
     if !headers.contains_key(ACCEPT) {
         return 1000;
@@ -65,10 +68,11 @@ pub(crate) fn quality(headers: &HeaderMap, name: &str) -> u16 {
     ranges.max_by_key(|range| (range.precedence(), range.quality)).map_or(0, |range| range.quality)
 }
 
-/// A media type or range, with the parameters that matter here.
+/// A media type or range, with the parameters that this server uses.
 struct Media<'t> {
     name: &'t str,
-    /// Whether its other parameters are ones that this server's types have.
+    /// Whether all parameters other than `q` are ones that this server's types
+    /// have.
     is_ours: bool,
     has_version: bool,
     quality: u16,
@@ -113,9 +117,9 @@ impl<'t> Media<'t> {
     }
 }
 
-/// A `qvalue`, in thousandths.
+/// Reads a `qvalue`, and returns it in thousandths.
 fn weight(text: &str) -> Option<u16> {
     let number: f32 = text.parse().ok()?;
-    // Between 0 and 1000, so nothing is cut off.
+    // The result is between 0 and 1000, so it fits in `u16`.
     (0.0..=1.0).contains(&number).then(|| (number * 1000.0).round() as u16)
 }

@@ -1,11 +1,11 @@
 //! Masks and chunks of Open Policy Agent's decision log,
 //! <https://github.com/open-policy-agent/opa>, commit
 //! 229de47370d1f7b118a06d6cf7108cccdaef9edf, `v1/plugins/logs/mask_test.go` (its cases
-//! are in `tests/fixtures/ported/opa-mask.json`) and `encoder_test.go`. Copyright The
-//! OPA Authors, Apache License 2.0.
+//! are in `tests/fixtures/ported/opa-mask.json`) and `encoder_test.go`. Copyright The OPA
+//! Authors, Apache License 2.0.
 //!
-//! Not taken over: the cache of nondeterministic builtins, which only OPA has, and the
-//! size that its encoder finds by trying.
+//! Not ported: the cache of nondeterministic builtins, which only OPA has, and the chunk
+//! size that OPA's encoder adapts.
 
 use std::sync::Arc;
 
@@ -59,9 +59,9 @@ fn masked(rules: Privacy, event: &Value) -> Value {
 /// `TestMaskRuleMask`, all 51 cases.
 #[test]
 fn mask_rule_mask() {
-    // Differs: a rule here puts `[masked]` in the value's place. It never takes the value
-    // out (OPA's `remove`), which would move the elements of an array, and never adds one
-    // that wasn't there. In both, a path that leads nowhere changes nothing.
+    // Differs: a mask here replaces the value with `[masked]`. It never removes the value
+    // (as OPA's `remove` does), because that would move the elements of an array, and it
+    // never adds a value. In both, a path that doesn't exist changes nothing.
     let cases: Value =
         serde_json::from_str(include_str!("../fixtures/ported/opa-mask.json")).unwrap();
     let cases = cases["cases"].as_array().unwrap();
@@ -78,7 +78,7 @@ fn mask_rule_mask() {
             *value = json!("[masked]");
             expected["masked"] = json!([path]);
             found += 1;
-            // OPA found it too.
+            // OPA also found the value.
             let told = if case["erase"] == true {
                 "erased"
             } else {
@@ -98,7 +98,7 @@ fn mask_rule_mask() {
     assert_eq!(found, 19);
 }
 
-/// `TestMaskRuleSetMask`, "erase input and result nested".
+/// The case "erase input and result nested" of `TestMaskRuleSetMask`.
 #[test]
 fn mask_rule_set_mask() {
     let event = json!({
@@ -118,11 +118,11 @@ fn mask_rule_set_mask() {
     assert_eq!(masked(rules, &event), expected);
 }
 
-/// `TestNewMaskRule`: which paths are rules.
+/// `TestNewMaskRule`, which checks which paths are valid.
 #[test]
 fn new_mask_rule() {
-    // Differs: a path is a JSON Pointer (`~1` for a slash, where OPA has `%2F`), of the
-    // whole record and not of the input and the result alone.
+    // Differs: a path is a JSON Pointer (with `~1` for a slash, where OPA uses `%2F`). It
+    // begins at the whole record, not at the input or the result.
     let rule = |path: &str| Privacy::new().mask(path);
     for (note, path) in [
         ("empty", ""),
@@ -196,8 +196,8 @@ fn numbers(uploads: &[Vec<Value>]) -> Vec<u64> {
 fn chunk_encoder_size_limit() {
     let one = uploads(1 << 20, &[10, 10, 10]);
     assert_eq!((one.len(), numbers(&one)), (1, vec![0, 1, 2]));
-    // Differs: an event over the limit goes alone. A receiver that finds it too large
-    // says so, and the record is kept in the file for refused ones.
+    // Differs: an event over the limit is sent alone. If the receiver refuses it as too
+    // large, the record is written to the file for refused records, if there is one.
     let large = uploads(4096, &[10, 9000, 10]);
     assert_eq!(numbers(&large), [0, 1, 2]);
     assert!(

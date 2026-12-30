@@ -11,7 +11,8 @@ cargo-fuzz = true
 
 [features]
 default = ["json"]
-# Which options the arguments of the program have, whose source `arguments` reads.
+# The program's options depend on this feature. The target `arguments` includes the
+# source file of the program that reads them.
 json = []
 
 [dependencies]
@@ -20,7 +21,7 @@ roxmltree = "0.21.2"
 serde_json = "1.0.157"
 xacml-rust = { path = "../crates/xacml-rust", features = ["json", "testing"] }
 
-# As in the workspace beside this one, whose `clippy.toml` holds here too.
+# The same lints as in the main workspace. Its `clippy.toml` applies here too.
 [lints.rust]
 unsafe_code = "forbid"
 

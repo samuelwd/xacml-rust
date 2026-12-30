@@ -1,9 +1,9 @@
 //! Loads the input as a policy, a zero byte, and a request in JSON or in XML.
 //!
-//! The target fails if the library panics or overflows the stack, if it
-//! accepts or writes a text that isn't JSON, if a policy without a Permit rule
-//! permits, or if a request in XML means something else once it is written in
-//! JSON. `fuzz/README.md` says how to run it.
+//! The target fails if the library panics or overflows the stack, if it accepts or
+//! writes a text that isn't JSON, if a `deny-unless-permit` policy without rules
+//! permits, or if a request in XML has a different meaning when it's written in JSON.
+//! `fuzz/README.md` describes how to run it.
 
 #![no_main]
 
@@ -23,8 +23,8 @@ static NEVER: LazyLock<Pdp> = LazyLock::new(|| {
     Pdp::builder().root(policy).budget(BUDGET).build().expect("the policy loads")
 });
 
-/// `serde_json` has no number over the range of a double, and an integer of
-/// XACML may be over it.
+/// Returns whether the text is JSON. `serde_json` refuses numbers outside the range
+/// of a double, but an XACML integer can be larger.
 fn is_json(text: &str) -> bool {
     match serde_json::from_str::<Json>(text) {
         Ok(_) => true,
@@ -34,8 +34,9 @@ fn is_json(text: &str) -> bool {
     }
 }
 
-/// The response in JSON is JSON. One is refused for its length, or for a
-/// double that the profile has not (3.3.4).
+/// Asserts that the response in JSON is valid JSON. A response can be refused
+/// because of its length, or because of a double that the profile doesn't support
+/// (3.3.4).
 fn written(response: &Response) {
     match response.to_json() {
         Ok(json) => assert!(is_json(&json), "{json}"),
@@ -56,7 +57,7 @@ libfuzzer_sys::fuzz_target!(|input: &str| {
         assert!(is_json(request), "it was accepted");
         let denied = NEVER.respond(&read);
         assert!(denied.is_ok_and(|response| response.results.iter().all(|one| one.decision != Decision::Permit)));
-        // No double that the profile has not comes from a request.
+        // The profile supports no infinite double and no NaN.
         let mut values = read.groups.iter().flat_map(|group| &group.attributes).flat_map(|one| one.values());
         assert!(!values.any(|value| matches!(value, Value::Double(one) if !one.is_finite())));
     } else {
@@ -70,8 +71,8 @@ libfuzzer_sys::fuzz_target!(|input: &str| {
         written(&response);
     }
 
-    // The same request in XML and in JSON. How it is written goes by the input
-    // (FNV-1a).
+    // The same request in XML and in JSON. A hash of the input (FNV-1a) selects how
+    // the JSON is written.
     let way = input
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325, |sum: u64, byte| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));

@@ -1,4 +1,4 @@
-//! The settings of a log, and its start.
+//! The settings of a log, and how a log starts.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -42,26 +42,27 @@ pub enum StartError {
     SameName(String),
     /// [`Privacy`] has a path to hash and no key.
     NoHashKey,
-    /// A path in [`Privacy`] names nothing that a record has, or something that no
-    /// setting changes, such as `/time`.
+    /// A path in [`Privacy`] names nothing that a record has, or something that no setting can
+    /// change, such as `/time`.
     UnknownPath(String),
     /// A file has a hash chain and a format other than [`Format::Json`].
     ChainFormat(String),
-    /// The catalog.
+    /// The catalog isn't valid.
     Catalog(CatalogError),
-    /// The settings of a destination, and what is wrong with them.
+    /// A destination's settings are wrong. The texts are the destination's name and the problem.
     Settings(String, String),
-    /// A destination can't be opened.
+    /// The destination with this name can't be opened.
     Open(String, io::Error),
     /// A thread can't be started.
     Thread(io::Error),
-    /// The OpenSSL FIPS module can't be used, and why. Only a build with the feature
-    /// `fips` returns it.
+    /// The OpenSSL FIPS module can't be used. The text has the reason. Only a build with
+    /// the feature `fips` returns this.
     Fips(String),
 }
 
 impl StartError {
-    /// Why a destination can't be opened, which may be the FIPS module and not a file.
+    /// The error for a destination that can't be opened: [`StartError::Fips`] if the FIPS
+    /// module is the cause, and [`StartError::Open`] otherwise.
     pub(crate) fn open(name: String, error: io::Error) -> Self {
         match unready(&error) {
             Some(unready) => unready.into(),
@@ -123,9 +124,9 @@ impl Builder {
         }
     }
 
-    /// Sets the types of events that the application writes. An event of any other
-    /// type is [`Refused::Undeclared`](crate::Refused::Undeclared), and written as `audit_log.type.refuse`, without
-    /// its content.
+    /// Sets the types of events that the application writes. An event of any other type is refused
+    /// with [`Refused::Undeclared`](crate::Refused::Undeclared). The log writes an
+    /// `audit_log.type.refuse` record for it, without the event's content.
     pub fn catalog(mut self, catalog: Catalog) -> Self {
         self.catalog = catalog;
         self
@@ -143,24 +144,25 @@ impl Builder {
         self
     }
 
-    /// Sets how many events (8192 without it) and roughly how many bytes (32 MiB)
-    /// can wait to be made into records.
+    /// Sets how many events (8192 by default) and roughly how many bytes (32 MiB by default) can
+    /// wait to be made into records.
     pub fn queue(mut self, events: usize, bytes: usize) -> Self {
         self.queue = events.clamp(1, 1 << 20);
         self.queue_bytes = bytes.clamp(64 << 10, 1 << 32);
         self
     }
 
-    /// Sets the longest record in its own JSON form (64 KiB without it, from 4 KiB
-    /// to 1 MiB). A longer one loses its input, then its result, its details, and
-    /// so on, and says so in `cut`. The type, time, ID, outcome, and trace always stay.
+    /// Sets the longest record in the crate's JSON format (64 KiB by default, from 4 KiB to 1 MiB).
+    /// A longer record loses its input first, then its result, the texts and lists in `details`,
+    /// and further members. Flags and integers in `details` are removed last.
+    /// Its `cut` member names what was removed. The type, time, ID, outcome, and trace always stay.
     pub fn longest_record(mut self, bytes: usize) -> Self {
         self.record = bytes.clamp(4 << 10, 1 << 20);
         self
     }
 
-    /// Sets the longest text in an input or a result (1024 bytes without it, up to
-    /// 64 KiB). A longer one is cut.
+    /// Sets the longest text in an input or a result (1024 bytes by default, up to 64 KiB). Longer
+    /// texts are cut.
     pub fn longest_text(mut self, bytes: usize) -> Self {
         self.text = bytes.clamp(1, 64 << 10);
         self
@@ -170,10 +172,11 @@ impl Builder {
     ///
     /// # Errors
     ///
-    /// The settings contradict each other, or a file can't be opened or its hash
-    /// chain can't be continued. A receiver that can't be reached is no error. With the
-    /// feature `fips`, also [`StartError::Fips`], before anything is opened if the module
-    /// isn't there.
+    /// Returns an error if the settings contradict each other, a file can't be opened, or its hash
+    /// chain can't be continued. A receiver that can't be reached isn't an error.
+    ///
+    /// With the feature `fips`, also returns [`StartError::Fips`] if the OpenSSL FIPS module can't
+    /// be used. This is checked before a file is opened, and again while files are read.
     pub fn start(self) -> Result<AuditLog, StartError> {
         primitives::ready()?;
         if self.destinations.is_empty() {
@@ -217,7 +220,7 @@ impl Builder {
             (self.queue, self.queue_bytes),
             &self.destinations,
         )?);
-        // Everything that can fail comes before the first thread.
+        // Every step that can fail, except starting a thread, comes before the first thread starts.
         let recorder = Recorder::new(self.service, catalog, self.privacy, limits, self.record);
         let mut opened = Vec::new();
         for destination in self.destinations {
@@ -243,7 +246,7 @@ impl Builder {
     }
 }
 
-/// A destination that was opened and waits for its thread.
+/// An open destination whose thread hasn't started.
 enum Opened {
     Local(Box<dyn sink::Sink>),
     #[cfg(feature = "forward")]
@@ -252,7 +255,7 @@ enum Opened {
 
 impl Opened {
     fn open(destination: Destination, service: &Service) -> Result<Self, StartError> {
-        // Read by the destinations that name the service.
+        // Only destinations of the feature `forward` use the service.
         let _ = service;
         let name = destination.name.clone();
         match destination.kind {
@@ -285,11 +288,13 @@ impl Opened {
                     match told {
                         Told::Recovered(recovery) => {
                             if !shared.tell(&sender, recovery.event(name), None) {
-                                // The log ends, and nobody makes a record of it any more.
+                                // The log is shutting down and makes no more records, so the
+                                // recovery is counted as unreported.
                                 state.untold.fetch_add(1, Ordering::Relaxed);
                             }
                         }
-                        // The file itself has no use for it.
+                        // A checkpoint only goes to the other destinations, so a log with a single
+                        // destination skips it.
                         Told::Checkpoint(checkpoint) => {
                             if shared.destinations.len() > 1 {
                                 shared.tell(&sender, checkpoint.event(name), Some(index));
@@ -297,7 +302,8 @@ impl Opened {
                         }
                     }
                 };
-                // Here and not on its own thread: the log could be over before that runs.
+                // Called here and not on the destination's thread, because the log could shut down
+                // before that thread runs.
                 sink::begin(&mut *sink, &shared.destinations[index].state, &|told| {
                     tell(&shared, told);
                 });

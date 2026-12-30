@@ -1,8 +1,9 @@
 //! The Elastic Common Schema 9.6.0. <https://www.elastic.co/docs/reference/ecs>
 //!
-//! What it has no field for is under `audit_log`, a name of our own as its
-//! guidelines ask. The input and the result of a decision are there as one text
-//! each: as objects, every request with new names would add fields to the index.
+//! Data without a field in the schema is written under `audit_log`, a custom name as the
+//! schema's guidelines recommend. The input and the result of a decision are each written
+//! there as a single text. If they were objects, every request with new member names
+//! would add fields to the index.
 
 use serde_json::{Value, json};
 
@@ -120,7 +121,8 @@ pub(super) fn event(record: &Record, service: &Service) -> Value {
         );
     let document = Object::default()
         .set("@timestamp", crate::time::rfc3339(record.time))
-        // This order and the names with a dot are what ecs-logging's specification wants.
+        // The specification of ecs-logging recommends this order and the names with a
+        // dot.
         .set("log.level", level)
         .set("message", record.title.as_str())
         .set("ecs.version", "9.6.0")

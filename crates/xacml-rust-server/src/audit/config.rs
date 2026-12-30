@@ -1,5 +1,5 @@
-//! The settings of the audit log: the file of `--audit-config`, or what the options say
-//! for standard output. What the members mean is in `docs/audit-log.md`.
+//! The settings of the audit log: from the file of `--audit-config`, or from the options for
+//! standard output. `docs/audit-log.md` explains the members.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug, Display};
@@ -15,8 +15,8 @@ use audit_log::{
 };
 use serde::{Deserialize, Deserializer};
 
-/// Defines a JSON object whose members can all be left out. A member that isn't here, is
-/// there twice, or is `null` is an error.
+/// Defines a JSON object whose members are all optional. A member that isn't listed here,
+/// occurs twice, or is `null` is an error.
 macro_rules! object {
     ($(#[$note:meta])* $name:ident { $($member:ident: $type:ty,)* }) => {
         $(#[$note])*
@@ -27,7 +27,8 @@ macro_rules! object {
         }
 
         impl $name {
-            /// The first member that nobody has taken.
+            /// Returns the first member that is set but that no code has taken. Such a member
+            /// has no effect, so it's an error.
             fn left(&self) -> Option<&'static str> {
                 $(if self.$member.is_some() {
                     return Some(stringify!($member));
@@ -58,7 +59,7 @@ object!(Whole {
 });
 
 object!(
-    /// A destination, with the members of all types.
+    /// A destination, with the members of all types of destination.
     Given {
         r#type: String,
         name: String,
@@ -98,7 +99,7 @@ object!(
     }
 );
 
-/// An attribute whose values are written, for a server whose requests have attributes.
+/// An attribute whose values are written to the record's input.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Attribute {
@@ -106,25 +107,26 @@ pub(crate) struct Attribute {
     pub id: String,
 }
 
-/// What the server has to know of a destination.
+/// What the server needs to know about a destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Line {
     pub name: String,
     pub stops: bool,
-    /// How many records can wait in memory. `None` with a spool, where more can.
+    /// The maximum number of records that wait in memory. `None` with a spool, which can hold
+    /// more.
     pub queue: Option<usize>,
-    /// Their bytes, likewise.
+    /// The maximum bytes of the records that wait in memory. `None` with a spool.
     pub bytes: Option<usize>,
 }
 
-/// The settings of a log that isn't started.
+/// The settings of a log that hasn't been started.
 pub(crate) struct Settings {
     destinations: Vec<Destination>,
     pub lines: Vec<Line>,
-    /// How many events can wait to become records.
+    /// The maximum number of events that wait to become records.
     pub queue: usize,
     pub queue_bytes: usize,
-    /// The paths of the values that are written, masked, or hashed.
+    /// The paths of the values that are written as they are, masked, or hashed.
     paths: Vec<String>,
     privacy: Privacy,
     pub attributes: Vec<Attribute>,
@@ -143,7 +145,8 @@ impl Debug for Settings {
     }
 }
 
-/// The format with a name. OPA adds a few members to an event on standard output.
+/// Returns the format with this name. On standard output, `opa` is a variant in which OPA
+/// adds a few members to each event.
 fn format(name: &str, is_stdout: bool) -> Result<Format, String> {
     Ok(match name {
         "json" => Format::Json,
@@ -157,7 +160,8 @@ fn format(name: &str, is_stdout: bool) -> Result<Format, String> {
     })
 }
 
-/// A number, or the default. The crate would take the nearest one that it allows.
+/// Returns the given number or the default, and refuses a number outside the range. Without
+/// this check, the crate would silently use the nearest number that it allows.
 fn number<T: Copy + PartialOrd + Display>(
     name: &str,
     given: Option<T>,
@@ -172,8 +176,8 @@ fn number<T: Copy + PartialOrd + Display>(
     Err(format!("{name} must be from {least} to {most}"))
 }
 
-/// Refuses a file that can't be read now. Otherwise nobody would hear of a wrong name
-/// before the first record is sent.
+/// Refuses a file that can't be read now. Otherwise, a wrong name would only be noticed when
+/// the first record is sent.
 fn readable(name: &str, path: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
     if let Some(path) = &path {
         let is_file = File::open(path).and_then(|file| Ok(file.metadata()?.is_file()));
@@ -186,8 +190,8 @@ fn readable(name: &str, path: Option<PathBuf>) -> Result<Option<PathBuf>, String
     Ok(path)
 }
 
-/// The same for a file with a secret. Its name isn't quoted, as somebody may have put the
-/// secret there.
+/// Like [`readable`], for a file with a secret. The error doesn't quote the path, because the
+/// secret itself may have been put there by mistake.
 fn secret(name: &str, path: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
     let Some(path) = path else { return Ok(None) };
     let error = match File::open(&path).and_then(|file| Ok(file.metadata()?.is_file())) {
@@ -198,8 +202,9 @@ fn secret(name: &str, path: Option<PathBuf>) -> Result<Option<PathBuf>, String> 
     Err(format!("{name} must be the name of a file: {error}"))
 }
 
-/// The error of a member with an unknown name or a value of another type, without the name or
-/// value: it can be a secret in the wrong place. The error ends with the line and column.
+/// Removes the name or value from the error for a member with an unknown name or a value of
+/// the wrong type, because it can be a secret in the wrong place. The error still ends with
+/// the line and column.
 fn without_value(error: &str) -> String {
     match error.rsplit_once(", expected ") {
         Some((start, expected)) if start.starts_with("invalid ") => format!("a value is wrong: expected {expected}"),
@@ -210,7 +215,7 @@ fn without_value(error: &str) -> String {
     }
 }
 
-/// Whether a host is on this machine.
+/// Returns whether the host is `localhost` or a literal loopback address.
 fn is_local(host: &str) -> bool {
     let host = host.trim_matches(['[', ']']);
     let is_loopback = |address: IpAddr| address.is_loopback();
@@ -227,7 +232,7 @@ impl Given {
         number(name, member.take(), default, range)
     }
 
-    /// `cert` and `cert_key`, which go together.
+    /// Takes `cert` and `cert_key`, which must be given together.
     fn identity(&mut self) -> Result<Option<(PathBuf, PathBuf)>, String> {
         let (cert, key) = (self.cert.take(), self.cert_key.take());
         match (readable("cert", cert)?, secret("cert_key", key)?) {
@@ -237,10 +242,11 @@ impl Given {
         }
     }
 
-    /// The address of an HTTP receiver, without `token`, whose use depends on the receiver.
+    /// Makes the endpoint of an HTTP receiver. It leaves `token`, because the use of a token
+    /// depends on the type of receiver.
     fn endpoint(&mut self) -> Result<Endpoint, String> {
         let url = self.url.take().ok_or("url is missing")?;
-        // It isn't quoted: somebody may have put a password there.
+        // The error doesn't quote the URL, because the URL may contain a password.
         let wrong = "url must be such as https://logs.example.com/path, without a user";
         let (scheme, rest) = url.split_once("://").ok_or(wrong)?;
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -281,7 +287,7 @@ impl Given {
         Ok(endpoint)
     }
 
-    /// The same with `token` as a bearer token.
+    /// Like [`Given::endpoint`], with `token` as a bearer token.
     fn with_bearer(&mut self) -> Result<Endpoint, String> {
         let endpoint = self.endpoint()?;
         Ok(match secret("token", self.token.take())? {
@@ -294,7 +300,7 @@ impl Given {
         let wrong = "address must be tls://<host>:<port>, tcp://<host>:<port>, or unix:<path>";
         let address = self.address.take().ok_or("address is missing")?;
         let is_insecure = self.insecure.take().unwrap_or(false);
-        // The host of a whole address.
+        // Returns the host if the address has a host and a valid port.
         let host = |address: &str| {
             let (host, port) = address.rsplit_once(':')?;
             (!host.is_empty() && port.parse::<u16>().is_ok()).then(|| host.to_owned())
@@ -363,7 +369,7 @@ impl Given {
         })
     }
 
-    /// Adds what all receivers beyond this process have.
+    /// Adds the settings that all destinations outside this process share.
     fn remote(&mut self, mut destination: Destination) -> Result<Destination, String> {
         if let Some(folder) = self.spool.take() {
             let range = MIB..=1 << 50;
@@ -412,7 +418,7 @@ impl Given {
         })
     }
 
-    /// Makes the destination, and says what the server has to know of it.
+    /// Makes the destination, and returns what the server needs to know about it.
     fn made(mut self) -> Result<(Destination, Line), String> {
         let kind = self.r#type.take().ok_or("type is missing")?;
         let (has_spool, has_lines) = (self.spool.is_some(), self.lines == Some(true));
@@ -438,7 +444,7 @@ impl Given {
             made = self.remote(made)?;
         }
         if let Some(name) = self.format.take() {
-            // The crate's own message has a name that isn't a setting.
+            // The crate's own message uses a name that isn't a setting of the server.
             match kind.as_str() {
                 "opa" | "http" if has_lines || !["cef", "leef"].contains(&name.as_str()) => {}
                 "opa" => return Err(format!("the format {name} isn't JSON, which opa needs")),
@@ -482,7 +488,8 @@ impl Given {
 }
 
 impl Settings {
-    /// Standard output alone, in a format, with the values at these paths.
+    /// Settings for standard output only, in a format, with the values at the paths of
+    /// `include`.
     pub fn stdout(format: &str, include: Vec<String>) -> Result<Self, String> {
         Self::of(Whole {
             destinations: Some(vec![Given {
@@ -495,7 +502,7 @@ impl Settings {
         })
     }
 
-    /// Reads the text of a file.
+    /// Reads the text of a settings file.
     pub fn read(text: &str) -> Result<Self, String> {
         Self::of(serde_json::from_str(text).map_err(|error| without_value(&error.to_string()))?)
     }
@@ -569,7 +576,8 @@ impl Settings {
         })
     }
 
-    /// Refuses a path in the input if no attribute of it is chosen, as it's empty then.
+    /// Without chosen attributes, rejects paths beginning with `/decision/input` in `include`,
+    /// `mask`, or `hash`, because the input would be empty.
     pub fn check_input(&self) -> Result<(), String> {
         match self.paths.iter().find(|path| path.starts_with("/decision/input")) {
             Some(path) if self.attributes.is_empty() => {
@@ -579,7 +587,7 @@ impl Settings {
         }
     }
 
-    /// Lets the values at a path and below it be written, as `include` does.
+    /// Allows the values at a path and below it in records, as the member `include` does.
     pub fn include(&mut self, path: &str) -> Result<(), String> {
         let privacy = std::mem::take(&mut self.privacy).allow(path);
         self.privacy = privacy.map_err(|error| format!("include: {error}"))?;
@@ -587,20 +595,21 @@ impl Settings {
         Ok(())
     }
 
-    /// Whether something at a place, such as `/decision/input`, or below it can be in a
-    /// record. If not, nobody has to bring it.
+    /// Returns whether a record might contain a value at or below a path, such as
+    /// `/decision/input`. If not, callers don't need to copy the value.
     pub fn wants(&self, place: &str) -> bool {
         let is_in = |inner: &str, outer: &str| {
             let rest = inner.strip_prefix(outer);
             rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
         self.paths.iter().any(|path| {
-            // A `*` stands for any name, so it isn't worth telling which.
+            // A `*` matches any name. Any path with a `*` counts as a match, because an exact
+            // answer isn't worth the effort.
             path.contains('*') || is_in(path, place) || is_in(place, path)
         })
     }
 
-    /// Opens the destinations. `instance` names this process, if the settings don't.
+    /// Opens the destinations. `instance` names this process if the settings don't name it.
     pub fn start(self, service: Service, catalog: Catalog, instance: String) -> Result<AuditLog, String> {
         let mut service = service.instance(self.instance.unwrap_or(instance));
         for (name, value) in self.labels {

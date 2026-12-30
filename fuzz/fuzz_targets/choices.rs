@@ -1,7 +1,7 @@
-//! Reads an input as a list of choices, for the targets that make documents of
-//! their own: nearly every input is then one that loads.
+//! Reads an input as a list of choices, for the targets that generate documents.
+//! This way, nearly every input gives a document that loads.
 
-/// The bytes that are left. Past the end each is 0.
+/// The remaining bytes. After the end, every byte is 0.
 pub struct Choices<'a>(&'a [u8]);
 
 impl<'a> Choices<'a> {
@@ -15,7 +15,8 @@ impl<'a> Choices<'a> {
         *first
     }
 
-    /// One of so many, the first past the end.
+    /// Returns a number below `count`, which must not be 0. After the end of the
+    /// input, returns 0.
     pub fn below(&mut self, count: usize) -> usize {
         usize::from(self.byte()) % count
     }

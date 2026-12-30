@@ -1,9 +1,10 @@
-//! `xs:integer`, of any size up to a fixed number of digits, and the
-//! arithmetic of core spec A.3.2 over it.
+//! `xs:integer` with up to a fixed number of digits, and its arithmetic (core
+//! spec A.3.2).
 //!
-//! A number that fits 64 bits is always held as one, so two that are equal are
-//! held alike. All that a program usually does with integers so stays what it
-//! is for an `i64`: only what does not fit takes memory, and more time.
+//! A number that fits in 64 bits is always stored as an `i64`, so equal numbers
+//! always have the same representation. Most programs only use such numbers,
+//! and for them the operations cost about the same as for an `i64`. Only larger
+//! numbers need memory on the heap and more time.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -18,17 +19,17 @@ use crate::budget::Budget;
 use crate::error::{Failure, InvalidValue, Status, quoted};
 use crate::function::Arithmetic;
 
-/// The most digits of an integer. Reading and writing a number takes time in
-/// proportion to the square of its length, which so stays small.
+/// Maximum number of digits of an integer. The time to parse or write a number
+/// grows with the square of its length, so this limit keeps it short.
 pub(crate) const MAX_DIGITS: usize = 4096;
 
-/// The first number that has too many.
+/// The smallest number that has too many digits.
 static TOO_LARGE: LazyLock<BigUint> = LazyLock::new(|| BigUint::from(10_u8).pow(MAX_DIGITS as u32));
 
 /// An `xs:integer` value.
 ///
-/// It has up to 4,096 digits. A value that fits in 64 bits is stored inline, and
-/// cloning is always cheap, because clones share a larger value.
+/// It has up to 4,096 digits. Values that fit in an `i64` are stored inline.
+/// Cloning is cheap because clones share larger values.
 ///
 /// # Examples
 ///
@@ -49,7 +50,7 @@ static TOO_LARGE: LazyLock<BigUint> = LazyLock::new(|| BigUint::from(10_u8).pow(
 #[derive(Clone, PartialEq, Eq)]
 pub struct Integer(Kind);
 
-/// A number that fits 64 bits is always `Small`.
+/// A number that fits in an `i64` is always `Small`.
 #[derive(Clone, PartialEq, Eq)]
 enum Kind {
     Small(i64),
@@ -66,8 +67,9 @@ impl Integer {
         }
     }
 
-    /// The value as the nearest double, and of two as near the even one (IEEE
-    /// 754, which core spec 7.5 names). One over the range is an infinity.
+    /// Returns the nearest double. If two doubles are equally near, returns the
+    /// even one (IEEE 754, which core spec 7.5 refers to). A number beyond the
+    /// range of a double gives an infinity.
     pub(crate) fn to_double(&self) -> f64 {
         match &self.0 {
             Kind::Small(value) => *value as f64,
@@ -75,7 +77,7 @@ impl Integer {
         }
     }
 
-    /// The whole part of a double, `None` for an infinity and for no number.
+    /// Returns the whole part of a double, or `None` for an infinity or NaN.
     pub(crate) fn from_double(value: f64) -> Option<Self> {
         let whole = value.trunc();
         // 2^63 is exact as a double; the largest i64 is not.
@@ -83,11 +85,11 @@ impl Integer {
         if whole >= -limit && whole < limit {
             return Some(Integer::from(whole as i64));
         }
-        // The largest has 309 digits.
+        // The largest double has 309 digits, so the result can't have too many.
         BigInt::from_f64(whole).map(Self::of)
     }
 
-    /// Puts a number in the form that it is held in.
+    /// Creates an `Integer`, which is `Small` if the number fits in 64 bits.
     fn of(value: BigInt) -> Self {
         match i64::try_from(&value) {
             Ok(small) => Integer(Kind::Small(small)),
@@ -95,7 +97,8 @@ impl Integer {
         }
     }
 
-    /// The same for a number that was calculated.
+    /// Like [`Integer::of`], but for the result of a calculation. Fails if the
+    /// number has too many digits.
     fn made(value: BigInt) -> Result<Self, Failure> {
         if *value.magnitude() >= *TOO_LARGE {
             return Err(Status::processing(format!("an integer of more than {MAX_DIGITS} digits")).into());
@@ -110,9 +113,10 @@ impl Integer {
         }
     }
 
-    /// What comparing or hashing a number takes, as the bytes of a text that
-    /// takes as long: none for one of 64 bits. The words of a larger one are
-    /// read one by one, where a text is read many bytes at a time.
+    /// Returns the cost of comparing or hashing the number, as the number of
+    /// bytes of a text that would take the same time. It's 0 for an `i64`. A
+    /// larger number is read one word at a time, while a text is read many
+    /// bytes at a time.
     #[inline]
     pub(crate) fn weight(&self) -> usize {
         match &self.0 {
@@ -121,31 +125,34 @@ impl Integer {
         }
     }
 
-    /// At least as many bytes as its text has, `None` for one of 64 bits.
+    /// Returns an upper bound for the length in bytes of the decimal text,
+    /// including the sign, or `None` if the number fits in an `i64`.
     pub(crate) fn digits(&self) -> Option<usize> {
         match &self.0 {
             Kind::Small(_) => None,
-            // A digit is 3.32 bits. One more for the last, and one for a sign.
+            // A digit is 3.32 bits. Adds 2 for rounding up and for a sign.
             Kind::Large(value) => Some(value.bits() as usize * 10 / 33 + 2),
         }
     }
 
-    /// The steps of reading one from a text of so many bytes, besides those of
-    /// the text: each of its words goes over those before.
+    /// Returns the steps for parsing a text of this many bytes, in addition to
+    /// the steps for the text itself. They grow with the square of the length,
+    /// because each new word of digits is combined with all earlier ones.
     #[inline]
     pub(crate) fn steps_to_read(length: usize) -> usize {
         let length = length.min(MAX_DIGITS);
         if length < 20 { 0 } else { 4 + length * length / (1 << 15) }
     }
 
-    /// The steps of writing it as a text, besides those of the text.
+    /// Returns the steps for writing the number, in addition to the steps for
+    /// the text itself.
     #[inline]
     pub(crate) fn steps_to_write(&self) -> usize {
         self.digits().map_or(0, |digits| 4 + digits * digits / (1 << 14))
     }
 
-    /// Core spec A.3.2 for two numbers. The quotient of a division is cut off
-    /// at its decimal point, and what is left has the sign of the dividend.
+    /// Calculates with two numbers (core spec A.3.2). Division truncates the
+    /// quotient toward zero, and the remainder has the sign of the dividend.
     #[inline]
     pub(crate) fn calculate(&self, operation: Arithmetic, other: &Self, budget: &Budget) -> Result<Self, Failure> {
         if let (Kind::Small(a), Kind::Small(b)) = (&self.0, &other.0) {
@@ -157,7 +164,8 @@ impl Integer {
                 Arithmetic::Subtract => a.checked_sub(*b),
                 Arithmetic::Multiply => a.checked_mul(*b),
                 Arithmetic::Divide => a.checked_div(*b),
-                // Of -1 it is always 0, where a plain one would overflow.
+                // With the divisor -1, the remainder is always 0, but `%` would
+                // overflow for the smallest `i64`.
                 Arithmetic::Modulo => Some(a.wrapping_rem(*b)),
             };
             if let Some(result) = result {
@@ -175,12 +183,12 @@ impl Integer {
         }
         let (a, b) = (self.to_large(), other.to_large());
         let (long, short) = (words(&a), words(&b));
-        // The result is kept, with the memory it takes.
+        // Counts the memory of the result, which may be kept.
         budget.steps(4 + 2 * (long + short))?;
         Self::made(match operation {
             Arithmetic::Add => a + b,
             Arithmetic::Subtract => a - b,
-            // Each word of one goes with each of the other.
+            // Combines each word of one number with each word of the other.
             _ => {
                 budget.steps(long * short / 8)?;
                 match operation {
@@ -264,7 +272,8 @@ impl Ord for Integer {
         match (&self.0, &other.0) {
             (Kind::Small(a), Kind::Small(b)) => a.cmp(b),
             (Kind::Large(a), Kind::Large(b)) => a.cmp(b),
-            // One that does not fit 64 bits is past all that do.
+            // A number that doesn't fit in 64 bits is above or below all that
+            // do, depending on its sign.
             (Kind::Small(_), Kind::Large(b)) => Sign::NoSign.cmp(&b.sign()),
             (Kind::Large(a), Kind::Small(_)) => a.sign().cmp(&Sign::NoSign),
         }

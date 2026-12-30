@@ -1,4 +1,4 @@
-//! Policies that come from a provider while others load.
+//! Tests policies that a provider returns while the other policies are loaded.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +11,7 @@ use crate::support::{apply, policy, rule, set, string};
 
 type Answer = Result<Option<ProvidedPolicy>, LookupError>;
 
-/// Answers with a function, and notes what it is asked.
+/// A provider that calls a function for its answer, and records each reference.
 struct Answers<F> {
     answer: F,
     asked: Arc<Mutex<Vec<String>>>,
@@ -36,9 +36,10 @@ fn noting(
     (builder.policy_provider(Answers { answer, asked: Arc::clone(&asked) }), asked)
 }
 
-/// A provider with these documents, as a database would have them.
+/// A provider that has these documents as rows, as a database would.
 struct Store {
-    /// Whether it is a set, the identifier, the version and the document.
+    /// Whether the document is a policy set, its identifier, its version, and its
+    /// text.
     rows: Vec<(bool, String, String, String)>,
     roots: Vec<String>,
 }
@@ -75,12 +76,12 @@ fn deny(id: &str) -> String {
     policy(id, "deny-overrides", &rule("Deny", ""))
 }
 
-/// All that a result has, the steps too.
+/// Returns every part of a result, including the steps.
 fn all(outcome: &Outcome) -> String {
     format!("{outcome:?}")
 }
 
-/// The answer to an empty request, with the policies that applied.
+/// Returns the result for an empty request, with the policies that applied.
 fn outcome(pdp: &Pdp) -> Outcome {
     let mut request = Request::new();
     request.return_policy_ids = true;
@@ -95,8 +96,8 @@ fn fault(builder: PdpBuilder) -> LoadError {
     builder.build().err().expect("a load error")
 }
 
-/// Core spec 5.10 to 5.13: whatever a reference asks for, a policy of the
-/// provider answers it as one that was added with `reference` does.
+/// Core spec 5.10 to 5.13: every reference finds the same policy in a provider as
+/// among the policies that were added with `reference`.
 #[test]
 fn a_provider_and_reference_give_the_same() {
     let versions = ["1.9", "1.10", "1.10.1", "2", "2.0", "03.4"];
@@ -137,8 +138,9 @@ fn a_provider_and_reference_give_the_same() {
     assert!(found > 500 && missing > 300, "{found} {missing}");
 }
 
-/// The rows of a large load share the room for indexes as they do when they
-/// are added by hand, or the steps would differ.
+/// In a large load, the documents of a provider get the same share of the limit for
+/// indexes as documents that were added with `reference`. Otherwise, the steps
+/// would differ.
 #[test]
 fn many_policies_are_indexed_as_with_reference() {
     let ids: Vec<String> = (0..300).map(|at| format!("p{at}")).collect();
@@ -163,8 +165,8 @@ fn many_policies_are_indexed_as_with_reference() {
     }
 }
 
-/// Each reference is asked for once in a build, wherever it is and however
-/// often, and never when a decision is made.
+/// The provider is asked once in a build for each reference, wherever and however
+/// often the reference occurs. It's never asked during a decision.
 #[test]
 fn a_reference_is_asked_for_once() {
     let twice = refers("p") + &refers(" p\n") + &refers_to_set("inner");
@@ -190,8 +192,9 @@ fn a_reference_is_asked_for_once() {
     assert!(asked.lock().unwrap().is_empty());
 }
 
-/// "In the case that more than one matching version can be obtained, then the
-/// most recent one SHOULD be used" (5.10), whichever reference obtained it.
+/// "In the case that more than one matching version can be obtained, then the most
+/// recent one SHOULD be used" (5.10). It doesn't matter for which reference the
+/// version was obtained.
 #[test]
 fn each_reference_takes_the_newest_that_it_accepts() {
     let root = set(
@@ -209,8 +212,8 @@ fn each_reference_takes_the_newest_that_it_accepts() {
     assert_eq!(versions(&pdp), ["3.0", "1.10", "1.10"]);
 }
 
-/// A document other than the one asked for is never used, and never passes for
-/// a missing one.
+/// A document that isn't the requested one is never used, and never counts as a
+/// missing one.
 #[test]
 fn another_document_than_was_asked_for_is_an_error() {
     let root = |reference: &str| set("s", "permit-unless-deny", reference);
@@ -241,8 +244,8 @@ fn another_document_than_was_asked_for_is_an_error() {
     }
 }
 
-/// Two answers for one version leave it open which is meant, so neither is
-/// taken. That may happen when a policy changes between two questions.
+/// Two different documents for the same policy and version are ambiguous, so the
+/// build fails. This can happen if a policy changes between two calls.
 #[test]
 fn two_documents_of_one_version_are_an_error() {
     let root = set("s", "deny-overrides", &(refers("p") + r#"<PolicyIdReference Version="+">p</PolicyIdReference>"#));
@@ -257,8 +260,9 @@ fn two_documents_of_one_version_are_an_error() {
     assert_eq!(decision(asks(Pdp::builder().root(root), |_| Ok(Some(permit("p").into())))), Ok(Decision::Permit));
 }
 
-/// An identifier that was added with `reference` is not the provider's, in
-/// whatever version. So no other source can replace that policy unseen.
+/// The provider isn't asked for a policy whose identifier was added with
+/// `reference`, whatever the version. Another source therefore can't replace that
+/// policy unnoticed. A policy set with the same identifier doesn't count.
 #[test]
 fn what_was_added_by_hand_is_not_asked_for() {
     let newer = |_: &PolicyReference| Ok(Some(versioned(&permit("p"), "2.0").into()));
@@ -273,15 +277,15 @@ fn what_was_added_by_hand_is_not_asked_for() {
     assert_eq!(error.kind, LoadErrorKind::Reference);
     assert!(error.message.contains("no version of \"p\" that was loaded fits"), "{error}");
     assert!(asked.lock().unwrap().is_empty());
-    // A set may have the identifier of a policy (5.10, 5.11). A root has
-    // nothing to do with references.
+    // A policy set can have the identifier of a policy (5.10, 5.11), and references
+    // never lead to a root.
     let builder = Pdp::builder().root(root("")).root(deny("p")).combine_roots(Combining::PermitOverrides);
     assert_eq!(decision(asks(builder.reference(set("p", "deny-overrides", "")), newer)), Ok(Decision::Permit));
 }
 
-/// A provider that fails knows not whether there is a policy. With 7.15's
-/// "Indeterminate" for it, one that denies could be left out for as long as
-/// the PDP lives.
+/// If a provider fails, it's unknown whether the policy exists. If the reference
+/// became "Indeterminate" as in 7.15, a policy that denies could be missing for the
+/// lifetime of the PDP.
 #[test]
 fn a_provider_that_fails_stops_the_build_and_a_missing_policy_need_not() {
     let root = set("s", "permit-unless-deny", &format!("\n{}", refers_to_set("inner")));
@@ -307,15 +311,17 @@ fn a_provider_that_fails_stops_the_build_and_a_missing_policy_need_not() {
             _ => assert_eq!(missing, Ok(Decision::Permit), "as `permit-unless-deny` has it"),
         }
     }
-    // The status of a reference that leads nowhere is that of 7.15.
+    // A reference that leads nowhere has the status of 7.15.
     let root = set("s", "deny-overrides", &refers("p"));
     let builder = Pdp::builder().root(root).broken_references(BrokenReferences::Indeterminate);
     let outcome = outcome(&asks(builder, |_| Ok(None)).build().unwrap());
     assert_eq!((outcome.decision, outcome.status.code), (Decision::Indeterminate, StatusCode::ProcessingError));
 }
 
-/// A document is checked as those that are given: what cannot be parsed or has
-/// no name stops the build, and a fault within is a broken reference.
+/// A provider's document is checked like one that was added with `reference`. If it
+/// can't be parsed, or has no name or no valid version, the build fails. With
+/// `BrokenReferences::Indeterminate`, an error in its rules only makes the reference
+/// a broken one.
 #[test]
 fn a_faulty_document_of_a_provider_names_itself() {
     let root = set("s", "deny-overrides", &refers("p"));
@@ -336,11 +342,12 @@ fn a_faulty_document_of_a_provider_names_itself() {
         assert_eq!((error.kind, &error.document), (kind, &own), "{xml}");
         let broken = decision(with(xml, BrokenReferences::Indeterminate));
         assert_eq!(broken, if may_be_broken { Ok(Decision::Indeterminate) } else { Err(kind) }, "{xml}");
-        // As with `reference`.
+        // The result is the same with `reference`.
         let by_hand = Pdp::builder().root(&*root).broken_references(BrokenReferences::Indeterminate).reference(xml);
         assert_eq!(decision(by_hand), broken, "{xml}");
     }
-    // The first fault in the document is told, though the rest was not asked for.
+    // The error is the first one in the document, even though the provider wasn't
+    // asked for the rest.
     let root = set("s", "deny-overrides", &(refers("p") + r#"<PolicyIdReference Version="x">q</PolicyIdReference>"#));
     let (builder, asked) = noting(Pdp::builder().root(root), |_| Ok(Some(permit("p").into())));
     let error = fault(builder);
@@ -383,7 +390,7 @@ fn a_chain_of_policies_has_an_end() {
         assert_eq!((error.kind, asked.lock().unwrap().len()), (LoadErrorKind::Limit, 10_000), "{error}");
         assert_eq!(error.message, "more than 10000 policies from the policy provider");
     }
-    // One that ends is held to the depth of all policies.
+    // A chain that ends still has to stay within the maximum depth of all policies.
     let to = |last: usize| {
         move |wanted: &PolicyReference| {
             if wanted.id == *last.to_string() {
@@ -395,7 +402,8 @@ fn a_chain_of_policies_has_an_end() {
     };
     assert!(asks(root(), to(98)).build().is_ok());
     assert_eq!(fault(asks(root(), to(99))).kind, LoadErrorKind::Limit);
-    // The questions count too, and not the answers alone.
+    // The limit counts every call to the provider, including those that return
+    // nothing.
     let many: String = (0..10_001).map(|at| refers(&at.to_string())).collect();
     let builder = Pdp::builder().root(set("s", "deny-overrides", &many));
     let (builder, asked) = noting(builder.broken_references(BrokenReferences::Indeterminate), |_| Ok(None));
@@ -433,7 +441,7 @@ fn the_roots_of_a_provider_come_after_those_that_were_added() {
             Err(format!("no more than {} bytes", limits.document_bytes).into())
         }
     }
-    // They could have been more than the one that is there.
+    // The provider could have had more roots than the one that was added.
     let mut limits = Limits::policies();
     limits.document_bytes = 5000;
     let builder = Pdp::builder().root(permit("a")).limits(limits).policy_provider(Fails);
@@ -442,7 +450,7 @@ fn the_roots_of_a_provider_come_after_those_that_were_added() {
     assert_eq!(error.message, "the policy provider failed: no more than 5000 bytes");
 }
 
-/// The tests above ask it by way of [`Store`].
+/// Tests `newest` directly. The tests above use it through [`Store`].
 #[test]
 fn the_newest_version_is_never_a_guess() {
     let ask = |versions: &'static [&'static str]| {

@@ -1,7 +1,7 @@
-//! What happens in the server, reported in one place: [`Events::report`] gets
-//! each event once, with all that is known of it. Behind it are the counters and
-//! the operational log, and the audit log. Decisions go to that one by
-//! [`Events::hand_over`], as it can ask for no answer.
+//! Reports what happens in the server from one place: [`Events::report`] gets each
+//! event once, with all its data, and passes it to the counters, the operational log,
+//! and the audit log. The audit records of decisions go through [`Events::hand_over`]
+//! instead, because it can require that the client gets no decision.
 
 use std::fmt::{Display, Write as _};
 use std::net::SocketAddr;
@@ -20,7 +20,7 @@ use crate::log::Repeated;
 use crate::metrics::Metrics;
 
 pub(crate) enum Event<'t> {
-    /// The server listens for `what`.
+    /// The server listens for requests of the kind `what`.
     Listens {
         what: &'static str,
         at: &'t str,
@@ -28,58 +28,62 @@ pub(crate) enum Event<'t> {
     /// The files of a part are in use, at the start or after a reload.
     Loaded(Loaded),
     LoadFailed(Part, &'t Failure),
-    /// The files are loaded though they still change.
+    /// The files are loaded although they keep changing.
     Restless(Part),
     Refused(Refusal<'t>),
     Decided(&'t Decision<'t>),
     Stops,
-    /// The time to stop is over for connections that are still open.
+    /// The time to stop is over, and connections are still open.
     CutOff {
         connections: usize,
     },
 }
 
-/// Why somebody wasn't answered with a decision. A client can cause each at will.
+/// Why a client got no decision. A client can cause each of these as often as it
+/// likes.
 pub(crate) enum Refusal<'t> {
-    /// Neither a token that is valid nor a certificate.
+    /// Authentication failed. An invalid `Authorization` header is refused even if the
+    /// client has a certificate.
     Unauthenticated(&'t Asker),
-    /// Its certificate has ended since the handshake, or the client CA has changed.
+    /// The certificate has expired since the handshake, or the client CA has changed.
     CertificateEnded(&'t Asker),
     Handshake(&'t Asker, &'t dyn Display),
     TooManyConnections,
     QueueIsFull,
-    /// This client has as many requests in the queue as one may have.
+    /// The client already has the maximum number of requests for one client.
     TooManyOfClient(&'t Client),
 }
 
-/// Who sent a request, or tried to.
+/// The sender of a request, or of an attempt to connect.
 #[derive(Clone, Default)]
 pub(crate) struct Asker {
-    /// `None` if the settings ask for no authentication.
+    /// The authenticated client. `None` before authentication, or if the settings
+    /// require none.
     pub client: Option<Client>,
     /// `None` for a Unix socket.
     pub address: Option<SocketAddr>,
     pub trace: Trace,
 }
 
-/// The facts of one response with a decision.
+/// The data of one response with a decision.
 pub(crate) struct Decision<'t> {
     pub id: RecordId,
     pub asker: &'t Asker,
     pub policies_in_use: &'t InUse,
     /// The decisions, with their status codes and obligations.
     pub results: &'t [Outcome],
-    /// The policies that applied, for each result, if
-    /// [`Events::wants_policies`].
+    /// The policies that applied to each result, if [`Events::wants_policies`] is
+    /// true.
     pub policies: &'t [Vec<Arc<PolicyName>>],
-    /// What each result is about, if there's an audit log.
+    /// The data about each result for the audit log, if there is one.
     pub about: &'t [About],
-    /// What an AuthZEN client got for the one result.
+    /// The decision prepared for an AuthZEN evaluation. `None` for XACML.
+    /// Audit failure can still prevent delivery to the client.
     pub answer: Option<bool>,
     pub duration: Duration,
 }
 
-/// What a request says of the work that it's a part of.
+/// The identifiers that link a request to the larger operation that it belongs to.
 #[derive(Clone, Default)]
 pub(crate) struct Trace {
     /// `traceparent` (W3C Trace Context, section 3.2).
@@ -89,7 +93,8 @@ pub(crate) struct Trace {
 }
 
 impl Trace {
-    /// Leaves out what isn't well-formed, as it comes from the client.
+    /// Reads the headers. Values that aren't well-formed are left out, because they
+    /// come from the client.
     pub fn of(headers: &HeaderMap) -> Self {
         let text = |name: &str| headers.get(name)?.to_str().ok();
         let request_id = text("x-request-id")
@@ -124,19 +129,20 @@ impl Events {
         }
     }
 
-    /// Whether to find the policies that applied to each decision, which takes
-    /// some work.
+    /// Returns whether to collect the policies that applied to each decision. That
+    /// takes some work.
     pub fn wants_policies(&self) -> bool {
         self.audit.is_some() || enabled!(tracing::Level::DEBUG)
     }
 
-    /// The records of a decision for the audit log, if there's one.
+    /// Returns the records of a decision for the audit log. Empty if there is no audit
+    /// log.
     pub fn records(&self, decision: &Decision<'_>) -> Vec<Record> {
         self.audit.as_ref().map_or_else(Vec::new, |audit| audit.records(decision))
     }
 
-    /// Gives the audit log the records of an answer, before it's sent. After an error,
-    /// the client must get no decision.
+    /// Hands the records of an answer to the audit log, before the answer is sent.
+    /// After an error, the client must get no decision.
     pub fn hand_over(&self, id: RecordId, asker: &Asker, records: Vec<Record>) -> Result<(), Unlogged> {
         self.audit.as_ref().map_or(Ok(()), |audit| audit.hand_over(id, asker, records))
     }
@@ -194,7 +200,8 @@ impl Events {
     }
 }
 
-/// Only at the level `debug`: a line for each request is for an audit log.
+/// Logs a decision at the level `debug` only. A record of every request belongs in the
+/// audit log.
 fn decided(decision: &Decision<'_>) {
     if !enabled!(tracing::Level::DEBUG) {
         return;
@@ -219,7 +226,8 @@ fn decided(decision: &Decision<'_>) {
     );
 }
 
-/// The first ten in a list, as a request can ask for 1,000 decisions.
+/// Joins the first ten items, and counts the rest. A request can ask for 1,000
+/// decisions.
 fn first(mut all: impl Iterator<Item = String>) -> String {
     let mut text = all.by_ref().take(10).collect::<Vec<_>>().join(", ");
     match all.count() {
@@ -231,7 +239,8 @@ fn first(mut all: impl Iterator<Item = String>) -> String {
     text
 }
 
-/// A new ID for a decision: a UUID of random bits (RFC 9562, section 5.4).
+/// Returns a random UUID for a decision (RFC 9562, section 5.4), or `None`
+/// if random bytes are unavailable.
 pub(crate) fn new_id() -> Option<RecordId> {
     let mut bytes = [0; 16];
     aws_lc_rs::rand::fill(&mut bytes).ok()?;
@@ -244,7 +253,7 @@ pub(crate) fn new_id() -> Option<RecordId> {
 mod tests {
     use super::*;
 
-    /// They go into both logs, so each has its form and its length.
+    /// Both logs contain these values, so their characters and length are limited.
     #[test]
     fn what_a_client_says_of_its_request_has_a_form() {
         let of = |name: &'static str, value: &str| {

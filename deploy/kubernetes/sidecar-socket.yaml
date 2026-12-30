@@ -19,7 +19,7 @@ spec:
       volumeMounts:
         - name: socket
           mountPath: /run/xacml
-          # Lets it connect, but not replace the socket.
+          # The application can connect to the socket, but can't replace it.
           readOnly: true
   volumes:
     - name: socket

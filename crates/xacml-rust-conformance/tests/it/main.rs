@@ -1,4 +1,4 @@
-//! The conformance suite as a test, and the runner's own rules.
+//! Runs the conformance suite as a test, and tests the runner's own rules.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -8,8 +8,8 @@ use xacml_rust_conformance::{Answer, cases, known, own_cases, pdp_from, run_own,
 
 const KNOWN: &str = include_str!("../../../../docs/conformance.md");
 
-/// Skips when the suite is not on this machine. `cargo test` hides what a test
-/// that passes prints, so `scripts/check.sh` says it at its end.
+/// Skips if `XACML_SUITE` is unset. `cargo test` hides the output of passing
+/// tests, so `scripts/check.sh` reports the skipped suite at its end.
 #[test]
 fn the_suite_agrees_but_for_the_listed_cases() {
     let Some(folder) = std::env::var_os("XACML_SUITE") else {
@@ -23,8 +23,8 @@ fn the_suite_agrees_but_for_the_listed_cases() {
     }
 }
 
-/// The cases of core spec 7.15 with a repository in files, as their
-/// instructions ask for. [`run_suite`] has one in memory.
+/// Runs the cases of core spec 7.15 with a repository in files, as their
+/// instructions require. [`run_suite`] uses a repository in memory.
 #[test]
 fn the_reference_cases_agree_with_a_folder() {
     let Some(suite) = std::env::var_os("XACML_SUITE") else {
@@ -48,7 +48,8 @@ fn the_reference_cases_agree_with_a_folder() {
     }
 }
 
-/// A copy with cases missing is no suite, though each case in it agrees.
+/// An incomplete copy of the suite must fail, even if every case in the copy
+/// agrees.
 #[test]
 fn a_part_of_the_suite_fails() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("part");
@@ -65,7 +66,8 @@ fn a_part_of_the_suite_fails() {
     assert_eq!(deprecated.failures, ["8 cases ran, and there must be 72"]);
 }
 
-/// Ours have no known differences: each must agree.
+/// This project's own cases have no known differences, so all of them must
+/// agree.
 #[test]
 fn every_case_of_our_own_agrees_and_says_whose_it_is() {
     let report = run_own().expect("the cases can be read");

@@ -1,8 +1,8 @@
-//! Keeps credentials and the path of the URL away from ureq, which writes every
-//! byte that it sends to the `log` crate at its most detailed level.
+//! Hides credentials and the path of the URL from ureq, which writes every byte
+//! that it sends to the `log` crate at the most detailed level.
 //!
-//! ureq gets a random stand-in for each, and what it stands for is put in its place
-//! on the way to the connection.
+//! ureq gets a random placeholder for each hidden value. The placeholder is
+//! replaced with the real value on the way to the connection.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -12,13 +12,13 @@ use ureq::unversioned::transport::{Buffers, ConnectionDetails, Connector, NextTi
 use crate::event::Ids;
 use crate::status::hold;
 
-/// What is hidden in the next request.
+/// The values that are hidden in the next request.
 #[derive(Clone, Default)]
 pub(super) struct Hidden(Arc<Mutex<Vec<StandIn>>>);
 
 struct StandIn {
     name: String,
-    /// What it stands for.
+    /// The value that the placeholder stands for.
     real: Vec<u8>,
 }
 
@@ -29,12 +29,12 @@ impl fmt::Debug for Hidden {
 }
 
 impl Hidden {
-    /// Forgets what the last request didn't use.
+    /// Removes the values that the last request didn't use.
     pub fn clear(&self) {
         hold(&self.0).clear();
     }
 
-    /// Hides bytes, and returns their stand-in.
+    /// Hides a value, and returns its placeholder.
     pub fn put(&self, bytes: &[u8]) -> String {
         let name = Ids::new()
             .unwrap_or_else(|unready| unready.never())
@@ -47,14 +47,16 @@ impl Hidden {
         name
     }
 
-    /// The bytes with everything in its place, or `None` if there's nothing to do.
+    /// Returns the bytes with the real values instead of the placeholders, or
+    /// `None` if no value is hidden.
     fn reveal(&self, sent: &[u8]) -> Option<Vec<u8>> {
         let mut hidden = hold(&self.0);
         if hidden.is_empty() {
             return None;
         }
         let mut bytes = sent.to_owned();
-        // Each is there once, and ureq never splits a line of the head.
+        // Each placeholder occurs once, and ureq never splits a line of the request
+        // head between two calls.
         hidden.retain(|StandIn { name, real }| {
             let at = bytes
                 .windows(name.len())
@@ -83,7 +85,7 @@ impl<In: Transport> Connector<In> for Hidden {
     }
 }
 
-/// A connection over which the real bytes go.
+/// A connection that replaces the placeholders in what it sends.
 #[derive(Debug)]
 pub(super) struct Reveals<In> {
     inner: In,

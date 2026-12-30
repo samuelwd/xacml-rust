@@ -1,4 +1,4 @@
-//! What `respond_with` shows of each result.
+//! Tests what `respond_with` passes to its function for each result.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -36,7 +36,7 @@ fn group(category: &str, name: &str, attributes: &[(&str, &str)]) -> Attributes 
     group
 }
 
-/// Two teams.
+/// Returns a request with two teams.
 fn teams() -> Request {
     let mut request = Request::new();
     request.groups =
@@ -44,7 +44,9 @@ fn teams() -> Request {
     request
 }
 
-/// Each result with the attributes of each of its requests, as `<id>=<value>`.
+/// Each decision with the attributes of each of its requests, as `<id>=<values>`. The
+/// values are separated by commas. A value that isn't a string is replaced by the end
+/// of its type's identifier.
 type Seen = Vec<(Decision, Vec<Vec<String>>)>;
 
 fn observe(pdp: &Pdp, request: &Request) -> (Response, Seen) {
@@ -73,7 +75,7 @@ fn decisions(response: &Response) -> Vec<Decision> {
     response.results.iter().map(|one| one.decision).collect()
 }
 
-/// The one request of each result.
+/// Returns each result with its only request.
 fn each(request: &Request) -> Vec<(Decision, Vec<String>)> {
     let one = |(decision, mut requests): (Decision, Vec<Vec<String>>)| {
         assert_eq!(requests.len(), 1);
@@ -101,13 +103,13 @@ fn each_result_comes_with_its_own_request() {
         ]
     );
 
-    // By scope: each has its own resource, and not the scope.
+    // By scope: each request has its own resource, and doesn't have the scope.
     let mut scoped = Request::new();
     scoped.groups = vec![group(category::RESOURCE, "r", &[(SCOPE, "Children"), (RESOURCE_ID, "top"), ("door", "1")])];
     let about = |resource: &str| (Deny, vec![format!("{RESOURCE_ID}={resource}"), "door=1".into()]);
     assert_eq!(each(&scoped), [about("top"), about("a"), about("b")]);
 
-    // By node: each has a selector of one node.
+    // By node: each request has a selector for one node.
     let xml = format!(
         r#"<Request xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17" ReturnPolicyIdList="false"
         CombinedDecision="false"><Attributes Category="{0}"><Content><r xmlns=""><n/><n/></r></Content>
@@ -119,7 +121,8 @@ fn each_result_comes_with_its_own_request() {
     let request = pdp(1_000_000).request_from_xml(&xml).unwrap();
     assert_eq!(each(&request), vec![(Deny, vec![format!("{NODE}=xpathExpression")]); 2]);
 
-    // None is made of too many.
+    // If there would be too many requests, none are created, and the only result has
+    // no attributes.
     let mut many = teams();
     many.references = vec![vec!["a".into()]; 1001];
     assert_eq!(each(&many), [(Indeterminate, Vec::new())]);

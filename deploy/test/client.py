@@ -3,8 +3,10 @@
 python client.py ask <url> <team> <action>    prints the status and the decision
 python client.py load <url> <file>            requests decisions until the file exists, prints the results
 
-The URL is http:, https:, or unix: and the path of a socket. AT is an IP address to use instead of that of
-the host name. TOKEN=none leaves out the token.
+The URL is http://<host>:<port>, https://<host>:<port>, or unix: followed by the path of a socket. The
+environment variable AT is an IP address to connect to instead of looking up the host name. TOKEN=none
+leaves out the token. If the status isn't 200, ask prints "-" as the decision. If the connection fails,
+it prints only the name of the error.
 """
 
 import collections

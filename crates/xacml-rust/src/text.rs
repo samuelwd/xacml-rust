@@ -1,5 +1,6 @@
-//! The text of a value or a name. Most are short, and a request may hold
-//! very many, so a short one is kept in place, with no memory of its own.
+//! The text of a value or a name. Most texts are short, and a request can have
+//! very many of them, so a short text in Unicode Normalization Form C is stored
+//! inline and needs no allocation.
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;
@@ -11,11 +12,11 @@ use std::sync::Arc;
 
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
-/// The longest text kept in place, in bytes.
+/// Maximum length of a text that is stored inline, in bytes.
 const SHORT: usize = 22;
 
-/// The names of core spec B that nearly every request has. A copy of one
-/// takes no memory.
+/// The names of core spec B that nearly every request has. A copy of one of
+/// them needs no allocation.
 const KNOWN: [&str; 9] = [
     crate::request::category::SUBJECT,
     crate::request::category::RESOURCE,
@@ -30,9 +31,9 @@ const KNOWN: [&str; 9] = [
 
 /// An immutable string, used for values, identifiers, and messages.
 ///
-/// Cloning is cheap: up to 22 bytes are stored inline, and longer strings are
-/// shared. `Text` dereferences to `str`. To `match` on it, use
-/// [`Text::as_str`].
+/// Cloning is cheap: up to 22 bytes are stored inline if they are in Unicode
+/// Normalization Form C, and all other strings are shared. `Text` dereferences
+/// to `str`. To `match` on it, use [`Text::as_str`].
 ///
 /// Two `Text`s are equal if their characters are the same, which is how section
 /// 7.20 compares identifiers. A [`Value`](crate::Value) compares strings in
@@ -77,20 +78,22 @@ const KNOWN: [&str; 9] = [
 #[derive(Clone)]
 pub struct Text(Kind);
 
-/// A text of `SHORT` bytes or fewer is always `Short`, and a longer one
-/// never. So two of different kinds are only equal when neither is short. A
-/// text that is not in Unicode's Normalization Form C is always `Unusual`.
+/// A text in Unicode Normalization Form C is `Short` if it has at most `SHORT`
+/// bytes, and `Long` or `Known` if it has more. Any other text is `Unusual`,
+/// whatever its length. A `Short` text is therefore never equal to a text of
+/// another kind.
 #[derive(Clone)]
 enum Kind {
-    // Those with nothing to free come first, which makes freeing them quick.
-    /// The length, and the bytes with zeros after them.
+    // The variants that have nothing to free come first, which makes dropping a
+    // `Text` fast.
+    /// The length, and the bytes, filled up with zeros.
     Short(u8, [u8; SHORT]),
     Known(&'static str),
     Long(Arc<str>),
     Unusual(Arc<Unusual>),
 }
 
-/// A text as it is written, and in Normalization Form C.
+/// A text as it was written, and in Normalization Form C.
 struct Unusual {
     written: Box<str>,
     normal: Text,
@@ -105,12 +108,12 @@ impl Text {
         Self::short(text).unwrap_or_else(|| Self::long(text))
     }
 
-    /// Any text that [`Text::short`] does not make.
+    /// Creates any text that [`Text::short`] can't create.
     #[inline(always)]
     fn long(text: &str) -> Self {
-        // What each of these two gives fits in registers. A whole `Text` would
-        // not, and then the short ones would go through memory too, which
-        // takes far longer than making them.
+        // The return values of these two functions fit in registers. A whole
+        // `Text` doesn't fit, so short texts would also go through memory,
+        // which takes far longer than creating them.
         if is_short_and_normal(text)
             && let Some(words) = Self::words(text)
         {
@@ -122,8 +125,8 @@ impl Text {
         }
     }
 
-    /// The text to compare when it is that of a value: in Normalization Form
-    /// C, as every operation that would tell the forms apart is to take it
+    /// Returns the text to use for comparing values, which is in Normalization
+    /// Form C. Every operation that could distinguish the forms must use it
     /// (core spec 7.1.1). Identifiers are compared as they are written (7.20).
     #[inline]
     pub(crate) fn compared(&self) -> &Text {
@@ -133,7 +136,7 @@ impl Text {
         }
     }
 
-    /// Whether two texts are equal as values are; see [`Text::compared`].
+    /// Returns whether two texts are equal as values. See [`Text::compared`].
     #[inline]
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -142,15 +145,16 @@ impl Text {
         }
     }
 
-    /// Apart from the usual case, which is then small enough to be a part of
-    /// the loops that ask.
+    /// This is a separate function so that `same`, which handles the usual
+    /// case, is small enough to be inlined into loops.
     #[inline(never)]
     fn same_beyond_short(&self, other: &Self) -> bool {
         self.compared() == other.compared()
     }
 
-    /// The text in lower case, to compare with another in lower case. Which
-    /// form of Unicode it was in makes no difference.
+    /// Returns the text in lowercase, to compare it with another lowercase
+    /// text. The result doesn't depend on the Unicode normalization form of the
+    /// input.
     pub(crate) fn lower_case(text: &str) -> Self {
         if text.is_ascii() {
             return Text::new(&text.to_ascii_lowercase());
@@ -159,13 +163,13 @@ impl Text {
         Text::new(&lower).compared().clone()
     }
 
-    /// Hashes the text alike for equal ones, and quicker than `hash` does,
-    /// which has to be as for a `str`.
+    /// Hashes the text. Equal texts have equal hashes. This is faster than
+    /// `hash`, which must return the same hash as for a `str`.
     #[inline]
     pub(crate) fn hash_quickly<H: Hasher>(&self, state: &mut H) {
         match &self.0 {
             Kind::Short(length, bytes) => {
-                // As numbers, which hash faster than bytes do.
+                // Hashing numbers is faster than hashing bytes.
                 let (words, rest) = bytes.as_chunks::<16>();
                 for word in words {
                     state.write_u128(u128::from_le_bytes(*word));
@@ -178,13 +182,13 @@ impl Text {
         }
     }
 
-    /// Copies a name, for which the usual ones take no memory.
+    /// Creates a `Text` for a name. The usual names need no allocation.
     pub(crate) fn name(text: &str) -> Self {
         let known = || KNOWN.into_iter().find(|known| *known == text);
         Self::short(text).unwrap_or_else(|| known().map_or_else(|| Self::long(text), |known| Text(Kind::Known(known))))
     }
 
-    /// A short text of ASCII, which is always in Normalization Form C.
+    /// Creates a short ASCII text, which is always in Normalization Form C.
     #[inline(always)]
     fn short(text: &str) -> Option<Self> {
         let words = Self::words(text)?;
@@ -192,8 +196,9 @@ impl Text {
         is_ascii.then(|| Self::of_words(text.len(), words))
     }
 
-    /// The bytes of a short text as whole numbers, which stay in registers
-    /// until all is written: about twice as quick as copying a slice.
+    /// Returns the bytes of a short text as integers, which stay in registers
+    /// until everything is written. This is about twice as fast as copying a
+    /// slice.
     #[inline(always)]
     fn words(text: &str) -> Option<[u64; 3]> {
         let text = text.as_bytes();
@@ -224,7 +229,7 @@ impl Text {
     #[inline]
     pub fn as_str(&self) -> &str {
         match &self.0 {
-            // It was made from a text, so it is one.
+            // The bytes were copied from a `str`, so they are valid UTF-8.
             Kind::Short(length, bytes) => str::from_utf8(&bytes[..usize::from(*length)]).unwrap_or_default(),
             Kind::Long(text) => text,
             Kind::Known(text) => text,
@@ -232,7 +237,7 @@ impl Text {
         }
     }
 
-    /// Its length in bytes.
+    /// Returns the length in bytes.
     #[inline]
     pub(crate) fn len(&self) -> usize {
         match &self.0 {
@@ -243,8 +248,9 @@ impl Text {
         }
     }
 
-    /// A number that is the same for equal texts, and seldom for others. It
-    /// is cheaper than a hash: of a long text it reads the ends alone.
+    /// Returns a number that is the same for equal texts, and rarely the same
+    /// for different texts. It's cheaper than a hash, because only the ends of
+    /// a long text are read.
     #[inline]
     pub(crate) fn mark(&self) -> u64 {
         let word = |bytes: Option<&[u8; 8]>| bytes.map_or(0, |bytes| u64::from_le_bytes(*bytes));
@@ -264,7 +270,7 @@ fn is_short_and_normal(text: &str) -> bool {
     text.len() <= SHORT && is_normal(text)
 }
 
-/// Whether a text is in Unicode's Normalization Form C.
+/// Returns whether a text is in Unicode Normalization Form C.
 fn is_normal(text: &str) -> bool {
     text.is_ascii()
         || match is_nfc_quick(text.chars()) {
@@ -274,7 +280,8 @@ fn is_normal(text: &str) -> bool {
         }
 }
 
-/// A text that is not short, or not in Normalization Form C.
+/// Allocates a text that isn't short, or that isn't in Normalization Form C.
+/// The error is a text that isn't in that form.
 #[inline(never)]
 fn allocate(text: &str) -> Result<Arc<str>, Arc<Unusual>> {
     if is_normal(text) {
@@ -284,7 +291,7 @@ fn allocate(text: &str) -> Result<Arc<str>, Arc<Unusual>> {
     Err(Arc::new(Unusual { written: text.into(), normal }))
 }
 
-/// The bytes as the low ones of a number.
+/// Returns the bytes as the low bytes of an integer.
 #[inline]
 fn up_to_seven(text: &[u8]) -> u64 {
     if let (Some(first), Some(last)) = (text.first_chunk::<4>(), text.last_chunk::<4>()) {
@@ -317,14 +324,15 @@ impl PartialEq for Text {
 
 impl Eq for Text {}
 
-// As a `str` hashes, so that a map with these as keys can be asked for one.
+// The hash is the same as for a `str`, so that a map with `Text` keys can be
+// searched for a `str`.
 impl Hash for Text {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_str().hash(state);
     }
 }
 
-// The order of a `str`: that of the code points.
+// The order is the same as for a `str`: by code point.
 impl Ord for Text {
     fn cmp(&self, other: &Self) -> Ordering {
         self.as_str().cmp(other.as_str())
@@ -349,7 +357,7 @@ impl AsRef<str> for Text {
     }
 }
 
-/// Compares with the other kinds of text, either way about.
+/// Implements comparisons with other string types, in both directions.
 macro_rules! compares_with {
     ($($other:ty),*) => {$(
         impl PartialEq<$other> for Text {
@@ -371,7 +379,8 @@ compares_with!(&str, String);
 impl PartialEq<str> for Text {
     #[inline]
     fn eq(&self, other: &str) -> bool {
-        // Most differ in length, which is quicker to see.
+        // Most different texts have different lengths, which is faster to
+        // check.
         self.len() == other.len() && self.as_str() == other
     }
 }
@@ -436,14 +445,16 @@ mod tests {
         let mut texts: Vec<String> = (0..60).map(|length| "é".repeat(length / 2) + &"x".repeat(length % 2)).collect();
         texts.extend(KNOWN.map(str::to_owned));
         texts.extend(["\0".into(), "\0\0".into(), "a".into(), "a\0".into()]);
-        // Not in Normalization Form C: with an accent apart, the Angstrom
-        // sign, Hangul in parts, accents in the wrong order, and so on.
+        // Texts that aren't in Normalization Form C, and some of their composed
+        // forms: letters with a separate accent, the Angstrom sign, Hangul in
+        // parts, and accents in the wrong order.
         texts.extend((1..12).map(|length| "e\u{301}".repeat(length)));
         texts.extend(
             ["\u{212b}", "\u{c5}", "\u{1100}\u{1161}", "\u{ac00}", "a\u{301}\u{323}", "a\u{323}\u{301}"]
                 .map(String::from),
         );
-        // Nor is this, whose normal form is longer; but this accent alone is.
+        // The first text isn't in Normalization Form C either, and its normal
+        // form is longer. The second one, a single accent, is.
         texts.extend(["\u{1d160}".repeat(9), "\u{301}".into()]);
         for (index, text) in texts.iter().enumerate() {
             assert_eq!(Text::new(text).as_str(), text);
@@ -453,7 +464,7 @@ mod tests {
                 assert_eq!(one == other, index == other_index, "{one:?} {other:?}");
                 assert_eq!(one.cmp(&other), text.cmp(&texts[other_index]));
                 assert_eq!(keys.hash_one(&one), keys.hash_one(text), "as a str, which it can be looked up by");
-                // As values: the one normal form of each decides.
+                // Values are equal if their normal forms are equal.
                 let normal = |text: &str| text.nfc().collect::<String>();
                 let same = normal(text) == normal(&texts[other_index]);
                 assert_eq!(one.same(&other), same, "{one:?} {other:?}");

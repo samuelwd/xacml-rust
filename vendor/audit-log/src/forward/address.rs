@@ -1,16 +1,16 @@
-//! Which network addresses can be a receiver's.
+//! Decides which network addresses a receiver can have.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Metadata services that have no link-local address: of EC2 and of EKS, and of Google
-/// Cloud, over IPv6.
+/// The IPv6 addresses of metadata services that aren't link-local: those of EC2, EKS, and
+/// Google Cloud.
 const METADATA_V6: [Ipv6Addr; 3] = [
     Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254),
     Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0023),
     Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254),
 ];
-/// Those of Alibaba Cloud, of Azure, whose agents ask it for a machine's settings, and of
-/// Oracle Cloud.
+/// The IPv4 addresses of metadata services that aren't link-local: those of Alibaba
+/// Cloud, of Azure (which its agents ask for a machine's settings), and of Oracle Cloud.
 const METADATA_V4: [Ipv4Addr; 3] = [
     Ipv4Addr::new(100, 100, 100, 200),
     Ipv4Addr::new(168, 63, 129, 16),
@@ -21,19 +21,21 @@ fn is_metadata(address: Ipv4Addr) -> bool {
     address.is_link_local() || METADATA_V4.contains(&address)
 }
 
-/// Whether a receiver can have this address, whatever name led to it. Link-local
-/// addresses can't: the metadata services of cloud providers have them, and hand out
-/// the credentials of a machine. Neither can the other addresses that such services are
-/// known to have, and multicast and unspecified ones.
+/// Returns whether a receiver can have this address, whatever name was resolved to it.
 ///
-/// Private and loopback addresses can: that's where most receivers and collectors are.
+/// Link-local addresses aren't allowed, because the metadata services of cloud providers
+/// use them and hand out a machine's credentials. Other known addresses of such services,
+/// and multicast, broadcast, and unspecified addresses, aren't allowed either.
+///
+/// Private and loopback addresses are allowed, because most receivers and collectors have
+/// them.
 pub(super) fn may_receive(address: IpAddr) -> bool {
     match address.to_canonical() {
         IpAddr::V4(v4) => {
             !(is_metadata(v4) || v4.is_multicast() || v4.is_broadcast() || v4.octets()[0] == 0)
         }
         IpAddr::V6(v6) => {
-            // Link-local, and site-local, which RFC 3879 took back.
+            // Link-local addresses, and site-local addresses, which RFC 3879 deprecated.
             let local = matches!(v6.segments()[0] & 0xffc0, 0xfe80 | 0xfec0);
             may_receive_inside(v6)
                 && !(local || v6.is_multicast() || v6.is_unspecified() || METADATA_V6.contains(&v6))
@@ -41,8 +43,9 @@ pub(super) fn may_receive(address: IpAddr) -> bool {
     }
 }
 
-/// The same for an IPv4 address inside, which a translator (RFC 6052, RFC 8215), a
-/// 6to4 relay (RFC 3056), or the system would follow.
+/// Checks an IPv4 address inside an IPv6 address, which a translator (RFC 6052,
+/// RFC 8215), a 6to4 relay (RFC 3056), or the system would connect to. For the prefix of
+/// RFC 8215, only checks for link-local addresses and those of metadata services.
 fn may_receive_inside(address: Ipv6Addr) -> bool {
     let bytes = address.octets();
     let v4 = |at: [usize; 4]| Ipv4Addr::from(at.map(|index| bytes[index]));
@@ -51,7 +54,8 @@ fn may_receive_inside(address: Ipv6Addr) -> bool {
             may_receive(v4([12, 13, 14, 15]).into())
         }
         [0x2002, ..] => may_receive(v4([2, 3, 4, 5]).into()),
-        // The network chooses how long its prefix is, and so where the address is.
+        // The network chooses the length of this prefix, and the length decides where the
+        // IPv4 address is. So every possible position is checked.
         [0x64, 0xff9b, 1, ..] => ![
             [12, 13, 14, 15],
             [9, 10, 11, 12],
@@ -64,7 +68,7 @@ fn may_receive_inside(address: Ipv6Addr) -> bool {
     }
 }
 
-/// The error for a name that has only such addresses.
+/// The error for a name that only has addresses that aren't allowed.
 #[derive(Debug)]
 pub(super) struct Forbidden;
 

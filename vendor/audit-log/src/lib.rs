@@ -4,7 +4,7 @@
     doc = "Audit records and decision logs for Rust services. The \
            [README](https://github.com/samuelwd/audit-log-rust#readme) has an example."
 )]
-// What only some features read.
+// Some items are only used by certain features.
 #![cfg_attr(
     not(all(
         feature = "decision",
@@ -22,7 +22,7 @@
 
 #[cfg(not(any(feature = "digests", feature = "fips")))]
 compile_error!("audit-log needs the feature `digests`, which is a default one, or `fips`");
-// The FIPS build may contain no other cryptography, used or not.
+// A build with `fips` must not contain another cryptography library, even an unused one.
 #[cfg(all(feature = "fips", feature = "digests"))]
 compile_error!(
     "the feature `fips` takes the place of `digests`, which brings other cryptography: \

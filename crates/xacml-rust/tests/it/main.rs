@@ -1,4 +1,5 @@
-//! The crate's integration tests: one binary, each file a module.
+//! The integration tests of the crate. They are a single binary, and each file is a
+//! module.
 
 mod answers;
 mod cli;
@@ -39,10 +40,11 @@ mod xpath;
 
 use std::time::{Duration, Instant};
 
-/// The time that a thread has used, as an ordinary machine would count it.
-/// Other work on the machine doesn't count, where the system tells: elsewhere
-/// it is the time that has passed. A slow machine gets more, by what a fixed
-/// piece of work takes it before and after.
+/// Measures the time that the current thread has used, adjusted to the speed of an
+/// ordinary machine. Where the system provides the thread's processor time, other
+/// work on the machine doesn't count. Otherwise, the elapsed time is used. A fixed
+/// piece of work is timed before and after, and the time is divided by the larger of
+/// the two factors by which the machine was slower than usual.
 struct Clock {
     used: Option<Duration>,
     passed: Instant,
@@ -67,7 +69,8 @@ impl Clock {
         }
     }
 
-    /// How many times as long as usual the work takes, from 1 to 10.
+    /// Returns how many times as long as usual the fixed piece of work takes, from
+    /// 1 to 10.
     fn pace() -> f64 {
         let usual = if cfg!(debug_assertions) { USUAL_DEBUG } else { USUAL_RELEASE };
         let begun = Clock { used: Clock::used(), passed: Instant::now(), pace: 1.0 };

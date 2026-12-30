@@ -1,6 +1,6 @@
-//! What a step costs. The budget counts steps in place of time, so no
-//! function may take far longer for a step than the others do, whatever texts
-//! a request gives it.
+//! Tests how long a step takes. The budget counts steps instead of time, so no
+//! function can take far longer for each step than the others do, whatever texts a
+//! request contains.
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -9,35 +9,38 @@ use xacml_rust::{DataType, Pdp, Request, Value};
 use crate::functions::{ALIKE, alike, argument, rows, uri, values};
 use crate::support::{apply, policy, rule, typed};
 
-/// What long texts are made of: ASCII, a letter whose lower case is longer,
-/// one whose accents are in the wrong order, and one that Unicode's normal
-/// form makes longer.
+/// The pieces of long texts: ASCII, a letter whose lowercase form is longer, a
+/// letter whose accents are in the wrong order, and a character that is longer in
+/// Unicode's normal form.
 const PIECES: [&str; 5] = ["a", "A ", "\u{130}", "a\u{301}\u{316}", "\u{1d160}"];
-/// How many values a bag has, and how long each is. A build with no
-/// optimisation takes ten times as long to make them.
+/// The number of values in a bag, and the length of each value. A build without
+/// optimization takes ten times as long to create them.
 const SIZES: [(usize, usize); 4] = match cfg!(debug_assertions) {
     false => [(1, 200_000), (20, 20_000), (400, 400), (4000, 1)],
     true => [(1, 20_000), (10, 2000), (100, 100), (400, 1)],
 };
 const BUDGET: u64 = if cfg!(debug_assertions) { 30_000 } else { 1_000_000 };
-/// How much longer than usual a step may take. Now the worst is 11 times. With
-/// no optimisation, calling a function for each pair of two bags takes long.
+/// The maximum time for a step, as a multiple of the usual time. The slowest
+/// function measured took 11 times as long. Without optimization, calling a
+/// function for each pair of values from two bags takes long.
 const LONGER: f64 = if cfg!(debug_assertions) { 60.0 } else { 25.0 };
 
-/// A value of the type with about so many bytes, unlike the others in its bag.
+/// Returns a value of this type with about `length` bytes, which differs from the
+/// others in its bag. An integer has at most about 4,000 digits. Returns `None` for
+/// a type that has no such values here.
 fn hostile(data: DataType, piece: &str, length: usize, at: usize) -> Option<Value> {
     let long = piece.repeat(length.div_ceil(piece.len()));
     let text = match data {
         DataType::String => format!("{long}{at}"),
         DataType::AnyUri => format!("{}{at}", long.replace(' ', "")),
-        // As long as one may be.
+        // This is close to the maximum length of an integer.
         DataType::Integer => format!("{}{at:04}", "7".repeat(length.clamp(1, 4000))),
         DataType::HexBinary => format!("{}{at:08X}", "0A".repeat(length / 2)),
         DataType::Base64Binary => format!("{}{at:08}", "aGk/".repeat(length / 4)),
         DataType::X500Name => {
             format!("{}CN={at}", format!("o={},", piece.trim()).repeat(length.div_ceil(piece.len() + 3)))
         }
-        // An address is of ASCII alone.
+        // A mail address can only have ASCII characters.
         DataType::Rfc822Name => {
             let long = if piece.is_ascii() { long.replace(' ', "") } else { "a".repeat(length) };
             format!("{long}@{long}{at}")
@@ -56,13 +59,14 @@ fn of_type(data: DataType, name: &str, arguments: &[&str]) -> String {
     apply(&uri(&format!("{version}:{}-{name}", data.short_name())), arguments)
 }
 
-/// The call with hostile values in place of its texts, as a condition that
-/// needs its result; and the request that has them.
+/// Returns a condition that calls the function with hostile values in place of its
+/// arguments and needs the result, and the request that has these values.
 fn call(name: &str, arguments: &[String], answer: &str, piece: &str, size: (usize, usize)) -> (String, Request) {
     let mut request = Request::new();
     let mut written = Vec::new();
     for (index, text) in arguments.iter().enumerate() {
-        // The pattern of a match stays: a long text is no pattern.
+        // A function that is an argument is kept, and so is the pattern of a match,
+        // because a long text can be over the limit for patterns.
         let stays = text.starts_with("fn ") || (index == 0 && name.ends_with("regexp-match"));
         let data = if stays { DataType::Boolean } else { values(text).0 };
         let is_bag = text.starts_with("bag ");
@@ -85,14 +89,15 @@ fn call(name: &str, arguments: &[String], answer: &str, piece: &str, size: (usiz
     (apply("integer-equal", &[&size, &typed("integer", "-1")]), request)
 }
 
-/// The nanoseconds that this thread was ready to run and had to wait for a
-/// processor, where the system says so: the second number of the file.
+/// Returns the nanoseconds that this thread was ready to run but waited for a
+/// processor, which is the second number in the file. Returns 0 if the system
+/// doesn't provide it.
 fn waited() -> f64 {
     let read = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
     read.split(' ').nth(1).and_then(|text| text.parse().ok()).unwrap_or(0.0)
 }
 
-/// A condition that is asked for again and again.
+/// A condition that is evaluated repeatedly.
 struct Asked {
     pdp: Pdp,
     request: Request,
@@ -109,11 +114,13 @@ impl Asked {
         Asked { pdp, request, budget }
     }
 
-    /// The nanoseconds for a step, over as many evaluations as take so long,
-    /// or one; and what they took. An evaluation has some steps more than it
-    /// counted, for what each needs.
+    /// Returns the nanoseconds for each step, and the total time. Repeats the
+    /// evaluation until `long` nanoseconds have passed, but evaluates at least
+    /// once. Adds 500 steps for each evaluation, for the work that an evaluation
+    /// always does and doesn't count.
     fn each_step(&self, long: f64) -> (f64, f64) {
-        // The time goes round both readings, so that no wait is only in them.
+        // The elapsed time includes both readings of the waiting time, so that a
+        // wait is never subtracted without having been measured.
         let before = Instant::now();
         let waited_before = waited();
         let mut steps = 0;
@@ -129,10 +136,11 @@ impl Asked {
         self.pdp.decide(&self.request).map_or(self.budget, |outcome| outcome.steps)
     }
 
-    /// How many times as long as a step of the usual condition one of this
-    /// takes. Other work on the machine can only make a run longer, and does so
-    /// to a long one far more than to a short one: so each is the shortest of
-    /// ten, and those of the usual condition take as long as these.
+    /// Returns how many times as long a step of this condition takes as a step of
+    /// the usual one. Other work on the machine can only make a run longer, and
+    /// affects a long run far more than a short one. The function therefore uses
+    /// the shortest of ten runs, and runs the usual condition for the same time as
+    /// this one.
     fn times(&self, usual: &Asked) -> f64 {
         let (mut each, mut each_usual) = (f64::INFINITY, f64::INFINITY);
         for _ in 0..10 {
@@ -163,14 +171,14 @@ fn no_function_takes_far_longer_for_a_step_than_the_others() {
         }
     }
     assert!(calls.len() > 200);
-    // The usual step: a small condition of many rules.
+    // The usual condition is a small one, repeated in many rules.
     let small = apply("integer-equal", &[&typed("integer", "1"), &typed("integer", "2")]);
     let usual = Asked::new(&small, Request::new(), 1 << 40);
     let mut each_usual = (0..50).map(|_| usual.each_step(1e6).0).min_by(f64::total_cmp).unwrap();
     let mut worst: Vec<(f64, String)> = Vec::new();
     let mut measure = |what: String, asked: &Asked| {
-        // The lowest so far, so that a busy moment does not make it so long
-        // that a slow function passes for a quick one.
+        // Uses the lowest time so far. Otherwise, a busy moment could make the
+        // usual time so long that a slow function would pass.
         each_usual = each_usual.min(usual.each_step(1e5).0);
         let (each, _) = asked.each_step(0.0);
         let times = if each > 10.0 * each_usual { asked.times(&usual) } else { each / each_usual };
@@ -184,7 +192,7 @@ fn no_function_takes_far_longer_for_a_step_than_the_others() {
             }
         }
     }
-    // A text that is a number, which no text above is.
+    // A text that is a number, unlike all texts above.
     let digits = Request::new().with("c", "0", [Value::string(&"7".repeat(4000))]);
     let text = apply(&uri("1.0:string-one-and-only"), &[&designator(DataType::String, "0")]);
     let number = apply(&uri("3.0:integer-from-string"), &[&text]);

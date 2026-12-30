@@ -1,4 +1,5 @@
-//! `<Match>` (core spec 5.9 and 7.6): the function's arguments and type.
+//! Tests `<Match>` (core spec 5.9 and 7.6): the arguments and result type of its
+//! function.
 
 use xacml_rust::{DataType, Decision, LoadErrorKind, Request, Value, category};
 
@@ -6,7 +7,7 @@ use crate::support::{V1, decide, load, policy, rule};
 
 const V3: &str = "urn:oasis:names:tc:xacml:3.0:function:";
 
-/// A policy that permits when the match holds.
+/// Returns a policy that permits if the match is true.
 fn matching(function: &str, data: DataType, literal: &str) -> String {
     let (uri, subject) = (data.uri(), category::SUBJECT);
     let target = format!(
@@ -40,7 +41,7 @@ fn the_policys_value_is_the_first_argument() {
     }
 }
 
-/// Core spec 7.6: the function takes two arguments and gives a boolean.
+/// Core spec 7.6: the function takes two arguments and returns a boolean.
 #[test]
 fn a_match_needs_a_function_that_gives_a_boolean() {
     assert!(load(&matching(&format!("{V1}integer-equal"), DataType::Integer, "1")).is_ok());

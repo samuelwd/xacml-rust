@@ -1,6 +1,6 @@
-//! Evaluating an expression over content, but for its paths, which are in
-//! `axes`, and its operators, in `operate`. Every loop takes steps from the
-//! budget in proportion to its time and to the memory it takes.
+//! Evaluates expressions over content. The paths are in `axes`, and the operators
+//! in `operate`. Every loop charges the budget in proportion to the time and memory
+//! that it takes.
 
 use std::borrow::Cow;
 
@@ -13,18 +13,20 @@ use crate::error::{BudgetExceeded, Failure, Status};
 use crate::text::Text;
 use crate::value::Value as Typed;
 
-/// What an expression is evaluated for: the context of XPath 1.0, section 1.
+/// The context in which an expression is evaluated (XPath 1.0, section 1).
 #[derive(Clone, Copy)]
 pub(super) struct Focus<'v, 'c> {
     pub node: usize,
-    /// In XPath 2.0 the item may be no node.
+    /// The context item if it isn't a node, which only XPath 2.0 allows. `node`
+    /// then has no meaning.
     pub atom: Option<&'v Atom<'c>>,
     pub position: usize,
     pub size: usize,
     pub variables: Option<&'v Variable<'v, 'c>>,
 }
 
-/// A variable of XPath 2.0, and those bound before it.
+/// The value of an XPath 2.0 variable, with a link to the variable that was bound
+/// before it.
 pub(super) struct Variable<'v, 'c> {
     value: Value<'c>,
     outer: Option<&'v Variable<'v, 'c>>,
@@ -37,8 +39,8 @@ pub(super) struct Engine<'c> {
     pub version: Version,
 }
 
-/// An error of XPath 2.0, which makes the element "Indeterminate" with a
-/// processing error (core spec, section 6). XPath 1.0 has none.
+/// Returns an XPath 2.0 error, which makes the element "Indeterminate" with a
+/// processing error (core spec, section 6). XPath 1.0 has no such errors.
 pub(super) fn wrong(message: &'static str) -> Failure {
     Status::processing(message).into()
 }
@@ -64,13 +66,14 @@ impl<'c> Engine<'c> {
         self.version == Version::Two
     }
 
-    /// The value of any expression. What each kind needs is in a function of its
-    /// own, so that this takes little of the stack.
+    /// Returns the value of any expression. Each kind of expression has its own
+    /// function, so that this recursive function uses little of the stack.
     pub fn value(self, expression: &Expr, focus: Focus<'_, 'c>) -> Result<Value<'c>, Failure> {
         self.budget.step()?;
         match expression {
             Expr::Path(path) => match focus.atom {
-                // Also of a path from the document (XPath 2.0, 3.2).
+                // An absolute path also needs a node as its context item (XPath
+                // 2.0, 3.2).
                 Some(_) => Err(no_node()),
                 None => self.path(path, focus).map(Value::Nodes),
             },
@@ -104,14 +107,16 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// Whether an expression is true, as the operand of `and` is taken.
+    /// Returns the boolean value of an expression, converted as an operand of `and`
+    /// is.
     pub fn condition(self, expression: &Expr, focus: Focus<'_, 'c>) -> Result<bool, Failure> {
         let value = self.value(expression, focus)?;
         self.truth(&value)
     }
 
-    /// Whether any operand is `wanted`. What follows it is not evaluated (XPath
-    /// 1.0, 3.4), and in XPath 2.0 need not be (3.6).
+    /// Evaluates `or` if `wanted` is true, and `and` if it's false. The operands
+    /// after the one that decides the result aren't evaluated (XPath 1.0, 3.4).
+    /// XPath 2.0 allows this too (3.6).
     fn any(self, operands: &[Expr], wanted: bool, focus: Focus<'_, 'c>) -> Result<Value<'c>, Failure> {
         for operand in operands {
             if self.condition(operand, focus)? == wanted {
@@ -128,7 +133,7 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// A copy of a value, whose text may have to be copied too.
+    /// Copies a value, and charges the budget if its text must be copied too.
     fn copied(self, atom: &Atom<'c>) -> Result<Atom<'c>, Failure> {
         if let Some(Cow::Owned(text)) = atom.as_text() {
             self.budget.text(text)?;
@@ -143,13 +148,14 @@ impl<'c> Engine<'c> {
         }
         match variable.map(|variable| &variable.value) {
             Some(Value::One(atom)) => self.copied(atom).map(Value::One),
-            // A variable is one item: it is of a `for` or a quantifier.
+            // The value of a variable is one item, because only `for`, `some`, and
+            // `every` bind variables. This is a list of one node.
             Some(value) => Ok(value.clone()),
             None => Err(wrong("an XPath variable with no value")),
         }
     }
 
-    /// Puts more items after others.
+    /// Appends the items of `more` to `items`.
     fn append(self, items: &mut Vec<Item<'c>>, more: Value<'c>) -> Result<(), BudgetExceeded> {
         self.budget.steps(ITEM * more.len())?;
         items.extend(more.into_items());
@@ -165,7 +171,8 @@ impl<'c> Engine<'c> {
         Ok(Value::from_items(items))
     }
 
-    /// Goes through the items of an expression, with each as a variable.
+    /// Calls `each` for the items of an expression, with each bound to a variable.
+    /// Stops when `each` returns false.
     fn bind(
         self,
         through: &Expr,
@@ -206,7 +213,7 @@ impl<'c> Engine<'c> {
         Ok(Value::boolean(found == wanted))
     }
 
-    /// The nodes of a value that has to have nothing else.
+    /// Evaluates an expression that must return only nodes.
     pub fn nodes(self, expression: &Expr, focus: Focus<'_, 'c>) -> Result<Vec<usize>, Failure> {
         match self.value(expression, focus)? {
             Value::Nodes(nodes) => Ok(nodes),
@@ -225,8 +232,9 @@ impl<'c> Engine<'c> {
         Ok(Value::Nodes(nodes))
     }
 
-    /// An expression and what is after it, with a `/` before each. From no node
-    /// nothing more is selected, nor looked at.
+    /// Evaluates an expression and then the parts after it, each of which follows a
+    /// `/`. If a part returns an empty sequence, the rest isn't evaluated. If it
+    /// returns anything other than nodes and another part follows, that's an error.
     fn through(self, first: &Expr, later: &[Expr], focus: Focus<'_, 'c>) -> Result<Value<'c>, Failure> {
         let mut value = self.value(first, focus)?;
         for next in later {
@@ -234,8 +242,8 @@ impl<'c> Engine<'c> {
             if nodes.is_empty() {
                 return Ok(Value::NOTHING);
             }
-            // One from the document is evaluated for each node, as any other
-            // expression is.
+            // An absolute path is evaluated for each node below, like any other
+            // expression.
             if let Expr::Path(path) = next
                 && !path.absolute
             {
@@ -243,7 +251,7 @@ impl<'c> Engine<'c> {
                 value = Value::Nodes(self.steps(&path.steps, &nodes, focus)?);
                 continue;
             }
-            // XPath 2.0, 3.2: all nodes, or none.
+            // XPath 2.0, 3.2: the results must be all nodes, or all other values.
             let mut items = Vec::new();
             for (index, &node) in nodes.iter().enumerate() {
                 let here = Focus { node, atom: None, position: index + 1, size: nodes.len(), ..focus };
@@ -262,8 +270,8 @@ impl<'c> Engine<'c> {
         Ok(value)
     }
 
-    /// An expression and its predicates, which are looked at while there is
-    /// anything left for them.
+    /// Evaluates an expression and applies its predicates in turn, until no item is
+    /// left.
     fn filter(self, expression: &Expr, predicates: &[Predicate], focus: Focus<'_, 'c>) -> Result<Value<'c>, Failure> {
         let mut value = self.value(expression, focus)?;
         for predicate in predicates {
@@ -350,7 +358,8 @@ impl<'c> Engine<'c> {
 
     // ---- conversions ----------------------------------------------------------
 
-    /// The string value of a node, borrowed where it is in one piece.
+    /// Returns the string value of a node, borrowed if the text is in one piece and
+    /// already normalized.
     pub fn text_of(self, node: usize) -> Result<Cow<'c, str>, BudgetExceeded> {
         self.count_texts(node)?;
         let mut pieces = self.content.texts(node);
@@ -367,8 +376,8 @@ impl<'c> Engine<'c> {
         self.normal(Cow::Owned(whole))
     }
 
-    /// A text in Unicode's Normalization Form C, which every operation is to
-    /// take (core spec 7.1.1).
+    /// Returns a text in Unicode Normalization Form C, which every operation needs
+    /// (core spec 7.1.1).
     pub fn normal(self, text: Cow<'c, str>) -> Result<Cow<'c, str>, BudgetExceeded> {
         if text.is_ascii() {
             return Ok(text);
@@ -379,9 +388,9 @@ impl<'c> Engine<'c> {
         Ok(if *normal == *text { text } else { Cow::Owned(normal.as_str().to_owned()) })
     }
 
-    /// What XPath 2.0 takes for a node where it needs a value (2.4.2). With no
-    /// schema, that has no type, but for the nodes that only have a string
-    /// (data model, 6.4 to 6.6).
+    /// Returns the atomic value of a node, which XPath 2.0 uses where a value is
+    /// needed (2.4.2). Without a schema, the value is untyped, except for the nodes
+    /// whose value is always a string (data model, 6.4 to 6.6).
     fn atom_of(self, node: usize) -> Result<Atom<'c>, BudgetExceeded> {
         let text = self.text_of(node)?;
         let is_string = matches!(
@@ -391,7 +400,8 @@ impl<'c> Engine<'c> {
         Ok(if is_string { Atom::String(text) } else { Atom::Untyped(text) })
     }
 
-    /// The values of a sequence, with those of its nodes (XPath 2.0, 2.4.2).
+    /// Returns the items of a sequence as atomic values, with each node converted
+    /// to its value (XPath 2.0, 2.4.2).
     pub fn atoms(self, value: Value<'c>) -> Result<Vec<Atom<'c>>, Failure> {
         if let Value::One(atom) = value {
             return Ok(vec![atom]);
@@ -407,7 +417,8 @@ impl<'c> Engine<'c> {
         Ok(atoms)
     }
 
-    /// The one value of a sequence, or none.
+    /// Returns the atomic value of a sequence of one item, or `None` if the
+    /// sequence is empty. More than one item is an error.
     pub fn atom(self, value: Value<'c>) -> Result<Option<Atom<'c>>, Failure> {
         match value {
             Value::One(atom) => Ok(Some(atom)),
@@ -420,15 +431,15 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// `boolean()` (XPath 1.0, 4.3), or the effective boolean value of XPath
-    /// 2.0 (2.4.3).
+    /// Converts a value to a boolean, by `boolean()` (XPath 1.0, 4.3) or by the
+    /// effective boolean value of XPath 2.0 (2.4.3).
     pub fn truth(self, value: &Value<'c>) -> Result<bool, Failure> {
         match value {
             Value::Nodes(nodes) => Ok(!nodes.is_empty()),
             Value::One(Atom::Boolean(value)) => Ok(*value),
             Value::One(atom) => Ok(match atom.as_text() {
                 Some(text) => !text.is_empty(),
-                // Neither zero nor NaN.
+                // A number is false if it's zero or NaN.
                 None => atom.as_double().is_some_and(|number| number != 0.0 && !number.is_nan()),
             }),
             Value::Items(items) if matches!(items.first(), Some(Item::Node(_))) => Ok(true),
@@ -436,8 +447,8 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// The string of a value that is no node, which both versions write alike
-    /// but for a double.
+    /// Returns the text of an atomic value. The two versions only differ in how
+    /// they write a double.
     pub fn atom_text(self, atom: Atom<'c>) -> Result<Cow<'c, str>, BudgetExceeded> {
         let text = match atom {
             Atom::String(text) | Atom::Untyped(text) => return Ok(text),
@@ -451,8 +462,8 @@ impl<'c> Engine<'c> {
         Ok(Cow::Owned(text))
     }
 
-    /// `string()` (XPath 1.0, 4.2): of nodes, that of the first. In XPath 2.0
-    /// there may be only one item (functions, 2.3).
+    /// Implements `string()`. XPath 1.0 uses the first of several nodes (4.2). In
+    /// XPath 2.0, more than one item is an error (functions, 2.3).
     pub fn text(self, value: Value<'c>) -> Result<Cow<'c, str>, Failure> {
         match value {
             Value::Nodes(nodes) => match nodes[..] {
@@ -465,13 +476,13 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// The number of a text (XPath 1.0, 4.4).
+    /// Parses a number from a text (XPath 1.0, 4.4).
     pub fn number_of(self, text: &str) -> Result<f64, BudgetExceeded> {
         self.budget.steps(1 + text.len() / 4)?;
         Ok(read_double(text))
     }
 
-    /// `number()` of XPath 1.0 (4.4).
+    /// Implements `number()` of XPath 1.0 (4.4).
     pub fn number(self, value: Value<'c>) -> Result<f64, Failure> {
         match value {
             Value::One(Atom::Double(number)) => Ok(number),
@@ -480,7 +491,7 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// A value with no type as a double, where XPath 2.0 needs a number.
+    /// Converts an untyped value to a double, where XPath 2.0 needs a number.
     pub fn cast_to_double(self, text: &str) -> Result<f64, Failure> {
         self.budget.steps(1 + text.len() / 4)?;
         match Typed::parse(crate::DataType::Double, text) {
@@ -489,7 +500,8 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// The number that XPath 2.0 calculates with, or none (XPath 2.0, 3.4).
+    /// Returns an operand of XPath 2.0 arithmetic, or `None` if the value is empty
+    /// (XPath 2.0, 3.4). A boolean or a string is an error.
     pub fn operand(self, value: Value<'c>) -> Result<Option<Atom<'c>>, Failure> {
         match self.cast(value)? {
             Some(Atom::Boolean(_) | Atom::String(_)) => Err(wrong_type()),
@@ -497,7 +509,7 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// The same before its type is looked at.
+    /// Does the same as `operand`, but accepts a value of any type.
     pub fn cast(self, value: Value<'c>) -> Result<Option<Atom<'c>>, Failure> {
         match self.atom(value)? {
             Some(Atom::Untyped(text)) => Ok(Some(Atom::Double(self.cast_to_double(&text)?))),

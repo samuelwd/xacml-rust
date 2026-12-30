@@ -1,4 +1,4 @@
-//! Starts the program, and speaks HTTP to it byte by byte.
+//! Starts the program, and exchanges HTTP messages with it over plain sockets.
 
 use std::io::{self, BufRead as _, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -12,10 +12,11 @@ pub const XML: &str = "application/xacml+xml";
 pub const JSON: &str = "application/xacml+json";
 pub const XACML: &str = "urn:oasis:names:tc:xacml:3.0:core:schema:wd-17";
 const PROGRAM: &str = env!("CARGO_BIN_EXE_xacml-rust-server");
-/// What must happen soon has this long, as the machine may be busy.
+/// The time limit for anything that should happen soon. It's long, because the
+/// machine may be busy.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
-/// A new and empty folder.
+/// Returns a new, empty folder.
 pub fn folder() -> PathBuf {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
     let name = format!("{}-{}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed));
@@ -25,14 +26,14 @@ pub fn folder() -> PathBuf {
     folder
 }
 
-/// A folder with one root policy.
+/// Returns a folder with one root policy.
 pub fn folder_with(policy: &str) -> PathBuf {
     let folder = folder();
     std::fs::write(folder.join("root.xml"), policy).expect("a file");
     folder
 }
 
-/// A policy with one rule; `body` is what the rule holds.
+/// Returns a policy with one rule. `body` is the content of the rule.
 pub fn policy(id: &str, effect: &str, body: &str) -> String {
     format!(
         "<Policy xmlns=\"{XACML}\" PolicyId=\"{id}\" Version=\"1.0\" \
@@ -45,8 +46,9 @@ pub fn permits() -> String {
     policy("permits", "Permit", "")
 }
 
-/// A policy whose condition compares each `n` of the subject with each other.
-/// That none is greater takes the square of their number in steps, four times.
+/// Returns a policy whose condition compares each `n` of the subject with every
+/// `n`, four times. For equal integers, none is greater than another, so every
+/// comparison runs, and the steps grow with the square of their number.
 pub fn slow_policy() -> String {
     let integers = "<AttributeDesignator Category=\"urn:oasis:names:tc:xacml:1.0:subject-category:access-subject\" \
         AttributeId=\"n\" DataType=\"http://www.w3.org/2001/XMLSchema#integer\" MustBePresent=\"false\"/>";
@@ -62,14 +64,14 @@ pub fn slow_policy() -> String {
     policy("slow", "Permit", &either)
 }
 
-/// A request with `count` equal integers.
+/// Returns a request with `count` equal integers.
 pub fn with_integers(count: usize) -> String {
     let value = "<AttributeValue DataType=\"http://www.w3.org/2001/XMLSchema#integer\">7</AttributeValue>";
     request("access-subject", "n", false, &value.repeat(count))
 }
 
-/// A request with a string of the subject, which comes back in the response if
-/// `included`.
+/// Returns a request with a string attribute of the subject. The response
+/// includes the attribute if `included`.
 pub fn with_string(value: &str, included: bool) -> String {
     let value =
         format!("<AttributeValue DataType=\"http://www.w3.org/2001/XMLSchema#string\">{value}</AttributeValue>");
@@ -84,7 +86,7 @@ fn request(category: &str, id: &str, included: bool, values: &str) -> String {
     )
 }
 
-/// The decisions of a response in XML, with their status codes.
+/// Returns the decisions of an XML response, with their status codes.
 pub fn decisions(body: &str) -> Vec<(String, String)> {
     let between = |text: &str, start: &str, end: &str| {
         let from = text.find(start).expect(start) + start.len();
@@ -97,19 +99,20 @@ pub fn decisions(body: &str) -> Vec<(String, String)> {
     body.split("<Result>").skip(1).map(read).collect()
 }
 
-/// Whether a response has this decision alone.
+/// Returns whether a response has exactly one result, with this decision and
+/// status code.
 pub fn is(body: &str, decision: &str, status: &str) -> bool {
     decisions(body) == [(decision.to_owned(), status.to_owned())]
 }
 
 fn command(arguments: &[&str]) -> Command {
     let mut command = Command::new(PROGRAM);
-    // The settings of whoever runs the tests don't count.
+    // Ignores settings in the environment of whoever runs the tests.
     command.env_clear().args(arguments).stdin(Stdio::null());
     command
 }
 
-/// Runs the program to its end.
+/// Runs the program until it ends, and returns its output.
 pub fn run(arguments: &[&str], variables: &[(&str, &str)]) -> Output {
     let mut command = command(arguments);
     command.envs(variables.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -117,7 +120,7 @@ pub fn run(arguments: &[&str], variables: &[(&str, &str)]) -> Output {
     let start = Instant::now();
     while child.try_wait().expect("its state").is_none() {
         if start.elapsed() > PATIENCE {
-            // It then has no exit code.
+            // A program that was killed has no exit code.
             child.kill().expect("it runs");
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -134,7 +137,7 @@ pub struct Server {
 }
 
 impl Server {
-    /// Starts with a folder of policies, on two ports that are free.
+    /// Starts a server with a folder of policies, on two free ports.
     pub fn start(folder: &Path, arguments: &[&str]) -> Self {
         let folder = folder.to_str().expect("a name");
         let mut all = vec!["--policies", folder, "--listen", "127.0.0.1:0", "--admin-listen", "127.0.0.1:0"];
@@ -144,7 +147,8 @@ impl Server {
         server
     }
 
-    /// Starts with settings in the environment, and no admin listener.
+    /// Starts a server with settings from the environment. Reads only the
+    /// address of the decision listener from the log.
     pub fn start_by_environment(variables: &[(&str, &str)]) -> Self {
         Self::spawn(command(&[]).envs(variables.iter().copied()))
     }
@@ -167,7 +171,8 @@ impl Server {
         server
     }
 
-    /// The address in the line with `text`, or an unknown one for a Unix socket.
+    /// Waits for the log line with `text`, and returns its address. For a Unix
+    /// socket, returns `self.address` unchanged.
     fn logged_address(&mut self, text: &str) -> SocketAddr {
         until("the server listens", || {
             assert!(self.child.try_wait().expect("its state").is_none(), "it ended: {}", self.log());
@@ -181,7 +186,7 @@ impl Server {
         })
     }
 
-    /// The most memory that the process has had at once, in MiB.
+    /// Returns the peak memory of the process in MiB.
     pub fn peak_memory(&self) -> u64 {
         self.memory("VmHWM:")
     }
@@ -190,7 +195,8 @@ impl Server {
         std::fs::read_dir(format!("/proc/{}/task", self.child.id())).expect("its threads").count()
     }
 
-    /// In MiB, by its name in `/proc`: `VmRSS:` is what it has now.
+    /// Returns a memory value from `/proc` in MiB, such as `VmRSS:` for the
+    /// current memory.
     pub fn memory(&self, name: &str) -> u64 {
         let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).expect("its status");
         let line = status.lines().find_map(|line| line.strip_prefix(name)).expect("its memory");
@@ -210,12 +216,12 @@ impl Server {
         assert!(Command::new("sh").args(["-c", &kill]).status().expect("sh runs").success());
     }
 
-    /// Waits for the end of the process.
+    /// Waits until the process ends.
     pub fn end(&mut self) -> ExitStatus {
         until("the end of the server", || self.child.try_wait().expect("its state"))
     }
 
-    /// Whether the process runs.
+    /// Returns whether the process still runs.
     pub fn runs(&mut self) -> bool {
         self.child.try_wait().expect("its state").is_none()
     }
@@ -224,7 +230,7 @@ impl Server {
         connect(self.address)
     }
 
-    /// Asks for a decision on a connection of its own.
+    /// Requests a decision on a new connection.
     pub fn decide(&self, body: &str) -> Answer {
         self.post(&[("Content-Type", XML)], body.as_bytes())
     }
@@ -241,7 +247,7 @@ impl Server {
         self.ask(self.admin, "POST", "/reload", &[])
     }
 
-    /// The value of a counter.
+    /// Returns the value of a metric.
     pub fn metric(&self, name: &str) -> u64 {
         let text = self.ask(self.admin, "GET", "/metrics", &[]).body;
         let value = text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' '));
@@ -256,7 +262,7 @@ impl Drop for Server {
     }
 }
 
-/// Tries until there's a value.
+/// Repeats `attempt` until it returns a value, and returns that value.
 pub fn until<T>(what: &str, mut attempt: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
@@ -301,7 +307,7 @@ pub fn message(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) 
     message
 }
 
-/// Sends a message and reads the answer, leaving the connection open.
+/// Sends a message and reads the answer. Leaves the connection open.
 pub fn exchange(stream: &mut (impl Read + Write), message: &[u8]) -> io::Result<Answer> {
     stream.write_all(message)?;
     stream.flush()?;

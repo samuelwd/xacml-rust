@@ -68,7 +68,7 @@ mod webhook_output {
         let log = auditor(to(&server).batch(5, 1 << 20).linger(LONG));
         give(&log, 12);
         sent(&log, 10);
-        // The last two aren't a whole batch.
+        // The last two records don't fill a batch.
         assert_eq!(log.shutdown(LONG).records, 0);
         assert_eq!((server.seen().len(), all(&server)), (3, numbered(12)));
     }
@@ -116,8 +116,8 @@ mod webhook_output {
 
     #[test]
     fn webhook_rejects_oversized_event_without_stalling_subsequent_deliveries() {
-        // Differs: a record over the limit loses its largest parts and says which. It's
-        // never dropped.
+        // Differs: a record over the limit loses parts in a fixed order until it fits,
+        // and lists them. It isn't dropped. The limit here is 4 KiB, the smallest one.
         let server = Http::new(None, |_, _| ok(""));
         let log = builder()
             .longest_record(1024)
@@ -137,7 +137,7 @@ mod webhook_output {
         );
     }
 
-    /// The statuses of six outlines: 429, 500, 502, 503, and 504.
+    /// Six outlines, with five different statuses: 429, 500, 502, 503, and 504.
     #[test]
     fn retry_on_status_with_eventual_delivery() {
         for status in [429, 500, 502, 503, 504] {
@@ -181,7 +181,7 @@ mod webhook_output {
             (2, 1)
         );
         log.shutdown(LONG);
-        // It isn't lost: this file has it.
+        // The record isn't lost, because it's in this file.
         let kept = records(&folder.path("refused"))[0]["record"].clone();
         assert_eq!(
             markers(&[serde_json::from_str(kept.as_str().unwrap()).unwrap()]),
@@ -192,8 +192,9 @@ mod webhook_output {
     /// Three scenarios: 401, 403, and 404.
     #[test]
     fn no_retry_on_401_403_404() {
-        // Differs: these are about the credential or the address, and no fault of the
-        // record. So it's kept, and sent when an operator has mended them.
+        // Differs: these answers are usually caused by the credential or the address,
+        // not by the record. So the record is kept and sent again, until an operator
+        // has corrected the setting. Here, the third request succeeds.
         for (status, trouble) in [
             (401, Trouble::Unauthorized),
             (403, Trouble::Unauthorized),
@@ -219,8 +220,8 @@ mod webhook_output {
 
     #[test]
     fn retries_exhausted_drops_batch_and_continues() {
-        // Differs: retries don't run out. What is dropped is what the queue or the
-        // spool can't hold.
+        // Differs: the number of retries isn't limited, so the record still arrives
+        // after 20 failures.
         let server = Http::new(None, |number, _| {
             if number < 20 {
                 Reply::Status(503, "", String::new())
@@ -278,7 +279,7 @@ mod webhook_output {
 
     #[test]
     fn http_url_rejected_unless_allow_insecure_http_is_true() {
-        // Differs: this machine itself can be reached without TLS.
+        // Differs: `localhost` and loopback addresses can be used without TLS.
         let error = refused(
             builder()
                 .to(quick(Endpoint::new("http://siem.example/events")))
@@ -400,7 +401,7 @@ mod webhook_output {
         assert_eq!(all(&server), ["0"]);
     }
 
-    /// Nothing reaches a receiver that can't show who it is.
+    /// Checks that no request reaches a receiver whose certificate isn't valid.
     fn untrusted(server: &Http, endpoint: Endpoint) {
         let log = auditor(quick(endpoint));
         give(&log, 1);
@@ -415,7 +416,8 @@ mod webhook_output {
 
     #[test]
     fn webhook_https_with_wrong_ca_drops_events() {
-        // Differs: the events are kept until the certificate is right.
+        // Differs: the event isn't dropped because of the certificate. It's sent again
+        // until the log shuts down, which then counts it as lost.
         let certificates = Certificates::new();
         let server = Http::new(Some(certificates.server("localhost", false)), |_, _| ok(""));
         untrusted(&server, over_tls(&Certificates::new(), &server));
@@ -439,7 +441,7 @@ mod webhook_output {
 
     #[test]
     fn webhook_close_returns_bounded_under_a_stalled_tls_handshake() {
-        // It takes connections, and never says a word.
+        // The listener accepts connections but never sends anything.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!(
             "https://localhost:{}",
@@ -482,8 +484,9 @@ mod webhook_output {
 
     #[test]
     fn webhook_honours_drain_cap_on_a_giant_5xx_response_body() {
-        // Differs: the answer is read whole up to 16 MiB, as some receivers have the
-        // reason in it, and within the timeout of the request.
+        // Differs: up to about 16 MiB of the answer are read, within the request's
+        // timeout. The client keeps the first 64 KiB and a little more for each record,
+        // because some receivers give the reason in the answer.
         let server = Http::new(None, |number, _| match number {
             0 => Reply::Status(500, "", "x".repeat(4 << 20)),
             _ => ok(""),
@@ -512,8 +515,9 @@ mod webhook_output {
 
     #[test]
     fn webhook_construction_with_verify_on_startup_false_succeeds_even_when_unreachable() {
-        // Differs: there's no other mode. A service that decides about access starts
-        // without its receiver, and `Logger::ready` says when it should stop.
+        // Differs: there's no other mode. A service that makes access decisions starts
+        // even if its receiver is down, and `Logger::ready` shows when the service
+        // should stop.
         let log = auditor(quick(Endpoint::new("http://127.0.0.1:1")));
         assert_eq!(log.logger().ready(), Ok(()));
         log.shutdown(NO_TIME);
@@ -559,7 +563,7 @@ mod webhook_batching {
         assert_eq!(markers(&lines), numbered(10));
     }
 
-    /// Two scenarios: the body of one event, and of several.
+    /// Two scenarios: the body with one event, and with several.
     #[test]
     fn cef_batch_has_exactly_n_cef_lines() {
         for count in [1, 4] {
@@ -574,7 +578,7 @@ mod webhook_batching {
         }
     }
 
-    /// Four scenarios about the header.
+    /// Four scenarios about the content type.
     #[test]
     fn json_and_cef_webhook_outputs_send_distinct_content_types() {
         assert_eq!(bodies(Format::Json, 1)[0].0, "application/x-ndjson");
@@ -590,7 +594,7 @@ mod webhook_batching {
 mod ssrf_protection {
     use super::*;
 
-    /// Whether a receiver at this address is taken, over HTTP and as syslog.
+    /// Returns whether a receiver can have this address, both for HTTP and for syslog.
     fn allowed(ip: &str) -> bool {
         let ip: IpAddr = ip.parse().unwrap();
         let host = if ip.is_ipv6() {
@@ -634,7 +638,7 @@ mod ssrf_protection {
 
     #[test]
     fn cgnat_address_is_blocked_with_reason_cgnat() {
-        // Differs: networks of containers and VPNs use these.
+        // Differs: container networks and VPNs use these addresses.
         assert!(allowed("100.64.0.1") && allowed("100.127.255.1"));
     }
 
@@ -658,11 +662,12 @@ mod ssrf_protection {
         assert!(!allowed("0.0.0.0") && !allowed("::"));
     }
 
-    /// Four outlines: loopback, private, and IPv4 addresses in IPv6.
+    /// Four outlines: loopback addresses, private addresses, and IPv4 addresses inside
+    /// IPv6.
     #[test]
     fn loopback_and_private_addresses_are_permitted_when_allow_private_ranges_is_true() {
-        // Differs: always. An operator names the receiver, and most are in a private
-        // network or on the same machine.
+        // Differs: these addresses are always allowed. An operator sets the receiver's
+        // address, and most receivers are in a private network or on the same machine.
         for ip in [
             "127.0.0.1",
             "::1",
@@ -687,7 +692,8 @@ mod ssrf_protection {
 mod tls_encrypted_key {
     use super::*;
 
-    /// The error of a start with these files as the client's certificate and key.
+    /// Starts a log with a client certificate and its key, after `change` has edited
+    /// the files.
     fn started(change: impl FnOnce(&Certificates)) -> Result<AuditLog, StartError> {
         let certificates = Certificates::new();
         certificates.issue("client", "pdp.example");
@@ -707,8 +713,8 @@ mod tls_encrypted_key {
 
     #[test]
     fn encrypted_key_with_an_empty_password_is_refused() {
-        // Differs: every encrypted key is, as there's no password. A mounted secret
-        // does as well.
+        // Differs: every encrypted key is refused, because no password can be set. A
+        // mounted secret protects the key instead.
         let error = started(|certificates| {
             let key = std::fs::read_to_string(certificates.path("client.key")).unwrap();
             let key = key.replace("PRIVATE KEY", "ENCRYPTED PRIVATE KEY");

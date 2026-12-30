@@ -10,7 +10,8 @@ use super::{allowed, done_to, flat, harmless, id_of, ip, left_out, party, polici
 use crate::Severity;
 use crate::record::{Record, Service};
 
-/// A field of the header, with `\` before `\` and `|`. It can't hold a line break.
+/// Writes a field of the header, with a `\` before each `\` and `|`. A header field can't contain a
+/// line break.
 fn header(out: &mut Vec<u8>, text: &str, longest: usize) {
     let mut field = String::new();
     harmless(crate::privacy::up_to(text, longest), |c| {
@@ -26,12 +27,13 @@ fn header(out: &mut Vec<u8>, text: &str, longest: usize) {
 struct Extension<'o> {
     out: &'o mut Vec<u8>,
     first: bool,
-    /// The fields that didn't have room for all.
+    /// The names of the fields whose values were cut.
     cut: Vec<String>,
 }
 
 impl Extension<'_> {
-    /// `key=value`, with `\` before `\` and `=`, and `\n` and `\r` for line breaks.
+    /// Writes `key=value`, with a `\` before each `\` and `=`, and with line breaks as `\n` and
+    /// `\r`.
     fn add(&mut self, key: &str, text: &str, longest: usize) {
         let (text, mut value) = (text.trim(), String::new());
         let kept = crate::privacy::up_to(text, longest);
@@ -64,7 +66,7 @@ impl Extension<'_> {
         }
     }
 
-    /// One of the six custom fields, with its label.
+    /// Writes one of the six custom fields, with its label.
     fn custom(&mut self, number: usize, label: &str, text: Option<impl AsRef<str>>) {
         if let Some(text) = text.filter(|text| !text.as_ref().trim().is_empty()) {
             self.add(&format!("cs{number}Label"), label, 1023);
@@ -148,7 +150,7 @@ pub(super) fn line(record: &Record, service: &Service, out: &mut Vec<u8>) {
             .map(flat),
         1023,
     );
-    // The two texts that the format has for what isn't in its list.
+    // CEF has two flexible string fields for data that no other field covers.
     if let Some(targets) = targets {
         extension.add("flexString1Label", "targets", 128);
         extension.add("flexString1", &targets, 1023);

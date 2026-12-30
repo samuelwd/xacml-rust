@@ -1,6 +1,6 @@
-//! The core library of XPath 1.0 (section 4), and the functions of XPath 2.0
-//! that this engine has. Where the two differ, 2.0 takes the types that
-//! "XQuery 1.0 and XPath 2.0 Functions and Operators" gives each argument.
+//! The core library of XPath 1.0 (section 4), and the XPath 2.0 functions that this
+//! engine supports. Where the two differ, XPath 2.0 uses the argument types of
+//! "XQuery 1.0 and XPath 2.0 Functions and Operators".
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -20,7 +20,8 @@ impl<'c> Engine<'c> {
     pub fn call(self, function: Function, arguments: &[Expr], focus: Focus<'_, 'c>) -> Result<Value<'c>, Failure> {
         let value = |at: usize| match arguments.get(at) {
             Some(argument) => self.value(argument, focus),
-            // What a function takes when it has no argument.
+            // The functions with an optional first argument use the context item
+            // instead.
             None => self.item(focus),
         };
         match function {
@@ -96,7 +97,7 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// A count: a number in XPath 1.0, and an integer in 2.0.
+    /// Returns a count, which is a double in XPath 1.0 and an integer in 2.0.
     fn size(self, count: usize) -> Value<'c> {
         Value::One(if self.is_later() {
             Atom::Integer(i64::try_from(count).unwrap_or(i64::MAX))
@@ -105,10 +106,11 @@ impl<'c> Engine<'c> {
         })
     }
 
-    /// A text that a function made.
+    /// Returns the text that a function built, as a normalized value.
     fn made(self, text: &str) -> Result<Value<'c>, Failure> {
         self.budget.steps(1 + text.len() / 2)?;
-        // A part of a text, or two of them in a row, may be in another form.
+        // Part of a normalized text, or two joined together, might not be
+        // normalized.
         Ok(Value::text(self.normal(Cow::Owned(text.to_owned()))?))
     }
 
@@ -117,8 +119,9 @@ impl<'c> Engine<'c> {
         Ok(Value::from_items(atoms.into_iter().map(Item::Atom).collect()))
     }
 
-    /// An argument that is a string: in XPath 1.0 made of any value (3.2), in
-    /// 2.0 `xs:string?`, where nothing is the empty string.
+    /// Returns an argument that must be a string. XPath 1.0 converts any value
+    /// (3.2). XPath 2.0 expects `xs:string?`, and an empty sequence becomes the
+    /// empty string.
     fn argument(self, value: Value<'c>) -> Result<Cow<'c, str>, Failure> {
         if !self.is_later() {
             return self.text(value);
@@ -126,8 +129,8 @@ impl<'c> Engine<'c> {
         Ok(self.string_or_nothing(value)?.unwrap_or_default())
     }
 
-    /// `xs:string?`: a value with no type is one, a number is not (XPath 2.0,
-    /// 3.1.5).
+    /// Returns a value of type `xs:string?`. An untyped value is accepted as a
+    /// string, and a number isn't (XPath 2.0, 3.1.5).
     fn string_or_nothing(self, value: Value<'c>) -> Result<Option<Cow<'c, str>>, Failure> {
         match self.atom(value)? {
             None => Ok(None),
@@ -136,7 +139,7 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// `xs:string`.
+    /// Returns a value of type `xs:string`.
     fn one_string(self, value: Value<'c>) -> Result<Cow<'c, str>, Failure> {
         if !self.is_later() {
             return self.text(value);
@@ -144,8 +147,9 @@ impl<'c> Engine<'c> {
         self.string_or_nothing(value)?.ok_or_else(|| wrong("nothing where XPath 2.0 needs a string"))
     }
 
-    /// The first argument, or with none the string of the context item: "it
-    /// defaults to the context node converted to a string" (XPath 1.0, 4.2).
+    /// Returns the first argument as a string. Without an argument, returns the
+    /// string of the context item: "it defaults to the context node converted to a
+    /// string" (XPath 1.0, 4.2).
     fn argument_or_item(self, arguments: &[Expr], focus: Focus<'_, 'c>) -> Result<Cow<'c, str>, Failure> {
         match arguments {
             [] => self.text(self.item(focus)?),
@@ -153,7 +157,7 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// `xs:double`.
+    /// Returns a value of type `xs:double`.
     fn one_double(self, value: Value<'c>) -> Result<f64, Failure> {
         if !self.is_later() {
             return self.number(value);
@@ -164,9 +168,10 @@ impl<'c> Engine<'c> {
 
     // ---- nodes (XPath 1.0, 4.1) -------------------------------------------------
 
-    /// `id()`. Which attributes are IDs a DTD says, and there is none, but
-    /// `xml:id` is one in any document ("xml:id Version 1.0", section 4). As in
-    /// a document that is not valid, the first element with an ID has it.
+    /// Implements `id()`. A DTD would declare which attributes are IDs, but a DTD
+    /// is never read, so only `xml:id` is an ID ("xml:id Version 1.0", section 4).
+    /// If several elements have the same ID, the first is returned, as in a
+    /// document that isn't valid.
     fn by_id(self, value: Value<'c>) -> Result<Value<'c>, Failure> {
         let content = self.content;
         let texts = match value {
@@ -198,7 +203,8 @@ impl<'c> Engine<'c> {
                 && name.local == *"id"
             {
                 self.budget.bytes(id.len())?;
-                // Its value is that of a token: spaces around it are no part.
+                // The attribute has the type of a token, so spaces around its value
+                // aren't part of the ID.
                 let id = self.normal(Cow::Borrowed(trim(id)))?;
                 if is_name(&id) && wanted.remove(&*id) {
                     found.push(node.parent);
@@ -208,7 +214,7 @@ impl<'c> Engine<'c> {
         Ok(Value::Nodes(found))
     }
 
-    /// `local-name()`, `namespace-uri()` and `name()`.
+    /// Implements `local-name()`, `namespace-uri()`, and `name()`.
     fn name(self, function: Function, value: Value<'c>) -> Result<Value<'c>, Failure> {
         let Value::Nodes(nodes) = value else { return Err(wrong_type()) };
         let node = match nodes[..] {
@@ -231,7 +237,7 @@ impl<'c> Engine<'c> {
         }))
     }
 
-    /// `lang()` (4.3).
+    /// Implements `lang()` (4.3).
     fn is_language(self, node: usize, wanted: &str) -> Result<Value<'c>, Failure> {
         let nodes = &self.content.nodes;
         let xml = self.content.namespace(XML);
@@ -270,7 +276,7 @@ impl<'c> Engine<'c> {
         }))
     }
 
-    /// `substring-before()` and `substring-after()`.
+    /// Implements `substring-before()` and `substring-after()`.
     fn beside(self, function: Function, text: Value<'c>, at: Value<'c>) -> Result<Value<'c>, Failure> {
         let (text, at) = (self.argument(text)?, self.argument(at)?);
         self.budget.bytes(text.len() + at.len())?;
@@ -301,15 +307,17 @@ impl<'c> Engine<'c> {
         Ok(Value::text(self.normal(Cow::Owned(whole))?))
     }
 
-    /// `substring()`: the characters whose positions are at least the second
-    /// argument, rounded, and less than that and the third together.
+    /// Implements `substring()`. Returns the characters from the rounded second
+    /// argument up to, but not including, the sum of the rounded second and third
+    /// arguments.
     fn substring(self, arguments: &[Expr], focus: Focus<'_, 'c>) -> Result<Value<'c>, Failure> {
         let value = |at: usize| self.value(&arguments[at], focus);
         let text = self.argument(value(0)?)?;
         let start = round(self.one_double(value(1)?)?);
         let end = if arguments.len() > 2 { start + round(self.one_double(value(2)?)?) } else { f64::INFINITY };
         self.budget.bytes(text.len())?;
-        // NaN is neither less nor more, so it takes no character.
+        // `>=` and `<` are false for NaN, so a start or an end that is NaN selects
+        // no characters.
         let is_taken = |position: f64| position >= start && (arguments.len() == 2 || position < end);
         let positions = text.char_indices().zip(1_u32..).filter(|(_, position)| is_taken(f64::from(*position)));
         let mut positions = positions.map(|((at, c), _)| (at, at + c.len_utf8()));
@@ -333,7 +341,7 @@ impl<'c> Engine<'c> {
         self.made(&translated)
     }
 
-    /// `string-join()` (functions, 7.4.2).
+    /// Implements `string-join()` (functions, 7.4.2).
     fn join(self, value: Value<'c>, between: Value<'c>) -> Result<Value<'c>, Failure> {
         let between = self.one_string(between)?;
         let mut whole = String::new();
@@ -350,7 +358,7 @@ impl<'c> Engine<'c> {
 
     // ---- numbers (4.4) ----------------------------------------------------------------
 
-    /// `number()`. In XPath 2.0 a text is read as an `xs:double`, which may
+    /// Implements `number()`. XPath 2.0 parses a text as an `xs:double`, which can
     /// have an exponent (functions, 14.1.1).
     fn to_number(self, value: Value<'c>) -> Result<Value<'c>, Failure> {
         let number = if !self.is_later() {
@@ -371,7 +379,8 @@ impl<'c> Engine<'c> {
         Ok(Value::One(Atom::Double(number)))
     }
 
-    /// The values of a sequence, one with no type as a double (functions, 15.4).
+    /// Returns the atomic values of a sequence, with untyped values converted to
+    /// doubles (functions, 15.4).
     fn numbers(self, value: Value<'c>) -> Result<Vec<Atom<'c>>, Failure> {
         let mut atoms = self.atoms(value)?;
         for atom in &mut atoms {
@@ -387,7 +396,8 @@ impl<'c> Engine<'c> {
             let mut sum = Atom::Integer(0);
             for (index, number) in self.numbers(value)?.into_iter().enumerate() {
                 let number = number.number()?;
-                // Negative zero is lost when it is added to zero.
+                // The sum starts with the first number, because adding negative
+                // zero to zero would lose the sign.
                 sum = if index == 0 { number } else { self.calculate(Operator::Add, &sum, &number)? };
             }
             return Ok(Value::One(sum));
@@ -400,7 +410,7 @@ impl<'c> Engine<'c> {
         Ok(Value::One(Atom::Double(sum)))
     }
 
-    /// `avg()` (functions, 15.4.2).
+    /// Implements `avg()` (functions, 15.4.2).
     fn average(self, value: Value<'c>) -> Result<Value<'c>, Failure> {
         let numbers = self.numbers(value)?;
         if numbers.is_empty() {
@@ -414,11 +424,13 @@ impl<'c> Engine<'c> {
         self.calculate(Operator::Divide, &sum, &count).map(Value::One)
     }
 
-    /// `max()` and `min()` (functions, 15.4.3 and 15.4.4): NaN when any is.
+    /// Implements `max()` and `min()` (functions, 15.4.3 and 15.4.4). Returns an
+    /// empty sequence if there are no values, and NaN if any value is NaN. A value
+    /// that can't be converted or compared is an error, even next to a NaN.
     fn extreme(self, value: Value<'c>, wanted: Ordering) -> Result<Value<'c>, Failure> {
         let mut atoms = self.numbers(value)?.into_iter();
         let Some(mut found) = atoms.next() else { return Ok(Value::NOTHING) };
-        // The result is of the widest type of them all.
+        // The result has the widest numeric type of all the values.
         let widen = |found: &mut Atom<'c>, other: &Atom<'c>| match (&*found, other) {
             (Atom::Integer(_) | Atom::Decimal(_), Atom::Double(_)) => {
                 *found = Atom::Double(found.as_double().unwrap_or(f64::NAN));
@@ -467,8 +479,8 @@ impl<'c> Engine<'c> {
 
     // ---- sequences of XPath 2.0 (functions, 15.1) ---------------------------------------
 
-    /// `distinct-values()`, where NaN equals itself and what cannot be compared
-    /// is not equal.
+    /// Implements `distinct-values()`. NaN is equal to itself here, and values that
+    /// can't be compared are different.
     fn distinct(self, value: Value<'c>) -> Result<Value<'c>, Failure> {
         let mut texts: HashSet<Cow<'c, str>> = HashSet::new();
         let mut others: Vec<Atom<'c>> = Vec::new();
@@ -495,7 +507,7 @@ impl<'c> Engine<'c> {
         self.sequence_of(kept)
     }
 
-    /// Whether two values are equal, `false` when they cannot be compared.
+    /// Returns whether two values are equal, or `false` if they can't be compared.
     fn equals(self, first: &Atom<'c>, second: &Atom<'c>) -> Result<bool, BudgetExceeded> {
         match self.compare_atoms(first, second) {
             Ok(order) => Ok(order == Some(Ordering::Equal)),
@@ -514,7 +526,7 @@ impl<'c> Engine<'c> {
         self.sequence_of(found)
     }
 
-    /// `subsequence()`, which counts as `substring()` does.
+    /// Implements `subsequence()`, which selects positions as `substring()` does.
     fn subsequence(self, arguments: &[Expr], focus: Focus<'_, 'c>) -> Result<Value<'c>, Failure> {
         let value = |at: usize| self.value(&arguments[at], focus);
         let sequence = value(0)?;
@@ -533,7 +545,7 @@ impl Atom<'_> {
         matches!(self, Atom::Double(number) if number.is_nan())
     }
 
-    /// The value, when it is a number.
+    /// Returns the value if it's a number, and an error otherwise.
     fn number(self) -> Result<Self, Failure> {
         match self {
             Atom::Boolean(_) | Atom::String(_) | Atom::Untyped(_) => Err(wrong_type()),

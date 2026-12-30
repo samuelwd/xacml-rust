@@ -2,6 +2,13 @@
 
 This project uses [Semantic Versioning](https://semver.org). Before version 1.0, a minor version can break the API.
 
+## 0.1.2
+
+- `xacml-rust-server` uses audit-log 0.2.1. A local syslog socket that fails partway through a batch no longer loses records of the audit log.
+- The tests of the library's dependencies pass on a machine that hasn't downloaded all packages.
+
+The code of the library is unchanged.
+
 ## 0.1.1
 
 - `Outcome::covered_error`: the first error of a rule, policy, or policy set that a combining algorithm covered, so that the decision doesn't show it. Decisions and the XML and JSON formats are unchanged. See [Deny access after any error](https://github.com/samuelwd/xacml-rust/blob/main/docs/guide.md#deny-access-after-any-error).

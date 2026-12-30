@@ -1,4 +1,5 @@
-//! What a program's own types say of their size counts, however wrong it is.
+//! Tests that the sizes that custom types report count toward the budget, however
+//! wrong they are.
 
 use std::fmt;
 
@@ -11,7 +12,7 @@ use crate::support::{STRING, apply, policy, rule, subject, typed};
 
 const V3: &str = "urn:oasis:names:tc:xacml:3.0:function:";
 
-/// A number that says that it takes so many bytes.
+/// A number that reports a size of `SIZE` bytes.
 #[derive(PartialEq)]
 struct Claims<const SIZE: usize>(usize);
 
@@ -34,7 +35,7 @@ impl<const SIZE: usize> CustomDataType for Claims<SIZE> {
     }
 }
 
-/// Gives the bag that it is given.
+/// Returns the bag that it's called with.
 struct Same(DataType);
 
 impl CustomFunction for Same {
@@ -55,7 +56,8 @@ impl CustomFunction for Same {
     }
 }
 
-/// Every way that a value is searched for or handed on stops at the budget.
+/// Asserts that the budget stops every way of searching for a value or passing it
+/// on.
 fn stops<const SIZE: usize>() {
     let data = DataType::of::<Claims<SIZE>>();
     let own = |name: &str| format!("urn:example:function:claims-{name}");
@@ -95,7 +97,8 @@ fn stops<const SIZE: usize>() {
 
 #[test]
 fn a_size_past_all_bounds_stops_the_evaluation() {
-    // Sixteen times the first is 0 in 64 bits, and the second is 16.
+    // In 64-bit arithmetic that wraps around, 16 times the first size would be 0,
+    // and 16 times the second would be 16.
     stops::<{ 1 << 60 }>();
     stops::<{ (1 << 60) + 1 }>();
     stops::<{ usize::MAX / 16 }>();

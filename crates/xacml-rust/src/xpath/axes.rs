@@ -1,5 +1,5 @@
-//! Paths over content: the axes and tests of XPath 1.0, sections 2.1 to 2.4,
-//! which XPath 2.0 has too.
+//! Evaluates paths over content: the axes and node tests of XPath 1.0, sections 2.1
+//! to 2.4, which XPath 2.0 also has.
 
 use super::evaluate::{Engine, Focus};
 use super::syntax::{Axis, Expr, Path, Predicate, Step, Test};
@@ -10,8 +10,9 @@ use crate::error::{BudgetExceeded, Failure};
 use crate::text::Text;
 
 impl Test {
-    /// The number that the namespace of this test has in the content; `None`
-    /// when nothing there is in it, or when the test asks for none.
+    /// Returns the namespace number for a name test. An unprefixed name gives
+    /// `Some(NO_NAMESPACE)`. Returns `None` if the namespace is absent from the
+    /// content or the test doesn't restrict the namespace.
     fn namespace(&self, content: &Content, budget: &Budget) -> Result<Option<u32>, BudgetExceeded> {
         match self {
             Test::Name(Some(uri), _) | Test::Any(Some(uri)) => {
@@ -23,7 +24,7 @@ impl Test {
         }
     }
 
-    /// The steps for holding one node to this test.
+    /// The steps to charge for testing one node.
     fn cost(&self) -> usize {
         match self {
             Test::Name(_, local) | Test::Local(local) | Test::Instruction(Some(local)) => 1 + local.len() / 256,
@@ -51,14 +52,14 @@ impl Test {
         }
     }
 
-    /// Whether this is a test for a name, which on nearly every axis is for the
-    /// name of an element (XPath 1.0, 2.3).
+    /// Whether this test selects nodes by name. On nearly every axis, such a test
+    /// only selects elements (XPath 1.0, 2.3).
     fn is_name(&self) -> bool {
         matches!(self, Test::Name(..) | Test::Any(_) | Test::Local(_))
     }
 
-    /// Whether a namespace node has this name: its prefix, in no namespace
-    /// (XPath 1.0, 5.4).
+    /// Returns whether this test accepts a namespace node with this prefix. The
+    /// name of a namespace node is its prefix, in no namespace (XPath 1.0, 5.4).
     fn accepts_prefix(&self, prefix: &str) -> bool {
         match self {
             Test::Node | Test::Any(None) => true,
@@ -69,7 +70,8 @@ impl Test {
 }
 
 impl Predicate {
-    /// The step of a path that has only one, from the node itself.
+    /// Returns the step of a relative path that has only one step, or `None` for
+    /// any other predicate.
     fn one_step(&self) -> Option<&Step> {
         match self {
             Predicate::Exists(path) | Predicate::Equals(path, _) if !path.absolute => match &path.steps[..] {
@@ -82,17 +84,17 @@ impl Predicate {
 }
 
 impl<'c> Engine<'c> {
-    /// The nodes that a path selects from a node, in document order, each
-    /// once.
+    /// Returns the nodes that a path selects from a node, in document order and
+    /// without duplicates.
     pub fn path(self, path: &Path, focus: Focus<'_, 'c>) -> Result<Vec<usize>, Failure> {
         self.steps(&path.steps, &[if path.absolute { 0 } else { focus.node }], focus)
     }
 
-    /// The nodes that the steps select from these, which are in document
-    /// order. No step with no predicate takes longer than looking at every
-    /// node once, but for the axes that go to siblings and ancestors. After a
-    /// step that finds nothing it looks at no other: a step from no node would
-    /// count for nothing, and a path may have thousands.
+    /// Returns the nodes that the steps select from the nodes in `from`, which must
+    /// be in document order. For a step without predicates, the descendant,
+    /// following, and preceding axes don't scan the same nodes repeatedly. Stops
+    /// after a step that finds nothing: a path can have thousands of steps, and the
+    /// rest of them would take time without costing anything in the budget.
     pub fn steps(self, steps: &[Step], from: &[usize], focus: Focus<'_, 'c>) -> Result<Vec<usize>, Failure> {
         let Engine { content, budget, .. } = self;
         if steps.is_empty() {
@@ -110,11 +112,12 @@ impl<'c> Engine<'c> {
                     self.all_at_once(step, current, namespace, &mut next)?;
                 }
                 _ => {
-                    // Many nodes may have the same ancestors: what is kept is
-                    // never much more than all the nodes there are.
+                    // Many nodes can have the same ancestors. Removing duplicates
+                    // each time the list has doubled keeps its size in proportion
+                    // to the number of nodes in the content.
                     let mut most = 1024;
-                    // Kept out of the calls for the rest, as `//` leads to it
-                    // from every node.
+                    // Calls `children` directly instead of through `step`, because
+                    // `//` makes this step run from every node.
                     let is_plain = step.predicates.is_empty() && matches!(step.axis, Axis::Child | Axis::Attribute);
                     for &node in current {
                         if is_plain {
@@ -145,7 +148,8 @@ impl<'c> Engine<'c> {
         Ok(())
     }
 
-    /// A step with no predicate to many nodes from each of these.
+    /// Adds the nodes that a step without a predicate selects from all of
+    /// `current`, for the axes that can lead to many nodes.
     fn all_at_once(
         self,
         step: &Step,
@@ -160,7 +164,8 @@ impl<'c> Engine<'c> {
         let nodes = &content.nodes;
         let each = step.test.cost();
         let includes_itself = step.axis == Axis::DescendantOrSelf;
-        // What is below a node that was done is done.
+        // The end of the last subtree that was scanned. The subtree of a later node
+        // can be inside it, and is then not scanned again.
         let mut done = 0;
         for &node in current {
             if content.is_namespace(node) || content.is_attribute(node) {
@@ -184,7 +189,7 @@ impl<'c> Engine<'c> {
         Ok(())
     }
 
-    /// The same of the axes that go to what is after or before.
+    /// Does the same as `all_at_once` for `following` and `preceding`.
     #[inline(never)]
     fn all_beside(
         self,
@@ -199,7 +204,7 @@ impl<'c> Engine<'c> {
         let accepts = |at: usize| !content.is_attribute(at) && step.test.accepts(namespace, &nodes[at].kind);
         match step.axis {
             Axis::Following => {
-                // All after the first of their ends.
+                // Everything after the first node to end.
                 let end = |node: &usize| {
                     if content.is_namespace(*node) { content.place(*node).0 + 1 } else { content.end(*node) }
                 };
@@ -208,7 +213,7 @@ impl<'c> Engine<'c> {
                 next.extend((from..nodes.len()).filter(|&at| accepts(at)));
             }
             _ => {
-                // All that end before the last of them.
+                // Everything that ends before the last node starts.
                 let to = current.iter().map(|node| content.place(*node).0).max().unwrap_or_default();
                 budget.steps(1 + current.len() + each * to)?;
                 next.extend((0..to).filter(|&at| nodes[at].end <= to && accepts(at)));
@@ -217,8 +222,8 @@ impl<'c> Engine<'c> {
         Ok(())
     }
 
-    /// Whether the test holds for the node itself, on an axis whose names are
-    /// those of elements.
+    /// Returns whether the test accepts the node itself, on an axis where a name
+    /// test only selects elements.
     fn is_itself(self, step: &Step, node: usize, namespace: Option<u32>) -> Result<bool, BudgetExceeded> {
         self.budget.steps(step.test.cost())?;
         if is_element(self.content, node) {
@@ -231,9 +236,9 @@ impl<'c> Engine<'c> {
             })
     }
 
-    /// One step from one node (XPath 1.0, 2.1): what is on the axis, in its
-    /// order, through the test, and then through each predicate while there is
-    /// a node left. From most nodes a step finds nothing.
+    /// Adds the nodes that one step selects from one node (XPath 1.0, 2.1). The
+    /// nodes that the axis and the test select are filtered by each predicate in
+    /// turn, until none is left.
     fn step(
         self,
         step: &Step,
@@ -258,8 +263,8 @@ impl<'c> Engine<'c> {
         Ok(())
     }
 
-    /// The nodes that the axis and the test give, in the order of the axis when
-    /// there are predicates.
+    /// Adds the nodes that the axis and the test select. For a step with
+    /// predicates, the nodes are added in axis order.
     fn along(
         self,
         step: &Step,
@@ -276,8 +281,8 @@ impl<'c> Engine<'c> {
         Ok(())
     }
 
-    /// The children of a node, or its attributes, by stepping from sibling to
-    /// sibling. A namespace node has none.
+    /// Adds the children of a node, or its attributes, by going from sibling to
+    /// sibling. A namespace node has neither.
     #[inline(always)]
     fn children(
         self,
@@ -302,9 +307,9 @@ impl<'c> Engine<'c> {
         Ok(())
     }
 
-    /// The nodes on an axis that few expressions use (XPath 1.0, 2.2). Those
-    /// before the node come nearest first when `found` is empty, as it is for a
-    /// step with predicates.
+    /// Adds the nodes on the axes that few expressions use (XPath 1.0, 2.2). On an
+    /// axis that goes backward, they are added nearest first if `found` is empty,
+    /// as it is for a step with predicates.
     #[inline(never)]
     fn other_axis(
         self,
@@ -317,8 +322,8 @@ impl<'c> Engine<'c> {
         let nodes = &content.nodes;
         let each = step.test.cost();
         let accepts = |at: usize| !content.is_attribute(at) && step.test.accepts(namespace, &nodes[at].kind);
-        // The namespaces and attributes of an element come after it and before
-        // what follows, but have no siblings.
+        // The namespace nodes and attributes of an element come after it in
+        // document order, but have no siblings.
         let is_beside = !content.is_namespace(from) && !content.is_attribute(from) && from != 0;
         let place = content.place(from).0;
         match step.axis {
@@ -394,13 +399,13 @@ impl<'c> Engine<'c> {
         Ok(())
     }
 
-    /// Those of the nodes that a predicate holds for, whose positions are as
-    /// they are listed (XPath 1.0, 2.4).
+    /// Returns the nodes for which a predicate is true. The position of each is its
+    /// index in `nodes`, plus one (XPath 1.0, 2.4).
     pub fn keep(self, predicate: &Predicate, nodes: &[usize], focus: Focus<'_, 'c>) -> Result<Vec<usize>, Failure> {
         let mut kept = Vec::new();
         self.budget.steps(nodes.len())?;
-        // Most paths in a predicate have one step from the node, which needs no
-        // list of its own and no order.
+        // Most paths in a predicate have one step from the node. Such a step can
+        // reuse one list, and its result needs no sorting.
         let one = match predicate.one_step() {
             Some(step) => Some((step, step.test.namespace(self.content, self.budget)?)),
             None => None,
@@ -435,7 +440,8 @@ impl<'c> Engine<'c> {
         Ok(kept)
     }
 
-    /// Whether a predicate holds: "If the result is a number", it is a position.
+    /// Returns whether a predicate that is an expression is true. "If the result is
+    /// a number", it's compared with the position.
     #[inline(never)]
     pub fn is_kept(self, expression: &Expr, focus: Focus<'_, 'c>) -> Result<bool, Failure> {
         let value = self.value(expression, focus)?;
@@ -447,9 +453,9 @@ impl<'c> Engine<'c> {
         self.truth(&value)
     }
 
-    /// Whether the string value of a node is this text, which is in Unicode's
-    /// Normalization Form C. It stops where they differ, and copies nothing
-    /// while all is ASCII.
+    /// Returns whether the string value of a node equals `wanted`, which must be in
+    /// Unicode Normalization Form C. ASCII text is compared without copying it, up
+    /// to the first difference. Other text may have to be normalized first.
     pub fn says(self, node: usize, wanted: &str) -> Result<bool, BudgetExceeded> {
         self.count_texts(node)?;
         if !wanted.is_ascii() {
@@ -461,7 +467,8 @@ impl<'c> Engine<'c> {
             let same = piece.bytes().zip(rest).take_while(|(a, b)| a == *b).count();
             match piece.as_bytes().get(same) {
                 None => rest = &rest[same..],
-                // In no form is this what is wanted here, whatever follows it.
+                // Normalization can't make this ASCII byte equal to the wanted one,
+                // whatever follows it.
                 Some(byte) if byte.is_ascii() => return Ok(false),
                 Some(_) => return self.says_in_any_form(node, wanted),
             }
@@ -469,18 +476,19 @@ impl<'c> Engine<'c> {
         Ok(rest.is_empty())
     }
 
-    /// Counts what is looked through for the texts of a node.
+    /// Charges the budget for visiting the nodes that hold the text of `node`.
     pub fn count_texts(self, node: usize) -> Result<(), BudgetExceeded> {
         let content = self.content;
         self.budget.steps(if content.is_namespace(node) { content.scope_cost() } else { content.end(node) - node })
     }
 
-    /// How a text is spelt in Unicode must make no difference (core spec 7.1.1),
-    /// and an accent may stand in another piece than its letter.
+    /// Compares the normalized text of a node with `wanted`. Two texts that differ
+    /// only in their Unicode form must be equal (core spec 7.1.1). The pieces are
+    /// joined first, because an accent can be in a different piece than its letter.
     fn says_in_any_form(self, node: usize, wanted: &str) -> Result<bool, BudgetExceeded> {
         let mut whole = String::new();
         for piece in self.content.texts(node) {
-            // The form that is compared is never shorter than a third.
+            // The normalized text is never shorter than a third of the original.
             if whole.len() + piece.len() > 4 * wanted.len() {
                 return Ok(false);
             }

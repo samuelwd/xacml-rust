@@ -1,8 +1,8 @@
-//! The audit log: what of the server's events becomes a record, and who gets it.
+//! The audit log: which server events become records, and which destinations receive them.
 //!
-//! The crate `audit-log` makes the records and writes them, on its own threads. What is
-//! here runs where a decision is made: it copies what a record needs and hands it over,
-//! without waiting for anything.
+//! The crate `audit-log` makes and writes records on its own threads. Decision processing copies
+//! the data for each record and queues the event without waiting for a write. This module also
+//! handles startup, shutdown, and monitoring.
 
 mod config;
 
@@ -31,18 +31,18 @@ use crate::mapping::{ACTION_ID, RESOURCE_ID, SUBJECT_ID};
 
 pub(crate) use config::{Attribute as Chosen, Settings};
 
-/// Records of a batch were left out.
+/// The type of the event for records of a batch that were left out.
 const OMITTED: &str = "access.records.omit";
-/// Tokens or certificates were loaded, or not.
+/// The type of the event for tokens or certificates that were loaded, or failed to load.
 const FILES_LOADED: &str = "server.files.load";
-/// After so many records of a batch, it's seen again whether there's room for more.
+/// The number of records of a batch between two checks for room in the queues.
 const STRIDE: usize = 32;
-/// How often the state of the destinations is looked at.
+/// How often [`Audit::watch`] checks the state of the destinations.
 const EVERY: Duration = Duration::from_secs(5);
-/// The log has at least so long to write what waits when the server stops.
+/// The minimum time for the log to write waiting records when the server stops.
 const LEAST_TO_END: Duration = Duration::from_secs(5);
 
-/// The types of all events of the server.
+/// Returns the types of all events that the server records.
 fn catalog() -> Result<Catalog, String> {
     let mut types = decision_server_events();
     for one in types.iter_mut().filter(|one| one.name() == DECIDED) {
@@ -59,7 +59,7 @@ fn catalog() -> Result<Catalog, String> {
     Catalog::new(types).map_err(|error| format!("the audit log: {error}"))
 }
 
-/// Which of the private fields can be in a record. The others aren't copied.
+/// Which private fields the settings allow in a record. Other private fields aren't copied.
 #[derive(Clone, Copy)]
 struct Wants {
     subject: bool,
@@ -69,47 +69,49 @@ struct Wants {
     error: bool,
 }
 
-/// A log that takes records, as the rest of the server sees it.
+/// The part of the audit log that the rest of the server uses to record events.
 pub(crate) struct Audit {
     logger: Logger,
-    /// Whether a destination stops the server when it's full.
+    /// Whether the server stops making decisions when a destination is full.
     stops: bool,
-    /// How many events can wait before they're records.
+    /// The size of the log's own queue: how many events can wait before they become records.
     queue: u64,
-    /// The same for each destination, `None` for one with a spool.
+    /// For each destination, whether it stops decisions when it's full, and the size of its queue.
+    /// The size is `None` for a destination with a spool.
     lines: Vec<(bool, Option<u64>)>,
     wants: Wants,
     chosen: Vec<Chosen>,
-    /// A longer text is cut by the log, which says so.
+    /// The limit for the bytes of a text. The log cuts a longer text and marks the cut.
     longest_text: usize,
-    /// The bytes of chosen attributes for all records of one answer.
+    /// The maximum bytes of chosen attributes for all records of one answer.
     most_input: usize,
-    /// The bytes that the records of a batch copy at most. The state of the log has no bytes.
+    /// The maximum bytes, as estimated, that the records of a batch hand to the log. A separate
+    /// limit is needed because the log's status counts records, not bytes.
     most_of_batch: usize,
     omitted: AtomicU64,
     unlogged: AtomicU64,
 }
 
-/// The log of the server, which ends after everything else.
+/// The open log. It must end after everything else in the server.
 pub(crate) struct Running {
     log: AuditLog,
     end: Duration,
 }
 
-/// A record for the log, and the bytes that were copied for it.
+/// An event for the log and its estimated size in bytes for the batch limit.
 pub(crate) struct Record {
     event: Event,
     size: usize,
 }
 
-/// The log keeps so many policies, reasons, and obligations of a decision.
+/// The number of policies, reasons, and obligations that the log keeps for a decision.
 const MOST_OF_A_LIST: usize = 32;
 
-/// The log can't take a record, and the settings ask for no decision then.
+/// The error if the log can't take a record and the settings require a record for every decision.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Unlogged;
 
-/// Opens the log of the settings, if they have one.
+/// Opens the log with these settings.
 pub(crate) fn start(settings: Settings, config: &Config) -> Result<(Audit, Running), String> {
     let line = |line: &config::Line| (line.stops, line.queue.map(|queue| queue as u64));
     let lines: Vec<_> = settings.lines.iter().map(line).collect();
@@ -123,12 +125,12 @@ pub(crate) fn start(settings: Settings, config: &Config) -> Result<(Audit, Runni
     };
     let (queue, chosen) = (settings.queue as u64, settings.attributes.clone());
     let longest_text = settings.text_bytes;
-    // The smallest queue counts: that of the log, or of a destination.
+    // The smallest queue sets the limits: the log's own, or a destination's.
     let queue_bytes = settings.lines.iter().filter_map(|line| line.bytes).fold(settings.queue_bytes, usize::min);
     let instance = new_id().ok_or("there are no random numbers")?.to_string();
     let service = Service::new("xacml-rust-server", env!("CARGO_PKG_VERSION"));
     let log = settings.start(service, catalog()?, instance).map_err(|error| {
-        // The crate names its own function there.
+        // The crate's message names a function of its API. Replace it with the setting.
         format!("the audit log: {error}").replace("name a file with `ca_file`", "set ca")
     })?;
     let audit = Audit {
@@ -149,7 +151,7 @@ pub(crate) fn start(settings: Settings, config: &Config) -> Result<(Audit, Runni
     Ok((audit, Running { log, end: config.shutdown_timeout.max(LEAST_TO_END) }))
 }
 
-/// The names of settings. The log cuts a long text, so those that open the server to
+/// Joins the names of settings. The log cuts a long text, so the settings that open the server to
 /// others or change what is permitted come first.
 fn names(given: &[&str]) -> String {
     const FIRST: [&str; 9] = [
@@ -169,9 +171,10 @@ fn names(given: &[&str]) -> String {
 }
 
 impl Running {
-    /// Writes what waits, and says what is lost. Nothing else may run any more.
+    /// Writes the waiting records, and logs how many are lost. Everything else that uses the log
+    /// must have ended before.
     pub fn end(self) {
-        // The last record, if there's room for it.
+        // The last record. It's left out if there's no room.
         let _ = self.log.logger().record(Event::new(STOPPED));
         let left = self.log.shutdown(self.end);
         for end in &left.checkpoints {
@@ -192,19 +195,21 @@ impl Running {
     }
 }
 
-/// Whom and what a decision is about. A text that the settings don't want is empty.
+/// The subject, action, resource, and chosen attributes of a decision. A text that the settings
+/// don't allow in a record is empty.
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct About {
     subject: Option<(String, String)>,
     action: Option<String>,
     resource: Option<(String, String)>,
     input: Vec<Copied>,
-    /// There was no room for the input, or it isn't wanted.
+    /// Whether the input is missing from the record: the settings don't allow the input, it
+    /// doesn't fit, or there is no XACML request.
     lacks_input: bool,
 }
 
-/// An attribute with its values as text. A SIEM's index has one type for a field, and
-/// it would refuse the record whose value has another.
+/// An attribute with its values as text. The index of a SIEM has one type for each field, and
+/// would refuse a record with a value of another type.
 #[derive(Clone, Eq, Hash)]
 #[expect(clippy::derived_hash_with_manual_eq, reason = "it compares the same members, and counts")]
 struct Copied {
@@ -241,8 +246,9 @@ impl Copied {
     }
 }
 
-/// Counts for the tests how many values were copied or measured, and how many attributes
-/// compared. A request can have a million, and 1,000 results.
+/// Counts, for the tests, the values that were copied or measured and the attributes that were
+/// compared. The tests hold these counts down because a request can have a million values and
+/// 1,000 results.
 mod work {
     #[cfg(test)]
     thread_local! {
@@ -258,7 +264,8 @@ mod work {
     }
 }
 
-/// Keeps what is in the other list too. Each can have 10,000, so none is compared with all.
+/// Removes the attributes that aren't in the other list. Each list can have 10,000 attributes, so
+/// a hash set replaces a comparison of every pair.
 fn keep_common(common: &mut Vec<Copied>, other: &[Copied]) {
     if common != other {
         let other: HashSet<&Copied> = other.iter().collect();
@@ -266,7 +273,8 @@ fn keep_common(common: &mut Vec<Copied>, other: &[Copied]) {
     }
 }
 
-/// Takes the start of a text, and stops whoever writes more.
+/// Keeps the start of a text, up to `most` bytes. Writing more returns an error, which stops the
+/// formatting.
 struct Start {
     text: String,
     most: usize,
@@ -280,8 +288,8 @@ impl fmt::Write for Start {
     }
 }
 
-/// The bytes that are left for the chosen attributes of one answer. Once some don't fit,
-/// there are none, so that the results after that don't try again.
+/// The bytes that are left for the chosen attributes of one answer. When an attribute doesn't fit,
+/// the room becomes 0, so that later results don't copy attributes in vain.
 #[derive(Default)]
 pub(crate) struct Room(usize);
 
@@ -290,11 +298,12 @@ impl Audit {
         Room(self.most_input)
     }
 
-    /// What the log would cut is cut here, so that it isn't copied or kept until then.
+    /// Cuts a text slightly above the log's limit, so that the rest isn't copied or kept in
+    /// memory.
     fn short(&self, text: &dyn fmt::Display) -> String {
-        // The log sees that it's too long, and says that it was cut.
+        // The extra bytes make the text longer than the limit, so the log still marks it as cut.
         let mut start = Start { text: String::new(), most: self.longest_text.saturating_add(4) };
-        // An error only says that there was more.
+        // An error here only means that the text was cut.
         let _ = write!(start, "{text}");
         start.text
     }
@@ -302,7 +311,7 @@ impl Audit {
     fn value(&self, value: &Value) -> String {
         work::add(1);
         match value {
-            // It would be written as a whole, once for each result.
+            // Formatting would encode all the bytes, once for each result, before the cut.
             Value::Base64Binary(bytes) if bytes.len() > self.longest_text => {
                 let start = &bytes[..bytes.len().min(self.longest_text + 8)];
                 self.short(&Value::Base64Binary(start.into()))
@@ -311,14 +320,16 @@ impl Audit {
         }
     }
 
-    /// Of attributes with their categories.
+    /// Collects the data for a record from attributes and their categories.
     fn about<'t>(&self, attributes: impl Iterator<Item = (&'t str, &'t Attribute)>, room: &mut Room) -> About {
         let Wants { subject, action, resource, input, .. } = self.wants;
         let mut about = About::default();
-        // One with several values, or that is there twice, doesn't say who it is.
+        // An ID attribute with several values, or one that occurs twice, doesn't identify the
+        // party.
         let (mut subjects, mut actions, mut resources) = (Vec::new(), Vec::new(), Vec::new());
         for (category, attribute) in attributes {
-            // What isn't wanted is named by the log as left out, without its value.
+            // If the settings don't allow the input, the record only says that the input was left
+            // out.
             about.lacks_input |= !input;
             let values = attribute.values();
             let own = match &*attribute.id {
@@ -333,7 +344,8 @@ impl Audit {
             if !input || !self.chosen.iter().any(|one| one.category == category && one.id == *attribute.id) {
                 continue;
             }
-            // The others are still looked at for the subject, the action, and the resource.
+            // The input is already incomplete. Later attributes only matter for the subject,
+            // action, and resource.
             if about.lacks_input {
                 continue;
             }
@@ -367,7 +379,8 @@ impl Audit {
         about
     }
 
-    /// Of all the requests that a result is for: what is the same in each.
+    /// Collects the data for a result that covers several requests: only what is the same in all
+    /// of them.
     pub fn about_all(&self, requests: &[IndividualRequest<'_>], room: &mut Room) -> About {
         let mut all = requests.iter().map(|request| self.about(request.attributes(), room));
         let mut common = all.next().unwrap_or_default();
@@ -387,7 +400,7 @@ impl Audit {
         common
     }
 
-    /// Of a request that wasn't evaluated to its end.
+    /// Collects the data for a request whose evaluation didn't finish.
     pub fn about_request(&self, request: &xacml_rust::Request, room: &mut Room) -> About {
         let groups = request.groups.iter();
         let attributes =
@@ -395,7 +408,8 @@ impl Audit {
         self.about(attributes, room)
     }
 
-    /// Of an AuthZEN request, and the XACML request made of it if there's one.
+    /// Collects the data for an AuthZEN request, and for the XACML request made from it, if there
+    /// is one.
     pub fn about_evaluation(
         &self,
         asked: &EvaluationRequest,
@@ -414,7 +428,7 @@ impl Audit {
         about
     }
 
-    /// The record of each result of a decision.
+    /// Makes a record for each result of a decision.
     pub fn records(&self, decision: &events::Decision<'_>) -> Vec<Record> {
         let id = decision.id.to_string();
         let one = |(at, result): (usize, &xacml_rust::Outcome)| {
@@ -472,7 +486,7 @@ impl Audit {
         decision.results.iter().enumerate().map(one).collect()
     }
 
-    /// Hands over the records of an answer. After an error, the client gets no decision.
+    /// Hands the records of an answer to the log. After an error, the client must get no decision.
     pub fn hand_over(&self, id: RecordId, asker: &Asker, records: Vec<Record>) -> Result<(), Unlogged> {
         let all = records.len();
         let mut copied = 0;
@@ -481,7 +495,8 @@ impl Audit {
             if all == 1 {
                 record = record.id(id);
             } else {
-                // A batch takes only half of a queue, and leaves the rest for others.
+                // A batch must leave room for the records of other requests. The queues are checked
+                // before every `STRIDE`th record, and the bytes before each record.
                 if copied > self.most_of_batch || (at % STRIDE == 0 && !self.has_half()) {
                     if self.stops {
                         return Err(self.unlogged());
@@ -498,7 +513,7 @@ impl Audit {
                 if self.stops {
                     return Err(self.unlogged());
                 }
-                // The log has ended by itself, which its state says.
+                // The log has ended by itself. Its status reports that.
                 self.omitted.fetch_add(1, Relaxed);
             }
         }
@@ -510,14 +525,16 @@ impl Audit {
         Unlogged
     }
 
-    /// Whether a batch may go on: less than half waits in the queue of the log, and in that of
-    /// each destination that stops the server. Without such a destination, one with room is
-    /// enough, or a receiver that is down would cost the others the records too.
+    /// Returns whether a batch may continue: the log's queue is less than half full, and so is the
+    /// queue of each destination that stops decisions. Events that wait in the log count toward
+    /// each queue. A destination with a spool always has room. If no destination stops decisions,
+    /// one destination with room is enough. Otherwise, a receiver that is down would also cost the
+    /// other destinations their records.
     fn has_half(&self) -> bool {
         let status = self.logger.status();
         let mut lines = self.lines.iter().zip(&status.destinations);
         let has_half = |queue: &Option<u64>, line: &DestinationStatus| {
-            // What waits in the log is on its way to each of them.
+            // Records that wait in the log will still go to every destination.
             queue.is_none_or(|queue| status.waiting + line.waiting < queue.div_ceil(2))
         };
         status.waiting < self.queue.div_ceil(2)
@@ -527,22 +544,24 @@ impl Audit {
             }
     }
 
-    /// Asked before the work for a decision that couldn't be recorded.
+    /// Returns an error if the settings require a record for every decision and the log can't take
+    /// one now. Callers check this before the evaluation. Recording can still fail after it.
     pub fn ready(&self) -> Result<(), Unlogged> {
         if self.is_failed() { Err(self.unlogged()) } else { Ok(()) }
     }
 
-    /// Whether the settings ask for no decision now.
+    /// Returns whether the settings forbid decisions now, because the log can't take a record.
     pub fn is_failed(&self) -> bool {
         self.stops && self.logger.ready().is_err()
     }
 
-    /// An event beside the decisions. One that finds no room is counted by the log.
+    /// Records an event that isn't a decision. If there's no room, the log only counts the event,
+    /// as refused if a destination stops decisions, and otherwise as dropped.
     fn give(&self, event: Event) {
         let _ = self.logger.record(event);
     }
 
-    /// The record of an event that isn't a decision, if it has one.
+    /// Records an event that isn't a decision, if events of this type have a record.
     pub fn report(&self, event: &events::Event<'_>) {
         match event {
             events::Event::Loaded(Loaded { part: Part::Policies, count, references, revision }) => {
@@ -558,10 +577,12 @@ impl Audit {
                     Refusal::Unauthenticated(asker) => ("unauthenticated", asker),
                     Refusal::CertificateEnded(asker) => ("certificate_ended", asker),
                     Refusal::Handshake(asker, _) => ("handshake", asker),
-                    // Many can come of a server that has too much to do. The metrics have them.
+                    // An overloaded server can refuse many of these, so only the metrics count
+                    // them.
                     Refusal::TooManyConnections | Refusal::QueueIsFull | Refusal::TooManyOfClient(_) => return,
                 };
-                // Without the port and what else differs, so that equal ones are counted.
+                // Leaves out the port and other details that differ between attempts, so that the
+                // log can count equal refusals in one record.
                 let refused = Event::new(CALLER_REFUSED).outcome(Outcome::Failure).reason(reason).repeats();
                 self.give(asker.name(refused, false));
             }
@@ -569,7 +590,7 @@ impl Audit {
         }
     }
 
-    /// The state in the text of the metrics.
+    /// Returns the state of the log in the text format of the metrics.
     pub fn metrics(&self) -> String {
         let status = self.logger.status();
         let mut text = String::from("# TYPE xacml_audit_events_total counter\n");
@@ -607,7 +628,7 @@ impl Audit {
         text
     }
 
-    /// The state for the health of the admin listener.
+    /// Returns the state of the log for the health response of the admin listener.
     pub fn health(&self) -> (&'static str, Json) {
         let one = |one: DestinationStatus| {
             let mut state = json!({"failing": one.failing});
@@ -622,7 +643,9 @@ impl Audit {
         (state, Json::Object(self.logger.status().destinations.into_iter().map(one).collect()))
     }
 
-    /// Writes a line to the operational log for each change of a destination.
+    /// Checks the destinations regularly, and writes a line to the operational log when one starts
+    /// or stops failing or dropping records. Also reports records that a receiver refused, at a
+    /// limited rate.
     pub async fn watch(self: Arc<Self>) {
         let mut before = self.logger.status().destinations;
         let mut drops = vec![false; before.len()];
@@ -665,7 +688,8 @@ impl About {
     }
 
     fn put(&self, mut decision: Decision) -> Decision {
-        // The log keeps an input until it writes the record, and only if it may.
+        // The log keeps an input until it writes the record, and writes the input only if the
+        // settings allow it.
         static NOTHING: OnceLock<Arc<dyn Document>> = OnceLock::new();
         if let Some((kind, id)) = &self.subject {
             decision = decision.subject(Party::new(kind.clone(), id.clone()));
@@ -687,7 +711,7 @@ impl About {
 }
 
 impl Asker {
-    /// Says in an event who asked, and from where.
+    /// Adds the client, its address, and the request ID to an event.
     fn name(&self, mut event: Event, with_port: bool) -> Event {
         if let Some(client) = &self.client {
             event = event.actor(match client {
@@ -721,19 +745,19 @@ fn failed(part: Part, failure: &Failure) -> Event {
     })
 }
 
-/// A load that failed before there was a server.
+/// Records a load that failed before the server started.
 pub(crate) fn report_failed_start(audit: Option<&Audit>, part: Part, failure: &Failure) {
     if let Some(audit) = audit {
         audit.give(failed(part, failure));
     }
 }
 
-/// The value of a label, as the format of Prometheus wants it.
+/// Escapes a label value for the Prometheus text format.
 fn label(name: &str) -> String {
     name.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// `spool_full` for `SpoolFull`.
+/// Converts a variant name to snake case: `SpoolFull` becomes `spool_full`.
 fn code(name: &str) -> String {
     let mut code = String::with_capacity(name.len() + 2);
     for one in name.chars() {

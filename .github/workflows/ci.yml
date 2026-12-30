@@ -20,7 +20,8 @@ jobs:
       - run: rustup show
       - run: sh scripts/check.sh
 
-  # Builds and tests the image. Nothing is published: the SBOM is a file of the run.
+  # Builds and tests the image. Nothing is published: the SBOM is only an artifact
+  # of the workflow run.
   image:
     strategy:
       matrix:

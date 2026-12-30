@@ -1,4 +1,4 @@
-# The client of kubernetes.sh, which "restricted" allows too.
+# The client for kubernetes.sh. The Pod Security level "restricted" allows it.
 apiVersion: v1
 kind: Pod
 metadata:

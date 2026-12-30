@@ -1,6 +1,7 @@
-//! What each function of core spec A.3 answers, held to the specification's
-//! text. The value is read back out of an obligation, so that no other
-//! function of the library stands between it and the test.
+//! Tests the answers of the functions of core spec A.3 against the text of the
+//! specification. The answer is read from an obligation, so that the test doesn't
+//! depend on another function of the library. The test of the table names the few
+//! functions that are tested elsewhere.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,8 +32,8 @@ const TYPES: [DataType; 17] = [
     DataType::XPathExpression,
 ];
 
-/// The values of a function's answer, each with its type, in the order of
-/// their texts; or the status code of an "Indeterminate".
+/// The values that a function returned, each with its type, sorted by type and then
+/// by text, or the status code if the decision was "Indeterminate".
 pub type Answer = Result<Vec<(DataType, String)>, StatusCode>;
 
 pub fn uri(name: &str) -> String {
@@ -44,7 +45,8 @@ fn type_named(name: &str) -> DataType {
     *TYPES.iter().find(|data| data.short_name() == name).unwrap_or_else(|| panic!("no type {name}"))
 }
 
-/// The type and the texts of `integer 1` or `bag integer 1; 2`.
+/// Parses a value such as `integer 1` or `bag integer 1; 2` into its type and
+/// texts.
 pub fn values(text: &str) -> (DataType, Vec<&str>) {
     if matches!(text, "true" | "false") {
         return (DataType::Boolean, vec![text]);
@@ -78,7 +80,8 @@ pub fn argument(text: &str) -> String {
     apply(&uri(&format!("{version}:{}-bag", data.short_name())), &literals)
 }
 
-/// Asks for the function's value in an obligation of a Permit.
+/// Calls a function in an obligation of a policy that permits, and returns its
+/// answer.
 pub fn ask(name: &str, arguments: &[&str]) -> Answer {
     let arguments: Vec<String> = arguments.iter().map(|text| argument(text)).collect();
     let call = apply(&uri(name), &arguments.iter().map(String::as_str).collect::<Vec<_>>());
@@ -103,14 +106,15 @@ fn sorted(mut answer: Vec<(DataType, String)>) -> Vec<(DataType, String)> {
     answer
 }
 
-/// As [`ask`] gives them: each text in the form that a value is written in.
+/// Returns the expected answer in the form that [`ask`] returns, with each value in
+/// its canonical text.
 fn expected(text: &str) -> Vec<(DataType, String)> {
     let (data, texts) = values(text);
     let written = |text: &str| Value::parse(data, text).unwrap_or_else(|error| panic!("{error}")).to_string();
     sorted(texts.into_iter().map(|text| (data, written(text))).collect())
 }
 
-/// A question of the table: the function, its arguments and the answer.
+/// Returns each row of the table: the function, its arguments, and the answer.
 pub fn rows() -> impl Iterator<Item = (&'static str, Vec<&'static str>, &'static str)> {
     TABLE.lines().filter(|line| !line.is_empty() && !line.starts_with('#')).map(|line| {
         let (call, answer) = line.split_once("->").unwrap_or_else(|| panic!("no answer in {line}"));
@@ -136,8 +140,8 @@ fn each_function_answers_as_the_specification_says() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Three values of a type: one, the same value in another form if it has
-/// one, and another value. A.3.1 says what makes two values the same.
+/// Three values of each type: a value, the same value in another form if the type
+/// has one, and a different value. A.3.1 defines when two values are equal.
 pub const ALIKE: [(&str, &str, [&str; 3]); 16] = [
     ("1.0", "string", ["a", "a", "A"]),
     ("1.0", "boolean", ["true", "1", "false"]),
@@ -157,8 +161,9 @@ pub const ALIKE: [(&str, &str, [&str; 3]); 16] = [
     ("2.0", "dnsName", ["a.example", "a.example", "b.example"]),
 ];
 
-/// The questions of A.3.1, A.3.10 and A.3.11 that every type has alike, and
-/// their answers. `ipAddress` and `dnsName` have only the last ones.
+/// Returns the tests of A.3.1, A.3.10, and A.3.11 that are the same for every type,
+/// with their answers. `ipAddress` and `dnsName` only have `one-and-only`,
+/// `bag-size`, and `bag`.
 pub fn alike(one: &str, same: &str, other: &str) -> Vec<(&'static str, Vec<String>, String)> {
     let bag = |texts: &[&str]| format!("bag TYPE {}", texts.join("; ")).trim_end().to_owned();
     let single = |text: &str| format!("TYPE {text}");
@@ -205,7 +210,8 @@ fn every_type_has_its_equality_its_bags_and_its_sets() {
             let name = format!("{version}:{kind}-{function}");
             let arguments: Vec<String> = arguments.iter().map(|text| text.replace("TYPE", kind)).collect();
             let answer = answer.replace("TYPE", kind);
-            // Which of two forms of one value a set keeps is left open.
+            // The specification doesn't say which of two forms of the same value a
+            // set keeps.
             let form = |found: Answer| {
                 let forms = (expected(&format!("{kind} {one}")), expected(&format!("{kind} {same}")));
                 found.map(|values| {
@@ -227,8 +233,9 @@ fn every_type_has_its_equality_its_bags_and_its_sets() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 
-    // With the table, no function of core spec 10.2.8 is left out, but for
-    // the one that is not supported and those that need content (`paths.rs`).
+    // Together with the table, this covers every function of core spec 10.2.8,
+    // except the unsupported `access-permitted` and the functions that need content
+    // (see `paths.rs`, `content.rs`, and `xpath.rs`).
     let mut answers: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     for (name, _, answer) in rows() {
         answers.entry(uri(name)).or_default().insert(answer);
@@ -238,14 +245,15 @@ fn every_type_has_its_equality_its_bags_and_its_sets() {
         let known = asked.contains(function) || answers.contains_key(function);
         assert_eq!(known, !elsewhere.iter().any(|name| function.ends_with(name)), "{function}");
     }
-    // One that is only ever true, or only ever false, says little.
+    // A function that is only tested with one of the answers true and false isn't
+    // tested well.
     for (function, answers) in answers {
         let (yes, no) = (answers.contains("true"), answers.contains("false"));
         assert_eq!(yes, no, "{function} has one of the two answers alone");
     }
 }
 
-/// XML Schema part 2, 3.2.9 and appendix D: a date is of the calendar.
+/// XML Schema part 2, 3.2.9 and appendix D: a date must exist in the calendar.
 #[test]
 fn a_month_has_its_days_and_no_more() {
     let days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -263,9 +271,9 @@ fn a_month_has_its_days_and_no_more() {
     }
 }
 
-/// The escapes of XML Schema part 2, appendix F, productions 24 and 37, and
-/// `\$` of XPath functions 7.6.1. `\p` needs a category, and a digit after a
-/// backslash refers to a group that is not there.
+/// Tests the escapes of XML Schema part 2, appendix F, productions 24 and 37, and
+/// `\$` of XPath functions 7.6.1. `\p` is left out because it needs a category. A
+/// backslash and a digit refer to a group, and this pattern has none.
 #[test]
 fn a_pattern_has_the_escapes_of_xml_schema_alone() {
     let escaped = |character: char| match character {

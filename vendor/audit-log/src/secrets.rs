@@ -1,9 +1,11 @@
-//! Names and values that no setting lets into a record.
+//! Recognizes secrets by the names of members and by the form of values, so that the
+//! privacy filter keeps them out of records.
 
-/// What stands in the place of a secret.
+/// The text that replaces a secret.
 pub(crate) const SECRET: &str = "[secret]";
 
-/// Anywhere in a name, once its case and separators are gone.
+/// Secret if they occur anywhere in a name. The name is compared in lowercase and without
+/// separators.
 const WITHIN: &[&str] = &[
     "accesskey",
     "apikey",
@@ -40,21 +42,25 @@ const WITHIN: &[&str] = &[
     "verificationcode",
 ];
 
-/// The whole name.
+/// Secret if they're the whole name.
 const WHOLE: &[&str] = &["auth", "authorization", "proxyauthorization", "sid"];
 
-/// The whole name or its last word: `smtp_pass`, `userPin`.
+/// Secret if they're the whole name or its last word, such as `smtp_pass` and `userPin`.
 const LAST: &[&str] = &[
     "cvc", "cvv", "jwe", "jws", "jwt", "otp", "pass", "pin", "totp",
 ];
 
-/// The whole name of a member, but not of what a sentence tells: `signature: expired`.
+/// Secret if they're the whole name of a member. They don't count in a sentence, such as `no
+/// session: closed`.
 const MEMBERS: &[&str] = &["seed", "session"];
 
-/// The last word of a member's name, or of one before `=`: `X-Amz-Signature=`.
+/// Secret if they're the last word of a member's name, or of a name before `=`, such as
+/// `X-Amz-Signature=`. They don't count in a sentence, such as `signature: expired`.
 const SIGNATURES: &[&str] = &["sig", "signature"];
 
-/// The last word of a name, which begins after a separator or with a capital.
+/// Returns the last word of a name, without separators after it. A word begins after a separator,
+/// or with a capital letter that doesn't follow another one. Returns the whole name if no word
+/// begins in its last 16 bytes.
 fn last_word(name: &str) -> &str {
     let name = name.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
     let bytes = name.as_bytes();
@@ -63,12 +69,14 @@ fn last_word(name: &str) -> &str {
             || (bytes[*at].is_ascii_uppercase() && !bytes[at - 1].is_ascii_uppercase())
     };
     let start = (1..bytes.len()).rev().take(16).find(begins);
-    // Not in the middle of a character, as an ASCII one is on one side.
+    // The search goes backward from an ASCII character, so the character at `start` is ASCII
+    // too, and the slice doesn't split a character.
     name.get(start.unwrap_or(0)..).unwrap_or(name)
 }
 
-/// Whether a member of this name holds a secret. `client-Secret`,
-/// `clientSecret`, and `urn:example:client_secret` are the same to it.
+/// Returns whether a member with this name holds a secret. For most names, case and separators
+/// don't matter: `client-Secret`, `clientSecret`, and `urn:example:client_secret` are treated the
+/// same. Short words such as `pin` only count as the whole name or its last word.
 pub(crate) fn name(text: &str) -> bool {
     told(text) || signature(text) || MEMBERS.iter().any(|name| text.eq_ignore_ascii_case(name))
 }
@@ -80,9 +88,9 @@ fn signature(text: &str) -> bool {
         .any(|word| last.eq_ignore_ascii_case(word))
 }
 
-/// Whether what stands behind this name is a secret in any text.
+/// Returns whether the value after this name is a secret, in a member as well as in a text.
 fn told(text: &str) -> bool {
-    // Longer than any name that people give, and a bound on the work.
+    // The limit bounds the work, and is longer than any realistic name.
     let plain: String = text
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -97,8 +105,8 @@ fn told(text: &str) -> bool {
             .any(|word| plain == **word || last.eq_ignore_ascii_case(word))
 }
 
-/// The beginnings of keys that their issuers made recognizable, each followed
-/// by at least 16 more characters.
+/// The prefixes with which some issuers mark their keys. At least 16 more characters must
+/// follow.
 const PREFIXES: &[&str] = &[
     "AIza",
     "AKIA",
@@ -144,16 +152,17 @@ fn starts_with_any_case(bytes: &[u8], word: &str) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case(word.as_bytes()))
 }
 
-/// Digits, padding, or a capital inside: not a word of a sentence.
+/// Returns whether the bytes look encoded rather than like a word: they contain a digit,
+/// padding, or a capital letter after the first character.
 fn encoded(run: &[u8]) -> bool {
     run.iter()
         .enumerate()
         .any(|(at, b)| b.is_ascii_digit() || *b == b'=' || (at > 0 && b.is_ascii_uppercase()))
 }
 
-/// Whether a text has a credential in it: a private key, a JSON Web Token, the
-/// value of an `Authorization` header, a key with a known beginning, a URL with a
-/// password, a URL with a signature or an authorization code, or `password=...` and the like.
+/// Returns whether a text contains a credential: a private key, a JSON Web Token, the value
+/// of an `Authorization` header, a key with a known prefix, a URL with a password, a
+/// signature, or an authorization code, or an assignment such as `password=...`.
 pub(crate) fn value(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() < 4 {
@@ -162,8 +171,8 @@ pub(crate) fn value(text: &str) -> bool {
     if text.contains("PRIVATE KEY") && text.contains("-----") {
         return true;
     }
-    // Up to here there's no JSON Web Token, or a text of many beginnings of one would be
-    // searched to its end for each.
+    // No JSON Web Token starts before this position. Without it, a text with many `eyJ` would
+    // be searched to its end for each of them.
     let mut no_token = 0;
     let mut signs = Signs { bytes, at: None };
     for at in 0..bytes.len() {
@@ -186,10 +195,11 @@ pub(crate) fn value(text: &str) -> bool {
     false
 }
 
-/// Finds where the next `@` in a text is, or the end of a URL, whichever comes first.
+/// Finds the next `@` or the end of the URL, whichever comes first.
 struct Signs<'t> {
     bytes: &'t [u8],
-    /// The last one that was found, so that no part is searched twice.
+    /// The last position that was found. It's reused, so that no part of the text is searched
+    /// twice.
     at: Option<usize>,
 }
 
@@ -234,8 +244,9 @@ fn prefixed(rest: &[u8]) -> bool {
         .any(|prefix| rest.starts_with(prefix.as_bytes()) && run(rest).len() >= prefix.len() + 16)
 }
 
-/// `://user:password@host`. A `/` in the password should be written `%2F`, and often
-/// isn't: what follows the first `:` is a password then if it isn't a port.
+/// Matches `://user:password@host`. A `/` in the password should be written `%2F`, but often isn't.
+/// So if the text after the first `:` isn't a port number and an `@` follows later, the text is
+/// taken for a password.
 fn password_in_url(rest: &[u8], at: usize, signs: &mut Signs<'_>) -> bool {
     let start = b"://".len();
     let end = rest[start..]
@@ -257,8 +268,8 @@ fn password_in_url(rest: &[u8], at: usize, signs: &mut Signs<'_>) -> bool {
         && signs.is_at_sign_after(at + end)
 }
 
-/// `name=value`, `name: value`, `"name":"value"`. Not the parts of a URN: a
-/// name after `:` counts only with a space or a quote on either side.
+/// Matches `name=value`, `name: value`, and `"name":"value"`. The parts of a URN don't match: a
+/// name directly between two `:` doesn't count.
 fn assignment(bytes: &[u8], at: usize) -> bool {
     let quote = |b: &u8| b"\"'\\".contains(b);
     let space = |b: &u8| b" \t".contains(b);
@@ -428,8 +439,8 @@ mod tests {
 
     #[test]
     fn a_long_text_is_searched_in_one_pass() {
-        // Up to the limit of a text, and more. Each took minutes when what follows was
-        // searched again at each place.
+        // The texts are longer than any text that the log accepts. The search took minutes
+        // for each of them when it searched the rest of the text again at each position.
         let size = 4 << 20;
         for part in [
             "eyJ",

@@ -1,5 +1,5 @@
-//! Elasticsearch, OTLP, and Splunk, by stand-ins that answer as their documentation
-//! says.
+//! Tests of Elasticsearch, OTLP, and Splunk, with stand-ins that answer as the
+//! documentation of each describes.
 
 use std::fs;
 use std::time::Duration;
@@ -57,7 +57,7 @@ fn elasticsearch_takes_each_document_or_not() {
     let id = lines[1]["event"]["id"].as_str().unwrap();
     assert!(ids[0].strip_prefix(id).is_some_and(|hash| hash.len() == 17));
     assert!(lines[1]["@timestamp"].is_string());
-    // Only the two that were busy.
+    // Only the two documents with the answer "busy" are sent again.
     let again: Vec<Value> = seen[1]
         .body
         .lines()
@@ -70,7 +70,8 @@ fn elasticsearch_takes_each_document_or_not() {
 
 #[test]
 fn elasticsearch_goes_on_without_a_document_that_always_fails() {
-    // Over 503 it isn't refused: the part of the index that it belongs to is away.
+    // After a 503, the document isn't refused, because the part of the index that
+    // it belongs to is unavailable.
     for (status, is_refused) in [(500, true), (403, true), (503, false)] {
         let server = Http::new(None, move |_, request| {
             let documents = request.body.lines().skip(1).step_by(2);
@@ -92,11 +93,11 @@ fn elasticsearch_goes_on_without_a_document_that_always_fails() {
                 let event = crate::common::event(number);
                 log.logger().record(event).unwrap();
             }
-            // And one that tells of the refused one, once there is one.
+            // Once a document is refused, there's also a drop report.
             wait("the others", || {
                 log.status().destinations[0].sent >= 4 + 5 * round
             });
-            // The time until its next attempt.
+            // This is enough time for the next attempt with the document.
             std::thread::sleep(Duration::from_millis(10));
         }
         let status = log.status().destinations.remove(0);
@@ -127,7 +128,7 @@ fn an_answer_that_is_too_long_is_not_read() {
 
 #[test]
 fn elasticsearch_keeps_two_records_with_one_id() {
-    // As a cluster does: a document with an ID that is there is no new one.
+    // A cluster also answers with 409 if a document with the same ID exists.
     let mut there = std::collections::HashSet::new();
     let server = Http::new(None, move |_, request| {
         let lines: Vec<&str> = request.body.lines().collect();
@@ -144,7 +145,7 @@ fn elasticsearch_keeps_two_records_with_one_id() {
     });
     let elastic = Elasticsearch::new(Endpoint::new(server.url("http")));
     let log = start(Destination::elasticsearch(elastic));
-    // An application that takes the ID from its caller.
+    // The application takes the ID from its caller.
     let id = audit_log::RecordId::from_bytes([7; 16]);
     for number in [1, 2] {
         log.logger()
@@ -186,7 +187,7 @@ fn a_page_of_a_proxy_is_no_receipt() {
                 assert_eq!(server.seen().len(), 3, "{body}");
             }
         }
-        // Splunk itself always says that it took them.
+        // Splunk's own answers always say that it took the records.
         let server = Http::new(None, move |number, _| {
             if number == 0 {
                 ok(body)
@@ -289,14 +290,15 @@ fn otlp_as_the_specification_says() {
     let number = json!({"kvlistValue": {"values": [{"key": "number", "value": {"intValue": "1099511627776"}}]}});
     assert_eq!(*details, number);
 
-    // A part was rejected. It isn't sent again, and doesn't count as sent.
+    // The receiver rejected a part of the records, without saying which. They aren't
+    // sent again, and all of them count as refused.
     give(&log, 2);
     wait("the refusal", || log.status().destinations[0].refused == 2);
     log.shutdown(LONG);
     let seen = server.seen();
     let events = |request: &crate::server::Request| request.body.contains("door.lock.open");
     assert_eq!(seen.iter().filter(|request| events(request)).count(), 2);
-    // No file has them, so a record says that they are lost.
+    // The records aren't in any file, so a drop report counts them as lost.
     assert!(seen.last().unwrap().body.contains("audit_log.records.drop"));
 }
 
@@ -309,7 +311,7 @@ fn splunk(server: &Http, folder: &Folder) -> Splunk {
     Splunk::new(Endpoint::new(server.url("http")), folder.path("token"))
 }
 
-/// The events of a request, which stand one after the other.
+/// Returns the events of a request. The sender writes a line break after each.
 fn events(body: &str) -> Vec<Value> {
     serde_json::Deserializer::from_str(body)
         .into_iter()
@@ -394,7 +396,7 @@ fn splunk_without_acknowledgments_and_with_errors() {
     let folder = Folder::new();
     let log = start(Destination::splunk(splunk(&server, &folder)));
     give(&log, 3);
-    // And soon a third, which tells of the refused one.
+    // A third record follows soon, which reports the refused one.
     wait("the rest", || log.status().destinations[0].sent >= 2);
     let status = log.status().destinations.remove(0);
     assert_eq!(
@@ -430,7 +432,7 @@ fn splunk_gets_a_line_as_a_text() {
 
 #[test]
 fn a_huge_answer_is_no_receipt() {
-    // What is short in the answer takes a hundred times as much in memory.
+    // Small values in the answer take a hundred times their length in memory.
     let members = |bytes: usize| format!("[{}0]", "{\"\":0},".repeat(bytes / 7));
     for bytes in [16 << 20, 60 << 10] {
         let page = members(bytes);

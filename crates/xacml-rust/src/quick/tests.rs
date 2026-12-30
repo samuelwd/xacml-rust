@@ -1,5 +1,6 @@
-//! The quick reader, held to the whole one: what it takes, that one must read
-//! as the same request. What it leaves is read by that one anyway.
+//! Compares the quick reader with the whole reader. If the quick reader accepts
+//! a document, the whole reader must return the same request. All other
+//! documents are read by the whole reader anyway.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,12 +12,12 @@ use crate::xml::escape;
 
 const SEED: u64 = 20_261_223;
 
-/// Whether the quick reader took it.
+/// Returns whether the quick reader accepted the document.
 fn compare(text: &str, limits: &Limits, case: &dyn Fn() -> String) -> bool {
     let Some(quick) = read(text, limits, &*OWN_TYPES) else { return false };
     let whole = request::read(text, limits, &*OWN_TYPES);
     let whole = whole.unwrap_or_else(|error| panic!("{}: taken, but refused with {error}\n{text}", case()));
-    // As text, since a NaN does not equal itself.
+    // The debug output is compared, because a NaN isn't equal to itself.
     assert_eq!(format!("{quick:?}"), format!("{whole:?}"), "{}\n{text}", case());
     true
 }
@@ -36,7 +37,8 @@ fn requests(folder: &Path, out: &mut Vec<(PathBuf, String)>) {
     }
 }
 
-/// Our own cases, and OASIS's when `XACML_SUITE` names them.
+/// Returns this project's own test cases, and OASIS's if `XACML_SUITE` has
+/// their path.
 fn documents() -> Vec<(PathBuf, String)> {
     let mut found = Vec::new();
     requests(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/own")), &mut found);
@@ -56,7 +58,7 @@ fn the_suites_requests_are_read_alike() {
     assert!(taken * 2 > documents.len());
 }
 
-/// Pieces that change what a document is, or nearly do.
+/// Pieces of text that change the meaning of a document, or nearly do.
 const PIECES: [&str; 58] = [
     "<",
     ">",
@@ -126,7 +128,7 @@ fn place(random: &mut Random, text: &str) -> usize {
     at
 }
 
-/// Puts something in, takes something out, or copies a part elsewhere.
+/// Inserts a piece, removes a part, or copies a part to another place.
 fn change(random: &mut Random, text: &str) -> String {
     let (one, other) = (place(random, text), place(random, text));
     let near = text[one..].char_indices().map(|(at, _)| one + at).nth(1 + random.below(30)).unwrap_or(text.len());
@@ -134,20 +136,21 @@ fn change(random: &mut Random, text: &str) -> String {
         0 | 1 => format!("{}{}{}", &text[..one], random.pick(&PIECES), &text[one..]),
         2 => format!("{}{}", &text[..one], &text[near..]),
         3 => format!("{}{}{}", &text[..other], &text[one..near], &text[other..]),
-        // Where such a change is likeliest to matter: at a quote or bracket.
+        // At a quote or a bracket, where a change most likely has an effect.
         4 => {
             let marks: Vec<usize> = text.match_indices(['<', '>', '"', '=', ' ']).map(|(at, _)| at).collect();
             let at = marks.get(random.below(marks.len().max(1))).copied().unwrap_or(0) + random.below(2);
             format!("{}{}{}", &text[..at.min(text.len())], random.pick(&PIECES), &text[at.min(text.len())..])
         }
-        // From one tag to one soon after it, so an element may go as a whole.
+        // From one tag to another one soon after it, so that a whole element
+        // can be removed.
         5 => {
             let tags: Vec<usize> = text.match_indices('<').map(|(at, _)| at).collect();
             let from = random.below(tags.len().max(1));
             let to = tags.get(from + 1 + random.below(3)).copied().unwrap_or(text.len());
             format!("{}{}", &text[..tags.get(from).copied().unwrap_or(0)], &text[to..])
         }
-        // An element or attribute twice.
+        // Duplicates the text between two delimiters, such as an attribute.
         _ => {
             let from = text[..one].rfind(['<', ' ']).unwrap_or(0);
             let to = text[one..].find(['>', ' ']).map_or(text.len(), |at| one + at);
@@ -156,8 +159,9 @@ fn change(random: &mut Random, text: &str) -> String {
     }
 }
 
-/// A document as other programs write them: with a prefix or none, on one
-/// line or many, either quote, in any order.
+/// Returns a document in one of the forms that other programs write: with or
+/// without a prefix, on one or many lines, with either kind of quotes, and with
+/// attributes in either order.
 fn document(random: &mut Random) -> String {
     let prefix = random.pick(&["", "", "xacml:", "p:", "ns2:", "_x-0.b:", "xmlx:"]);
     let (space, quote) = (random.pick(&["", "\n  ", "\r\n\t", " "]), random.pick(&["\"", "\"", "'"]));
@@ -209,8 +213,10 @@ fn document(random: &mut Random) -> String {
     out + &format!("</{prefix}Request>{}", random.pick(&["", "\n"]))
 }
 
-/// The document with a prefix on each element, when its namespace is the usual
-/// default one.
+/// Returns the document with a prefix on each element. Returns `None` unless
+/// XACML's namespace is its only declaration and the default one, and also if
+/// the document has an XML declaration, a comment, or anything else that starts
+/// with `<!` or `<?`.
 fn prefixed(text: &str) -> Option<String> {
     let default = format!("xmlns=\"{XACML}\"");
     let is_plain = text.matches("xmlns").count() == 1 && !text.contains("<!") && !text.contains("<?");
@@ -220,8 +226,8 @@ fn prefixed(text: &str) -> Option<String> {
     })
 }
 
-/// A name is as XML has it, and one that is not is refused by the whole
-/// reader.
+/// Tests prefixes that are valid and invalid XML names. The whole reader
+/// refuses the invalid ones.
 #[test]
 fn a_prefix_may_be_any_name() {
     let mut random = Random(SEED);
@@ -256,7 +262,8 @@ fn made_requests_are_read_alike() {
 fn changed_requests_are_read_alike() {
     let mut random = Random(SEED);
     let mut documents = documents();
-    // Each also with a prefix on every element, as many programs write it.
+    // Each document that `prefixed` can change is also tested with a prefix on
+    // every element, as many programs write it.
     let prefixed = documents.iter().filter_map(|(path, text)| Some((path.clone(), prefixed(text)?)));
     let prefixed: Vec<_> = prefixed.collect();
     documents.extend(prefixed);
@@ -275,7 +282,9 @@ fn changed_requests_are_read_alike() {
     assert!(taken > 3000, "{taken}");
 }
 
-/// At each limit the two agree on which side of it a document is.
+/// Tests that both readers have the same limits for nodes, bytes, and the
+/// length of a namespace. For the other limits, tests that the quick reader
+/// never accepts a document that the whole reader refuses.
 #[test]
 fn limits_are_the_same() {
     let mut random = Random(SEED);
@@ -293,7 +302,7 @@ fn limits_are_the_same() {
             let (quick, whole) = allowed(&Limits { nodes, ..whole });
             assert_eq!(quick, whole, "{nodes} nodes, {}\n{text}", case());
         }
-        // The longest name of a namespace, which is no field of the limits.
+        // The maximum length of a namespace isn't a field of `Limits`.
         for (length, may_be) in [(LONGEST_NAMESPACE, true), (LONGEST_NAMESPACE + 1, false)] {
             let other = format!(" xmlns:other=\"{}\" ReturnPolicyIdList", "u".repeat(length));
             let text = text.replacen(" ReturnPolicyIdList", &other, 1);
@@ -322,8 +331,8 @@ fn limits_are_the_same() {
     }
 }
 
-/// Every position and kind of ending, beside and within the eight bytes that
-/// are looked at together.
+/// Tests every position and every ending byte, inside and outside the eight
+/// bytes that are checked together.
 #[test]
 fn plain_text_ends_where_it_should() {
     for length in 0..40 {
@@ -331,7 +340,8 @@ fn plain_text_ends_where_it_should() {
             for filler in [b'a', b' ', 0x80, 0xFF, b'=', b'%', b';', b'!'] {
                 let mut text = vec![filler; 40];
                 text[length] = end;
-                // Another ending after it must not be taken for the first.
+                // A second ending after the first one must not be found
+                // instead.
                 text.push(b'<');
                 let ends = |byte: &u8| *byte < 0x20 || b"<>&".contains(byte);
                 let expected = text.iter().position(ends);

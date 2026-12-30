@@ -1,13 +1,13 @@
-//! Functions and data types of the program's own (core spec 8.1 and A.3.17).
+//! Custom functions and data types (core spec 8.1 and A.3.17).
 //!
-//! A data type is told apart by the Rust type of its values. What the compiler
-//! wrote down of each stands in a table of the whole program, and a [`DataType`]
-//! has its place there: a small number, so that it is `Copy` and the built-in
-//! types, which every step of an evaluation hands on, are as cheap as they would
-//! be alone. The table has one entry for each Rust type, so nothing that a policy
-//! or a request says makes it longer. That is why the identifiers of a type are
-//! constants. A function is known to the policies by its place in the list of one
-//! PDP.
+//! A custom data type is identified by the Rust type of its values. One table
+//! for the whole program has the constants and the parser of each type, and a
+//! [`DataType`] contains the index into this table. The index is a small
+//! number, so `DataType` stays `Copy`, and custom types don't slow down the
+//! built-in types, which every step of an evaluation passes on. The table has
+//! one entry for each Rust type, so a policy or a request can't make it grow.
+//! This is why the identifiers of a type are constants. A custom function is
+//! identified by its index in the list of one PDP.
 
 use std::any::{Any, TypeId};
 use std::cmp::Ordering;
@@ -113,7 +113,8 @@ pub trait CustomDataType: PartialEq + fmt::Display + Send + Sync + Sized + 'stat
 
 /// Identifies a [`CustomDataType`] in [`DataType::Custom`].
 ///
-/// Get one with [`DataType::of`]. The order is that of the identifiers.
+/// Get one with [`DataType::of`]. Types sort by identifier, with Rust
+/// `TypeId` breaking ties.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CustomType(u16);
 
@@ -124,8 +125,8 @@ struct Facts {
     parse: fn(CustomType, &str) -> Result<Value, InvalidValue>,
 }
 
-/// So many places of the table, and the rest of them. A place is filled once,
-/// and in order, so to read one takes no lock.
+/// A block of entries of the table, and the next block. Each entry is set only
+/// once, and entries are set in order, so reading one needs no lock.
 struct Places {
     facts: [OnceLock<&'static Facts>; Places::EACH],
     rest: OnceLock<Box<Places>>,
@@ -140,9 +141,10 @@ impl Places {
         Places { facts: [const { OnceLock::new() }; Places::EACH], rest: OnceLock::new() }
     }
 
-    /// The place of these facts: that of the same Rust type, or else the first
-    /// free one, which they take. All who look go the same way, so two threads
-    /// find or take one place.
+    /// Returns the index of the entry for the same Rust type. If there is none,
+    /// sets the first free entry to `facts` and returns its index. All threads
+    /// go through the entries in the same order, so two threads get the same
+    /// index for the same type.
     fn place(&'static self, facts: &'static Facts) -> usize {
         let (mut places, mut before) = (self, 0);
         loop {
@@ -199,9 +201,8 @@ impl CustomType {
     }
 }
 
-// The number depends on which type was asked for first, which may differ from
-// run to run. So nothing that can be seen comes from it: not the order, not a
-// hash, and not the text.
+// The index depends on which type was used first, which can differ between
+// runs. So the order, the hash, and the debug text don't use the index.
 impl Hash for CustomType {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.facts().rust.hash(state);
@@ -234,14 +235,15 @@ impl fmt::Debug for CustomType {
 #[derive(Clone)]
 pub struct CustomValue(Arc<dyn Erased>);
 
-/// A value, its type, and the length of the text that it was read from.
+/// A value, its type, and the length of the text that it was parsed from. The
+/// length is 0 if the value was created in Rust.
 struct Held<T> {
     value: T,
     data: CustomType,
     length: usize,
 }
 
-/// What this library asks of a value whose Rust type it does not know.
+/// The operations on a value whose Rust type isn't known at compile time.
 trait Erased: Send + Sync {
     fn data_type(&self) -> CustomType;
     fn value(&self) -> &dyn Any;
@@ -272,8 +274,9 @@ impl<T: CustomDataType> Erased for Held<T> {
     }
 }
 
-/// The three that evaluating calls are not inlined: whatever does so with a value
-/// of any type, for each pair of two long bags, would be larger and slower.
+/// The three methods that evaluation uses are never inlined. Inlining them
+/// would make every function that handles values of any type larger and slower,
+/// including those that run for each pair of values of two long bags.
 impl CustomValue {
     pub(crate) fn new<T: CustomDataType>(value: T) -> Self {
         CustomValue(Arc::new(Held { value, data: CustomType::of::<T>(), length: 0 }))
@@ -288,7 +291,8 @@ impl CustomValue {
         self.0.data_type()
     }
 
-    /// The type's `equal`; false for two types.
+    /// Compares the values with the `equal` function of their type. Returns
+    /// `false` if the types differ.
     #[inline(never)]
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.0.same(other.0.value())
@@ -441,8 +445,9 @@ pub trait CustomFunction: Send + Sync {
 
 /// The arguments of a [`CustomFunction`], counting from 0.
 ///
-/// Each method returns an error if the argument has another type. That doesn't
-/// happen if it matches [`CustomFunction::parameters`].
+/// Each method returns an error if there is no argument with this number, or if
+/// it has another type. That doesn't happen if the call matches
+/// [`CustomFunction::parameters`].
 #[derive(Debug, Clone, Copy)]
 pub struct Arguments<'a>(pub(crate) &'a [Argument<'a>]);
 
@@ -519,7 +524,8 @@ impl<'a> Arguments<'a> {
     }
 }
 
-/// A function of the program's own, with what it said of itself once.
+/// A custom function. Its identifier, parameters, and result type are read once
+/// and kept.
 pub(crate) struct Registered {
     pub function: Arc<dyn CustomFunction>,
     pub identifier: String,
@@ -528,22 +534,23 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
-    /// Whether it may stand where XACML asks for a function of single values.
+    /// Returns whether all parameters and the result are single values. XACML
+    /// allows only such functions in a `<Match>` or a `<Function>` element.
     pub fn is_of_single_values(&self) -> bool {
         !self.result.bag && self.parameters.iter().all(|one| !one.bag)
     }
 }
 
-/// What one PDP has beside the functions and data types of XACML.
+/// The custom functions and data types of one PDP.
 #[derive(Default)]
 pub(crate) struct Extensions {
     pub types: Vec<CustomType>,
     pub functions: Vec<Registered>,
-    /// The functions above, and those of each type.
+    /// The custom functions, and the functions of each custom data type.
     by_identifier: HashMap<String, Function>,
 }
 
-/// The type with this identifier, built in or one of these.
+/// Returns the type with this identifier: a built-in type or one of `types`.
 pub(crate) fn find_type(types: &[CustomType], uri: &str) -> Option<DataType> {
     DataType::from_uri(uri).or_else(|| {
         let found = types.iter().find(|known| known.identifier() == uri);
@@ -555,19 +562,22 @@ fn refused(message: String) -> LoadError {
     LoadError::new(LoadErrorKind::Extension, message)
 }
 
-/// Whether it is a URI with a scheme. Without one it could be a short name of
-/// the JSON Profile (3.3.1), which stands for another type there.
+/// Returns whether the text has a colon, and no white space or control
+/// characters. A text without a colon could be a short type name of the JSON
+/// Profile (3.3.1), which means another type there. The scheme of the URI isn't
+/// checked.
 fn is_identifier(text: &str) -> bool {
     text.contains(':') && !text.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
-/// What every identifier of XACML and its profiles begins with. One that means
-/// nothing to this release may be a function of theirs that it doesn't have.
+/// The prefix of the identifiers that XACML and its profiles define. An
+/// identifier with this prefix that this release doesn't support can still be
+/// defined by one of them.
 const OF_XACML: &str = "urn:oasis:names:tc:xacml:";
 
 impl Extensions {
-    /// No identifier may have two meanings: which of them a policy has in mind
-    /// could not be told.
+    /// Fails if an identifier has two definitions, because a policy that uses
+    /// it would be ambiguous.
     pub fn new(types: &[CustomType], functions: &[Arc<dyn CustomFunction>]) -> Result<Self, LoadError> {
         let mut all = Extensions::default();
         for &one in types {
@@ -629,12 +639,12 @@ impl Extensions {
         Ok(())
     }
 
-    /// The function with this identifier, built in or not.
+    /// Returns the function with this identifier, built-in or custom.
     pub fn function(&self, uri: &str) -> Option<Function> {
         Function::from_uri(uri).or_else(|| self.by_identifier.get(uri).copied())
     }
 
-    /// As [`Function::signature`], for any function.
+    /// Like [`Function::signature`], but also works for custom functions.
     pub fn signature(&self, function: Function) -> Option<(Parameters, Type)> {
         match function {
             Function::Custom(at) => {
@@ -653,7 +663,7 @@ mod tests {
 
     use super::*;
 
-    /// A Rust type for each number.
+    /// A family of types: each number `N` gives a different Rust type.
     #[derive(PartialEq)]
     struct Numbered<const N: usize>;
 
@@ -664,7 +674,7 @@ mod tests {
     }
 
     impl<const N: usize> CustomDataType for Numbered<N> {
-        // Each identifier is that of three types or more.
+        // At least three types share each identifier.
         const IDENTIFIER: &'static str = {
             let letters = "urn:z urn:y urn:x urn:w urn:v urn:u urn:t urn:s urn:r urn:q urn:p urn:o urn:n ";
             letters.split_at(6 * (N % 13)).1.split_at(5).0
@@ -698,13 +708,14 @@ mod tests {
 
     #[test]
     fn the_order_and_the_text_are_those_of_the_identifiers() {
-        // The first has the last identifier.
+        // The first type has the identifier that sorts last.
         let mut types = all();
         types.sort();
         let names: Vec<&str> = types.iter().map(|one| one.identifier()).collect();
         assert!(names.is_sorted() && names[0] == "urn:n");
         assert_eq!(format!("{:?}", DataType::Custom(types[0])), r#"Custom("urn:n")"#);
-        // Two of one identifier are still two, in one order.
+        // Two types with the same identifier are still different types, and
+        // their order is always the same.
         assert!(types[0] != types[1] && types[0] < types[1] && types[0].facts().rust < types[1].facts().rust);
     }
 }

@@ -1,4 +1,4 @@
-//! Policies that change while the server runs.
+//! Tests files that change while the server runs.
 
 use std::fs::{Permissions, create_dir, remove_file, rename, set_permissions, write};
 use std::io::Write as _;
@@ -10,7 +10,7 @@ use crate::support::{
     Server, XML, connect, exchange, folder, folder_with, is, message, permits, policy, until, with_string,
 };
 
-/// Ends the threads that go on until then, also when their test fails.
+/// Sets the flag when dropped, so that the threads of a test end even if the test fails.
 struct Ends<'t>(&'t AtomicBool);
 
 impl Drop for Ends<'_> {
@@ -39,14 +39,15 @@ fn the_endpoint_and_the_signal_reload() {
     until("the new policy", || is(&server.decide(&body).body, "Permit", "ok").then_some(()));
 }
 
-/// A page in a browser on the same machine can post to the loopback address.
+/// A web page in a browser on the same machine can send a POST to the loopback address.
 #[test]
 fn a_web_page_cannot_reload() {
     let server = Server::start(&folder_with(&permits()), &[]);
     assert_eq!(server.ask(server.admin, "POST", "/reload", &[("Origin", "https://example.com")]).status, 403);
 }
 
-/// A reload needs no body, and one that doesn't come keeps nobody out.
+/// A reload needs no body, so connections that announce a body and don't send it don't
+/// block the admin listener.
 #[test]
 fn requests_without_their_body_do_not_hold_the_admin_listener() {
     let server = Server::start(&folder_with(&permits()), &[]);
@@ -89,11 +90,12 @@ fn a_failed_reload_keeps_the_policies_and_is_reported() {
         server
             .wait_for_log(&format!("ERROR reload failed, and what was in use stays part=\"policies\" reason={reason}"));
         assert!(!server.log().contains(secret));
-        // It still decides, so it's ready.
+        // The server still makes decisions, so it's ready.
         let answer = ready(server.admin);
         assert_eq!(answer.status, 200);
         assert!(answer.body.contains("\"last_reload\":\"failed\",\"last_reload_failed_at\":"), "{}", answer.body);
-        // Who may only ask doesn't learn that something new may not hold yet.
+        // Clients of the listener for decisions don't learn that a new policy may not be
+        // in effect yet.
         let answer = ready(server.address);
         assert_eq!((answer.status, answer.body.as_str()), (200, "{\"status\":\"ready\"}\n"));
         assert!(is(&server.decide(&with_string("a", false)).body, "Permit", "ok"));
@@ -107,7 +109,7 @@ fn a_failed_reload_keeps_the_policies_and_is_reported() {
     assert!(is(&server.decide(&with_string("a", false)).body, "Deny", "ok"));
 }
 
-/// A volume of Kubernetes: the files are links through `..data`, which is moved
+/// Files as in a Kubernetes volume: links through `..data`, which is replaced with a link
 /// to another folder.
 #[test]
 fn a_change_is_noticed_if_the_settings_ask_for_it() {
@@ -132,13 +134,13 @@ fn a_change_is_noticed_if_the_settings_ask_for_it() {
     assert!(decides(&server, "Deny"));
     publish("..4", &permits());
     until("the next policy", || decides(&server, "Permit").then_some(()));
-    // Nothing is loaded without a change, but after a failure.
+    // Nothing is loaded without a change, except after a failure.
     assert_eq!(server.metric("xacml_last_load_failed{part=\"policies\"}"), 0);
     assert_eq!(server.log().matches("policies loaded").count(), 3);
     assert_eq!(still.log().matches("policies loaded").count(), 1);
 }
 
-/// A token that is taken out isn't valid any longer, without anybody asking for a reload.
+/// A removed token becomes invalid without a request to reload.
 #[test]
 fn a_revoked_token_is_noticed() {
     let (stolen, good) = ("0123456789abcdef0123456789abcdef", "1123456789abcdef0123456789abcdef");
@@ -154,11 +156,12 @@ fn a_revoked_token_is_noticed() {
     write(&tokens, format!("app {good}")).expect("a file");
     until("the new tokens", || (status(stolen) == 401).then_some(()));
     assert_eq!(status(good), 200);
-    // The other parts have no change.
+    // The other parts haven't changed, so they aren't loaded again.
     assert_eq!(server.log().matches("policies loaded").count(), 1);
 }
 
-/// The folder of the policies and the token file can have different writers.
+/// The policy folder and the token file can have different writers, so an error in one
+/// must not affect the other.
 #[test]
 fn a_wrong_policy_does_not_keep_a_revoked_token() {
     let (stolen, good) = ("0123456789abcdef0123456789abcdef", "1123456789abcdef0123456789abcdef");
@@ -184,7 +187,7 @@ fn a_wrong_policy_does_not_keep_a_revoked_token() {
     assert!(policies_state.contains("\"last_reload\":\"failed\""), "{ready}");
     let failed = |part: &str| server.metric(&format!("xacml_last_load_failed{{part=\"{part}\"}}"));
     assert_eq!((failed("tokens"), failed("policies")), (0, 1));
-    // The other way round.
+    // The reverse case: the policies are valid, and the token file isn't.
     remove_file(policies.join("typo.xmll")).expect("the file");
     write(policies.join("root.xml"), denies()).expect("a file");
     write(&tokens, "app").expect("a file");
@@ -194,7 +197,8 @@ fn a_wrong_policy_does_not_keep_a_revoked_token() {
     assert_eq!((failed("tokens"), failed("policies")), (1, 0));
 }
 
-/// Whoever may write a file that isn't a policy can't hold off a new `Deny`.
+/// Someone who keeps changing one file can't prevent a new `Deny` in another file from taking
+/// effect.
 #[test]
 fn files_that_never_rest_are_loaded_too() {
     let policies = folder_with(&permits());
@@ -211,7 +215,8 @@ fn files_that_never_rest_are_loaded_too() {
                 if is_over.load(Ordering::Relaxed) {
                     break;
                 }
-                // Names with a dot, and a folder's time, are no change.
+                // Files whose names start with a dot, and the time of the folder, don't
+                // count as changes.
                 write(policies.join(".note"), "").expect("a file");
                 remove_file(policies.join(".note")).expect("the file");
                 let text = permits().replace("\"permits\"", "\"note\"") + &" ".repeat(round % 97);
@@ -242,25 +247,25 @@ fn a_dot_file_is_no_change() {
         write(policies.join("root.xml"), denies()).expect("a file");
         until("the new policy", || is(&server.decide(&with_string("a", false)).body, "Deny", "ok").then_some(()));
     });
-    // As soon as two looks saw the same.
+    // The policy is loaded as soon as two checks in a row find the same state.
     assert!(!server.log().contains("keep changing"), "{}", server.log());
 }
 
-/// Such as a network folder that isn't there for a moment.
+/// For example, a network folder can be unavailable for a moment.
 #[test]
 fn a_failed_load_is_tried_again_without_a_change() {
     let policies = folder_with(&permits());
     let server = Server::start(&policies, &["--watch-interval", "1"]);
     let root = policies.join("root.xml");
     write(&root, denies()).expect("a file");
-    // Its mode is no part of what is compared.
+    // The mode of a file isn't compared, so restoring it doesn't count as a change.
     set_permissions(&root, Permissions::from_mode(0o000)).expect("a mode");
     until("the failure", || server.log().contains("reload failed").then_some(()));
     set_permissions(&root, Permissions::from_mode(0o600)).expect("a mode");
     until("the new policy", || is(&server.decide(&with_string("a", false)).body, "Deny", "ok").then_some(()));
 }
 
-/// Each request has a decision of the old policies or the new ones.
+/// Each request gets a decision from either the old or the new policies.
 #[test]
 fn no_request_fails_during_reloads() {
     let folder = folder_with(&permits());
@@ -299,8 +304,8 @@ fn no_request_fails_during_reloads() {
     });
 }
 
-/// The certificate file is a pipe that nobody writes to. A load that opens it as a
-/// file never ends.
+/// The certificate, key, or CA file is replaced with a named pipe that nobody writes to.
+/// A load that opens the pipe like a regular file never ends.
 #[test]
 fn a_file_that_hangs_does_not_keep_a_revoked_token() {
     let (stolen, good) = ("0123456789abcdef0123456789abcdef", "1123456789abcdef0123456789abcdef");

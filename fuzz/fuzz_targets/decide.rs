@@ -1,10 +1,11 @@
 //! Loads the input as a policy, a zero byte, and a request, and decides twice.
 //!
-//! The target fails if the library panics or overflows the stack, if one of the
-//! quick ways gives another answer than the plain one, if the response isn't
-//! XML, if a policy without a Permit rule permits, if a combined decision is a
-//! Permit that not every decision is, or if an attribute of another namespace is
-//! taken for XACML's own. `fuzz/README.md` says how to run it.
+//! The target fails if the library panics or overflows the stack, or if an
+//! optimization gives a different answer than the plain evaluation. It also fails
+//! if the response isn't XML, if a `deny-unless-permit` policy without rules permits,
+//! if a combined decision is a Permit although one of the decisions isn't, or if an
+//! attribute in another namespace is read as XACML's own. `fuzz/README.md`
+//! describes how to run it.
 
 #![no_main]
 
@@ -22,18 +23,18 @@ static NEVER: LazyLock<Pdp> = LazyLock::new(|| {
     Pdp::builder().root(policy).budget(BUDGET).build().expect("the policy loads")
 });
 
-/// All of an answer but its steps, which depend on the way. That a way ran
-/// out of them is no answer.
+/// Returns all of an answer except its steps, which differ between the ways to load
+/// a policy. Returns `None` if the budget was exceeded.
 fn answer(response: Result<Response, BudgetExceeded>) -> Option<String> {
     let mut response = response.ok()?;
     response.results.iter_mut().for_each(|result| result.steps = 0);
     Some(format!("{:?}", response.results))
 }
 
-/// Adds an attribute of another namespace, with a name of XACML's, somewhere in
-/// the policy and in the request. Each must then be refused, or mean the same.
+/// Adds an attribute that has a XACML name and another namespace to the policy and
+/// to the request. Each of them must then be refused or mean the same as before.
 fn foreign_attributes_change_nothing(policy: &str, xml: &str) {
-    // Which attribute, and where, goes by the input (FNV-1a).
+    // A hash of the input (FNV-1a) selects the attribute and its place.
     let choice = policy.bytes().chain(xml.bytes());
     let choice =
         choice.fold(0xcbf2_9ce4_8422_2325, |sum: u64, byte| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
@@ -57,8 +58,8 @@ fn foreign_attributes_change_nothing(policy: &str, xml: &str) {
     }
 }
 
-/// One Permit for several decisions is given only when each of them is a Permit
-/// with nothing to fulfil (Multiple Decision Profile, section 4).
+/// A combined decision is a Permit exactly if every decision is a Permit without
+/// obligations or advice (Multiple Decision Profile, section 4).
 fn a_combined_permit_is_for_all(pdp: &Pdp, request: &Request) {
     let mut request = request.clone();
     let [one, each] = [true, false].map(|combined| {
@@ -84,8 +85,9 @@ libfuzzer_sys::fuzz_target!(|input: &str| {
     assert_eq!(format!("{request:?}"), format!("{whole:?}"), "the quick reader and the whole one");
     let request = request.unwrap_or_default();
 
-    // No index over the policies, one wherever it can be, and as by default;
-    // each with bags that are only read through, and with quick searches.
+    // No index over the policies, an index wherever possible, and the default
+    // setting. The first two are combined with bags that are only searched from
+    // start to end, and with fast searches.
     let mut plain: Option<String> = None;
     for (index_from, plain_bags) in
         [(Some(usize::MAX), true), (Some(usize::MAX), false), (Some(1), true), (Some(1), false), (None, false)]
@@ -109,7 +111,8 @@ libfuzzer_sys::fuzz_target!(|input: &str| {
             roxmltree::Document::parse(&written).expect("the response is XML");
         }
         let once = answer(response);
-        // What one evaluation keeps for the next changes nothing.
+        // Data that an evaluation keeps for the next one must not change the
+        // result.
         let again = answer(pdp.respond(&request));
         assert_eq!(once, again);
         if let (Some(plain), Some(once)) = (&plain, &once) {

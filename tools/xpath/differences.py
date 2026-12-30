@@ -3,12 +3,14 @@
 Usage:
   python3 differences.py <1 or 2> < cases
 
-XPATH_OWN and XPATH_SAXON are the commands that read cases and write them with the
-answers of this engine and of Saxon. libxml2 is asked too for XPath 1.0.
+The environment variables XPATH_OWN and XPATH_SAXON are the commands that read cases
+and write them with the answers of this engine and of Saxon. For XPath 1.0, the
+program also gets libxml2's answers.
 
-Each expression is made smaller for as long as the engines differ in the same way.
-What is left has one cause, and its operands are evaluated by themselves to see
-which. A difference that fits no cause is printed and is a failure.
+If this engine and Saxon differ, the program makes the expression smaller for as long
+as it finds a shorter one with the same difference. It then evaluates the operands
+separately to find the cause. It prints examples of the differences without a known
+cause, and exits with 1 if there is one between this engine and Saxon.
 """
 
 import collections
@@ -31,7 +33,8 @@ OPERATORS = [
 
 
 class Node:
-    """A part of an expression: its kind, where it stands, and the parts in it."""
+    """A part of an expression: its kind, its start and end in the text, the parts in it, and
+    the name of its operator, function, or node test."""
 
     def __init__(self, kind, start, end, parts, name=""):
         self.kind, self.start, self.end, self.parts, self.name = kind, start, end, parts, name
@@ -172,7 +175,8 @@ def within(node):
 
 
 def smaller(text, version):
-    """Expressions like this one with less in them, the shortest first."""
+    """Returns shorter variants of an expression, the shortest first. In each, one part is
+    removed, or replaced by a part of itself or by a simple expression."""
     root, found = parse(text), set()
     atoms = ["1", "'x'", "a", "true()", ".", "//a", "'1'", *(["()", "(1, 2)"] if version == "2" else [])]
 
@@ -208,7 +212,7 @@ def smaller(text, version):
 
 
 def lines_of(text):
-    """The cases of a text, each with its document."""
+    """Yields the document and the fields of each case in the text."""
     xml = ""
     for line in text.splitlines():
         if line.startswith("D\t"):
@@ -218,7 +222,8 @@ def lines_of(text):
 
 
 def ask(version, wanted):
-    """What each engine answers to (document, context node, expression)."""
+    """Returns the answers to each case, which is (document, context node, expression): that
+    of this engine, that of Saxon, and for XPath 1.0 that of libxml2."""
     documents = {}
     for xml, context, text in wanted:
         documents.setdefault(xml, {})[context, text] = None
@@ -242,7 +247,9 @@ def ask(version, wanted):
 
 
 def alike(answer):
-    """An answer without what engines may write in different ways."""
+    """Returns an answer in a normalized form for comparison. Leaves out the messages of
+    errors, the digits of a decimal after the 15th decimal place, and the difference between
+    the types integer and decimal."""
     if answer[0] in "!?":
         return answer[0]
 
@@ -259,7 +266,9 @@ def alike(answer):
 
 
 def difference(answers):
-    """In which way this engine differs from Saxon, if it does."""
+    """Returns how this engine differs from Saxon, or `None` if they agree. The result has
+    this engine's error or "value", Saxon's error or "value", and a list that says whether
+    libxml2 agrees with this engine. The list is empty if libxml2 wasn't asked."""
     own, saxon = answers[:2]
     if alike(own) == alike(saxon):
         return None
@@ -268,7 +277,8 @@ def difference(answers):
 
 
 def reduce(version, found):
-    """The smallest expressions that differ in the same way as these."""
+    """Returns the smallest cases found that differ in the same way as the given ones, and
+    the answers to all cases that were asked."""
     now, known, ended = list(found), dict(found), set()
     ways = [difference(found[case]) for case in now]
     while len(ended) < len(now):
@@ -315,11 +325,12 @@ NO_ANSWER = "no answer from the engine"
 
 
 class Asks(Exception):
-    """An answer that is not there yet."""
+    """Raised when a cause depends on a case that the engines haven't answered yet."""
 
 
 class Values:
-    """What the parts of an expression are by themselves, from a node."""
+    """The answers of this engine and Saxon to the parts of an expression, each evaluated
+    separately from the same context node."""
 
     def __init__(self, known, xml, context):
         self.known, self.xml, self.context = known, xml, context
@@ -345,7 +356,8 @@ class Values:
 
 
 def are_near(own, saxon):
-    """Whether two numbers are the same but for the last of many digits."""
+    """Returns whether two answers are written differently, but their numbers differ by at most
+    1e-15 of the first."""
     try:
         first, second = float(own.split()[1]), float(saxon.split()[1])
     except (IndexError, ValueError):
@@ -390,7 +402,7 @@ def cause_1(text, value):
 
 
 def reached(text, node, value):
-    """Why this engine has a value where Saxon has an error."""
+    """Returns the cause if this engine has a value and Saxon has an error, or `None` if it's unknown."""
     begun = [(text[node.start:part.start], part.parts) for part in node.parts if part.kind == "predicate"]
     if node.kind == "path":
         for index, step in enumerate(node.parts):
@@ -414,8 +426,9 @@ def reached(text, node, value):
         return NOTHING
     if node.name in GENERAL and value.own(text[node.start:node.end]) == "b true":
         return PAIRS
-    # What is evaluated for each node that was found. An engine need not say of a
-    # part what it says of the whole.
+    # These parts are evaluated for each node that was found. The engines can agree
+    # on a part even if they differ on the whole, so the second attempt includes
+    # every part.
     found = [
         (inner, value.at(at)) for before, parts in begun for inner in parts
         for at in value.own(before).split()[1:] if value.own(before)[0] == "x"
@@ -428,7 +441,7 @@ def reached(text, node, value):
 
 
 def raised(text, node, value):
-    """Why this engine has an error where Saxon has a value."""
+    """Returns the cause if this engine has an error and Saxon has a value, or `None` if it's unknown."""
     whole = operands(node)
     failed = [part for part in whole if value.own(text[part.start:part.end])[0] == "!"]
     for part in failed:
@@ -471,7 +484,8 @@ def cause_2(text, value):
 
 
 def causes_of(version, reduced, known):
-    """The cause of each, once what it takes to tell has been asked."""
+    """Returns the cause of each reduced case, or `None` if it's unknown. Asks the engines for
+    the parts of the expressions that are needed to find it."""
     found, find = [None] * len(reduced), cause_1 if version == "1" else cause_2
     left = list(range(len(reduced)))
     while left:

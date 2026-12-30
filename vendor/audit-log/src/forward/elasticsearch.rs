@@ -11,13 +11,12 @@ use crate::event::to_hex;
 use crate::primitives::sha256;
 use crate::{Delivery, Fate, Format, Item, Service, Transport, Trouble};
 
-/// An Elasticsearch data stream, which gets each record as a document with the names
-/// of the Elastic Common Schema ([`Format::Ecs`](crate::Format::Ecs)).
+/// An Elasticsearch data stream, which gets each record as a document in the Elastic Common Schema
+/// ([`Format::Ecs`](crate::Format::Ecs)).
 ///
-/// The ID of a document is that of its record and the beginning of a hash of its
-/// content, so that a record that is sent twice is there once, and another one with the
-/// same ID is there too. The user needs the privileges `create_doc` and `auto_configure` for
-/// the data stream.
+/// A document's ID consists of the record's ID and the start of a hash of the content. A record
+/// that is sent twice is therefore stored once, and a different record with the same ID is stored
+/// too. The user needs the privileges `create_doc` and `auto_configure` for the data stream.
 ///
 /// ```
 /// use audit_log::{Destination, Elasticsearch, Endpoint};
@@ -36,7 +35,8 @@ pub struct Elasticsearch {
 }
 
 impl Elasticsearch {
-    /// A cluster at the URL that has `/_bulk` under it.
+    /// Creates the settings for a cluster. The endpoint's URL is the one that `/_bulk` belongs
+    /// under.
     pub fn new(endpoint: Endpoint) -> Self {
         Elasticsearch {
             endpoint,
@@ -44,15 +44,14 @@ impl Elasticsearch {
         }
     }
 
-    /// Signs in with an API key: a file with the `encoded` form that Elasticsearch
-    /// gives.
+    /// Signs in with an API key from a file, in the `encoded` form that Elasticsearch returns.
     pub fn api_key_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.endpoint = self.endpoint.credential("authorization", "ApiKey ", path);
         self
     }
 
-    /// Sets the data stream (`logs-audit_log-default` without it). Its name is
-    /// `logs-<dataset>-<namespace>` to get Elasticsearch's own settings for logs.
+    /// Sets the data stream (`logs-audit_log-default` by default). Name it
+    /// `logs-<dataset>-<namespace>` so that Elasticsearch applies its default settings for logs.
     pub fn data_stream(mut self, name: impl Into<String>) -> Self {
         self.stream = name.into();
         self
@@ -98,8 +97,9 @@ impl Transport for Sender {
     fn send(&mut self, items: &[Item], timeout: Duration) -> Delivery {
         let mut body = Vec::with_capacity(items.iter().map(|item| item.bytes().len() + 90).sum());
         for item in items {
-            // A data stream takes no other action. An application may take the ID from its
-            // caller: by the ID alone, a second record would count as there already.
+            // A data stream only accepts the action `create`. The ID includes a hash, because an
+            // application may take record IDs from its callers. With the record's ID alone, a
+            // different record with the same ID would count as a duplicate.
             let Ok(hash) = sha256(&[item.bytes()]) else {
                 return Delivery::Again(Trouble::Fips, None);
             };
@@ -150,13 +150,13 @@ fn fate(result: &Value) -> Fate {
         .is_none_or(|kind| kind == "version_conflict_engine_exception");
     match result["status"].as_u64() {
         Some(200..=299) => Fate::Taken,
-        // A document with this ID is there from an earlier attempt.
+        // An earlier attempt has already stored a document with this ID.
         Some(409) if there => Fate::Taken,
-        // The document doesn't fit the mapping of the data stream.
+        // The document doesn't fit the mapping of the data stream, or is too large.
         Some(400 | 413 | 422) => Fate::Refused,
-        // It has too much to do, or no copy of the part of the index that the document
-        // belongs to, as when a node is down. Others go in meanwhile, and the document isn't
-        // at fault.
+        // The cluster is overloaded, or no copy of the shard for this document is available, for
+        // example because a node is down. Other documents can still be stored, and this document
+        // isn't the cause.
         Some(429 | 503) => Fate::Again(Trouble::Busy),
         Some(401 | 403) => Fate::Failed(Trouble::Unauthorized),
         Some(404) => Fate::Failed(Trouble::Settings),

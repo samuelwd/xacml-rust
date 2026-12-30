@@ -1,4 +1,4 @@
-//! Bearer tokens.
+//! Tests bearer tokens.
 
 use std::fs::write;
 
@@ -36,7 +36,7 @@ fn only_a_client_with_a_token_is_answered() {
         &["Bearer app"],
         &["Basic YXBwOmFwcA=="],
         &[&format!("Basic {FIRST}")],
-        // It isn't clear which of the two is meant.
+        // With two tokens, the intended one is unclear.
         &[&first, &second],
     ] {
         let answer = decide(&server, bad);
@@ -50,7 +50,7 @@ fn only_a_client_with_a_token_is_answered() {
     assert_eq!(server.metric("xacml_decisions_total{decision=\"Permit\"}"), 3);
     server.wait_for_log("a client without a valid token was refused");
     assert!(server.log().contains("client=token \"app\""), "{}", server.log());
-    // After a reload the old one is gone, on open connections too.
+    // After a reload, the old token is invalid, also on open connections.
     let ask = |token: &str| message("GET", "/", &[("Authorization", token)], b"");
     let mut open = server.connect();
     assert_eq!(exchange(&mut open, &ask(&first)).expect("an answer").status, 200);
@@ -58,7 +58,7 @@ fn only_a_client_with_a_token_is_answered() {
     assert_eq!(server.reload().status, 200);
     assert_eq!(exchange(&mut open, &ask(&first)).expect("an answer").status, 401);
     assert_eq!(decide(&server, &[&second]).status, 200);
-    // A file without tokens isn't one that lets everybody in.
+    // A file without tokens is an error. It must not turn authentication off.
     for wrong in ["", "# none"] {
         write(&file, wrong).expect("a file");
         assert_eq!(server.reload().status, 500);

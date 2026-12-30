@@ -1,12 +1,13 @@
-//! Core spec 7.1.1: a text that can be written in several ways in Unicode is
-//! one value in all of them. Were the policy's index, a bag's index and the
-//! evaluator to differ on it, a Deny could be passed over.
+//! Core spec 7.1.1: a text that can be written in several ways in Unicode is the
+//! same value in each of them. If the index of a policy, the index of a bag, and
+//! the evaluator treated such a text differently, a policy that denies could be
+//! skipped.
 
 use xacml_rust::{AttributeProvider, DataType, Decision, LookupError, MissingAttribute, Pdp, Request, Value, category};
 
 use crate::support::{apply, load, policy, rule, set, string, subject};
 
-/// Each a name in its composed form, in its decomposed one, and mixed.
+/// Names in the composed form, the decomposed form, and a mixture of both.
 const NAMES: [[&str; 3]; 3] = [
     ["Zoë", "Zoe\u{308}", "Zoe\u{308}"],
     ["\u{1e69}", "s\u{323}\u{307}", "s\u{307}\u{323}"],
@@ -29,7 +30,7 @@ fn typed(condition: &str, kind: &str) -> String {
     condition.replace("function:string-", &format!("function:{kind}-")).replace("#string", &format!("#{kind}"))
 }
 
-/// Conditions that hold when the subject's team is the name.
+/// Returns conditions that are true if the subject's team is this name.
 fn conditions(name: &str) -> Vec<String> {
     let team = subject("team", false);
     let is_in = apply("string-is-in", &[&string(name), &team]);
@@ -46,7 +47,7 @@ fn conditions(name: &str) -> Vec<String> {
         typed(&is_in, "anyURI"),
         is_in,
         pattern(&format!("^{name}$")),
-        // One character, however it is written.
+        // The `.` matches one character, however it's written.
         pattern(&format!("^{}$", name.replace("Zoe\u{308}", "Zo.").replace("Zoë", "Zo."))),
         any("urn:oasis:names:tc:xacml:1.0:function:string-equal"),
         any("urn:oasis:names:tc:xacml:3.0:function:string-equal-ignore-case"),
@@ -60,8 +61,9 @@ fn conditions(name: &str) -> Vec<String> {
     ]
 }
 
-/// A Deny under `permit-unless-deny`, in each form of the name in the policy
-/// and in the request, however the request comes, with every index and none.
+/// Tests a Deny under `permit-unless-deny`, with each form of the name in the
+/// policy and in the request, for every source of the request's values, with and
+/// without indexes.
 #[test]
 fn a_deny_is_found_whatever_form_a_name_is_in() {
     let mut decisions = 0;
@@ -70,7 +72,7 @@ fn a_deny_is_found_whatever_form_a_name_is_in() {
             for condition in conditions(in_policy) {
                 let is_uri = condition.contains("anyURI");
                 let value = |text: &str| if is_uri { Value::uri(text) } else { Value::string(text) };
-                // With others beside it, so that there is an index to use.
+                // The policy has other rules, so that it gets an index.
                 let others: String = (0..8)
                     .map(|other| {
                         let condition =
@@ -81,7 +83,7 @@ fn a_deny_is_found_whatever_form_a_name_is_in() {
                 let xml = policy("p", "permit-unless-deny", &(others + &rule("Deny", &condition)));
                 for in_request in name {
                     for long in [false, true] {
-                        // A long bag gets an index of its own.
+                        // A long bag gets its own index.
                         let more = (0..if long { 40 } else { 0 }).map(|index| value(&format!("team-{index}")));
                         let values: Vec<Value> = more.chain([value(in_request)]).collect();
                         let kind = if is_uri { "anyURI" } else { "string" };
@@ -126,7 +128,7 @@ fn read(kind: &str, values: &[Value]) -> Request {
     Request::from_xml(&xml, &xacml_rust::Limits::requests()).unwrap()
 }
 
-/// The same through an index over policies rather than rules.
+/// An index over policies finds the policy that denies for both forms of `Zoë`.
 #[test]
 fn a_policy_that_denies_is_not_passed_over() {
     let policies: String = (0..20)
@@ -171,8 +173,8 @@ fn names_of_people_take_it_too() {
     }
 }
 
-/// Core spec 7.20: identifiers are compared code point by code point. An
-/// issuer is compared as a string is (7.3.4).
+/// Core spec 7.20: identifiers are compared code point by code point. An issuer is
+/// compared like a string (7.3.4).
 #[test]
 fn identifiers_are_as_they_are_written() {
     let decide = |id: &str, issuer: Option<&str>, in_policy: &str| {
@@ -192,8 +194,8 @@ fn identifiers_are_as_they_are_written() {
     assert_eq!(decide("team", None, &issued("Zoë")), Decision::NotApplicable);
 }
 
-/// What an answer repeats is as it was written, and so is what a function
-/// that compares nothing gives.
+/// Values that the response repeats keep the form in which they were written, and
+/// so do the values of an obligation.
 #[test]
 fn an_answer_keeps_the_form_it_was_given() {
     let written = "Zoe\u{308}";
@@ -212,7 +214,7 @@ fn an_answer_keeps_the_form_it_was_given() {
     assert_eq!(xml.matches(written).count(), 2, "{xml}");
 }
 
-/// A selector's texts and the texts in a path.
+/// The form makes no difference between a text in a path and a text in the content.
 #[test]
 fn a_path_finds_a_text_in_either_form() {
     let resource = category::RESOURCE;

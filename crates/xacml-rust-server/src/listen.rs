@@ -1,4 +1,4 @@
-//! Connections: their number, their timeouts, TLS, and how they end.
+//! Handles connections: their number, their timeouts, TLS, and how they end.
 
 use std::convert::Infallible;
 use std::io::{self, IoSlice};
@@ -24,7 +24,7 @@ use crate::log;
 use crate::server::{Peer, Server, Side};
 use crate::socket::Accept;
 
-/// The request line and headers of a request, at most.
+/// The maximum bytes of the request line and headers.
 const HEAD_BYTES: usize = 64 << 10;
 
 /// Accepts connections until `stop` changes.
@@ -44,10 +44,11 @@ pub(crate) async fn listen<L: Accept>(
             Ok(accepted) => accepted,
             Err(error) => {
                 static FAILED: log::Repeated = log::Repeated::new();
-                // The client is gone, and the next one waits.
+                // The client closed the connection. The next one may already be waiting.
                 if error.kind() != io::ErrorKind::ConnectionAborted {
                     FAILED.log(|left_out| tracing::warn!(left_out, %error, "a connection can't be accepted"));
-                    // The process has too many open files: some may close.
+                    // A likely cause is that the process has too many open files. Waiting gives
+                    // some of them time to close.
                     sleep(Duration::from_millis(50)).await;
                 }
                 continue;
@@ -64,7 +65,7 @@ pub(crate) async fn listen<L: Accept>(
     }
 }
 
-/// Where a connection is from.
+/// The origin of a connection.
 struct From {
     side: Side,
     address: Option<SocketAddr>,
@@ -76,7 +77,8 @@ where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     let From { side, address, place } = from;
-    // The number of the client CA is that of these settings, whatever is loaded meanwhile.
+    // Reads the TLS settings and the number of their client CA together, so that they match even if
+    // new files are loaded during the handshake.
     let access = server.files.access();
     let tls = if side == Side::Decisions { access.tls } else { None };
     let Some(tls) = tls else {
@@ -91,7 +93,7 @@ where
     };
     let reason = match result {
         Ok(Ok(stream)) => {
-            // The verifier has checked it, if there's one.
+            // The verifier has already checked the certificates, if there is a client CA.
             let chain = stream.get_ref().1.peer_certificates();
             match chain.map(|chain| Certified::read(chain, access.authority, start)).transpose() {
                 Ok(certificate) => {
@@ -125,7 +127,8 @@ where
         line: Line::Before,
     });
     let service = service_fn(|request| {
-        // Hyper had the head from before the last response, and what is read now is its body.
+        // Hyper may have read the head of this request before it sent the last response. Bytes that
+        // are read from now on belong to the body.
         is_answered.store(false, Relaxed);
         let answer = Arc::clone(&server).answer(Arc::clone(&peer), request);
         let is_answered = Arc::clone(&is_answered);
@@ -135,14 +138,16 @@ where
             Ok::<_, Infallible>(answer)
         }
     });
-    // HTTP/1.1 alone: with one request at a time, the limit on connections is one on requests.
+    // Hyper serves HTTP/1.0 and HTTP/1.1 here. Each connection processes one request at a time,
+    // so the connection limit also bounds concurrent requests.
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(header_timeout)
         .max_buf_size(HEAD_BYTES)
         .serve_connection(stream, service);
     let mut connection = pin!(connection);
-    // An error is a client that went away or sent no HTTP, which has its answer.
+    // A disconnect, malformed request, or timeout can end the connection. Hyper handles HTTP
+    // errors when a response is possible.
     let to_the_end = async {
         tokio::select! {
             _ = connection.as_mut() => {}
@@ -158,26 +163,28 @@ where
     }
 }
 
-/// A stream that fails if what is written isn't sent within a time. Hyper has
-/// no such limit, and a client that doesn't read would hold its response.
+/// A stream that fails if written data isn't sent within a time limit. Hyper has no such limit, so
+/// a client that doesn't read could keep its response in memory indefinitely.
 ///
-/// It also spoils a request line with a `#`, so that hyper answers it with status
-/// 400. Hyper would cut the target there without a word, and a proxy that allows only
-/// some paths may not. In a request that was sent before the last response, it isn't seen.
+/// The stream also makes a request line with a `#` invalid, so that hyper answers with status 400.
+/// Otherwise, hyper would silently cut the target at the `#`, while a proxy that allows only some
+/// paths may not. This check doesn't cover a request that the client sent before it got the last
+/// response.
 struct Timed<S> {
     stream: S,
     limit: Duration,
-    /// Runs from the first write that has to wait, to the end of a flush.
+    /// Starts when a write, flush, or shutdown first blocks. A completed flush clears the timer.
     timer: Option<Pin<Box<Sleep>>>,
-    /// Whether nothing of the next request was read since the last response, or at all.
+    /// Whether no byte of the next request has been read since the last response, or since the
+    /// start of the connection.
     is_answered: Arc<AtomicBool>,
     line: Line,
 }
 
-/// Where the next byte is, seen from the request line.
+/// The position of the next byte relative to the request line.
 #[derive(Clone, Copy)]
 enum Line {
-    /// Empty lines can come before it.
+    /// Before the request line. Empty lines can come first.
     Before,
     In,
     After,
@@ -269,7 +276,8 @@ mod tests {
         Timed { stream, limit: LIMIT, timer: None, is_answered: Arc::new(AtomicBool::new(true)), line: Line::Before }
     }
 
-    /// The limit is on each wait, not on a response as a whole. The clock goes on when nothing else does.
+    /// Each completed flush resets the timeout, so sending the whole response can take longer
+    /// than the limit. The paused clock advances automatically when all tasks wait.
     #[tokio::test(start_paused = true)]
     async fn a_reader_that_goes_on_reading_has_the_time() {
         let (mut client, server) = duplex(10);
@@ -291,7 +299,7 @@ mod tests {
         assert_eq!(reading.await.unwrap(), [7; 100]);
     }
 
-    /// Takes nothing, but asks to be tried again and again.
+    /// Accepts no data, but always asks to be polled again.
     struct Stuck;
 
     impl AsyncWrite for Stuck {
@@ -320,7 +328,7 @@ mod tests {
         late(timeout(long, timed(Stuck).shutdown()).await.unwrap());
     }
 
-    /// However the bytes come, a `#` is spoiled in the request line alone.
+    /// A `#` must be replaced only in the request line, regardless of how the bytes are split.
     #[test]
     fn a_fragment_is_seen_in_each_request_line() {
         let (first, second) = ("\r\nPOST /pdp#x HTTP/1.1\r\nA: #\r\n\r\n#", "GET /#a#b HTTP/1.1\nB: #\n\n");

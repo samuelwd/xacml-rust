@@ -1,5 +1,6 @@
 //! Receivers for the tests: TCP, TLS, and HTTP on this machine, and logs that send to them.
-//! TLS and HTTP are there in a build that has them, which none with the feature `fips` is.
+//! The TLS and HTTP receivers are only built with the features for them, which can't be
+//! combined with `fips`.
 
 #[cfg(feature = "http")]
 use std::io::{BufRead as _, BufReader};
@@ -22,13 +23,13 @@ use crate::common::{LONG, catalog, event};
 pub trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
-/// The settings of a TLS server.
+/// The TLS settings of a receiver. Without a TLS feature, the type has no value.
 #[cfg(any(feature = "http", feature = "syslog-tls"))]
 pub type Tls = Arc<rustls::ServerConfig>;
 #[cfg(not(any(feature = "http", feature = "syslog-tls")))]
 pub type Tls = std::convert::Infallible;
 
-/// Short waits, and all that is there in one batch.
+/// Sets short retry delays, and lingers for 100 ms so that waiting records go in one batch.
 pub fn quick(destination: Destination) -> Destination {
     let short = Duration::from_millis(2);
     destination
@@ -40,7 +41,8 @@ pub fn start(destination: Destination) -> AuditLog {
     start_as_it_is(quick(destination))
 }
 
-/// All of so many records go in one batch, however slowly they come.
+/// Starts a log that waits up to 30 seconds for a batch of `records` records (1 MiB at
+/// most).
 pub fn start_batch(destination: Destination, records: usize) -> AuditLog {
     start_as_it_is(quick(destination).batch(records, 1 << 20).linger(LONG))
 }
@@ -70,7 +72,7 @@ pub fn numbers<'v>(records: impl IntoIterator<Item = &'v Value>) -> Vec<i64> {
         .collect()
 }
 
-/// Certificates of a private authority, as files.
+/// The certificates of a private authority, stored as files.
 #[cfg(any(feature = "http", feature = "syslog-tls"))]
 pub struct Certificates {
     folder: Folder,
@@ -107,7 +109,8 @@ impl Certificates {
         std::fs::write(self.path(&format!("{name}.key")), key.serialize_pem()).unwrap();
     }
 
-    /// A server with a certificate for a host, which can ask for one of the client.
+    /// Returns the settings of a server with a certificate for a host. With `asks`, the
+    /// server requires a client certificate.
     pub fn server(&self, host: &str, asks: bool) -> Arc<rustls::ServerConfig> {
         self.serve_with(
             rcgen::CertificateParams::new(vec![host.to_owned()]).unwrap(),
@@ -115,7 +118,7 @@ impl Certificates {
         )
     }
 
-    /// A server with a certificate that ran out long ago.
+    /// Returns the settings of a server with an expired certificate.
     #[allow(dead_code)]
     pub fn expired(&self, host: &str) -> Arc<rustls::ServerConfig> {
         let mut params = rcgen::CertificateParams::new(vec![host.to_owned()]).unwrap();
@@ -157,7 +160,7 @@ impl Certificates {
     }
 }
 
-/// Listens, and gives each connection to a function on a thread of its own.
+/// Listens on a free port, and calls a function for each connection in a new thread.
 pub fn listen(
     tls: Option<Tls>,
     serve: impl Fn(Box<dyn Stream>) + Send + Sync + 'static,
@@ -196,7 +199,7 @@ pub fn listen(
 pub struct Request {
     pub path: String,
     pub headers: Vec<(String, String)>,
-    /// Without its gzip.
+    /// The body as text, decompressed if it was sent with gzip.
     pub body: String,
 }
 
@@ -217,9 +220,9 @@ impl Request {
 #[cfg(feature = "http")]
 pub enum Reply {
     Status(u16, &'static str, String),
-    /// Bytes as they are, and an end.
+    /// Sends these bytes unchanged, and closes the connection.
     Raw(&'static str),
-    /// Closes without an answer.
+    /// Closes the connection without an answer.
     Break,
     Hang,
 }
@@ -229,7 +232,7 @@ pub fn ok(body: impl ToString) -> Reply {
     Reply::Status(200, "", body.to_string())
 }
 
-/// An HTTP server that notes its requests.
+/// An HTTP server that stores its requests.
 #[cfg(feature = "http")]
 #[derive(Clone)]
 pub struct Http {
@@ -239,7 +242,7 @@ pub struct Http {
 
 #[cfg(feature = "http")]
 impl Http {
-    /// `reply` gets the number of the request, from 0, and the request.
+    /// Starts a server. `reply` gets the number of the request, from 0, and the request.
     pub fn new(
         tls: Option<Tls>,
         reply: impl FnMut(usize, &Request) -> Reply + Send + 'static,

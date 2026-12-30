@@ -1,14 +1,17 @@
-//! The open connections of a listener, and which of them has to go when there
-//! are too many.
+//! The open connections of a listener, and the choice of the connection to close
+//! when there are too many.
 //!
-//! A connection is a stranger's until its client has shown who it is. Strangers
-//! can be displaced by newer connections, and others can't, so nobody keeps
-//! clients out by holding connections. Nor does a client that has a name: beyond
-//! its share, more of its own count as a stranger's.
+//! A connection counts as a stranger until it is recognized: its client has
+//! authenticated, or its request needs no authentication. A newer connection can
+//! displace a stranger, but not a recognized connection, so strangers can't keep
+//! clients out by holding connections open. An authenticated client can't do so either:
+//! connections beyond its share still count as strangers. If all places are protected,
+//! new connections are refused.
 //!
-//! The address with the most strangers loses the oldest of them. So whoever opens
-//! many in a short time displaces its own, and not a client that has just come and
-//! hasn't had the time to say who it is.
+//! An address that reaches its own limit loses its oldest stranger. At the overall
+//! limit, the address with the most strangers does. A client that opens many
+//! connections in a short time therefore displaces mostly its own, and not those of a
+//! client that has just connected and hasn't had time to authenticate.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -22,33 +25,35 @@ use crate::auth::Client;
 
 pub(crate) struct Connections {
     most: usize,
-    /// At most for one address, if there's such a limit.
+    /// The maximum for one address, if there is such a limit.
     most_of_address: Option<usize>,
-    /// At most for one client that can't be displaced.
+    /// The maximum number of connections of one client that can't be displaced.
     most_of_client: usize,
     open: Mutex<Open>,
-    /// Those whose task still runs, displaced ones too.
+    /// The number of connections whose task still runs, including displaced ones.
     running: watch::Sender<usize>,
 }
 
-/// The open connections by their number. A new one has the highest.
+/// The open connections by number. Newer connections have higher numbers.
 #[derive(Default)]
 struct Open {
     next: u64,
     all: HashMap<u64, One>,
-    /// Those of a Unix socket have no address, and count as those of one.
+    /// The connections by address. Connections of a Unix socket have no address,
+    /// and are counted together under `None`.
     addresses: HashMap<Option<IpAddr>, OfAddress>,
-    /// The addresses that have strangers, by [`OfAddress::rank`], so that the one
-    /// with the most is found without a look at each.
+    /// The addresses that have strangers, ordered by [`OfAddress::rank`]. The
+    /// address with the most strangers is found without a search through all of
+    /// them.
     crowds: BTreeSet<(Rank, Option<IpAddr>)>,
-    /// How many each client has that can't be displaced.
+    /// The number of connections of each client that can't be displaced.
     clients: HashMap<Client, usize>,
 }
 
 struct One {
     address: Option<IpAddr>,
     displaced: Arc<Notify>,
-    /// Set if it can't be displaced and its client has a name.
+    /// The client, if it's authenticated and the connection can't be displaced.
     client: Option<Client>,
 }
 
@@ -58,7 +63,8 @@ struct OfAddress {
     strangers: BTreeSet<u64>,
 }
 
-/// The number of strangers, and the oldest one, which comes first of two.
+/// The number of strangers, and the oldest one. Of two addresses with the same
+/// number, the one with the older stranger ranks higher.
 type Rank = (usize, Reverse<u64>);
 
 impl OfAddress {
@@ -68,7 +74,7 @@ impl OfAddress {
 }
 
 impl Open {
-    /// Changes what an address has, and its rank with it.
+    /// Changes the counts of an address, and updates its rank.
     fn change(&mut self, address: Option<IpAddr>, change: impl FnOnce(&mut OfAddress)) {
         let of_address = self.addresses.entry(address).or_default();
         let before = of_address.rank();
@@ -94,8 +100,9 @@ impl Open {
         number
     }
 
-    /// Whether the connection can't be displaced from here on, as its client has
-    /// no more than `most` of these.
+    /// Protects a connection from being displaced, and returns whether it's
+    /// protected. A client that already has `most` protected connections gets
+    /// `false`, and the connection stays a stranger.
     fn recognize(&mut self, number: u64, client: Option<&Client>, most: usize) -> bool {
         if let (Some(client), Some(one)) = (client, self.all.get_mut(&number)) {
             let count = self.clients.entry(client.clone()).or_default();
@@ -113,7 +120,8 @@ impl Open {
         true
     }
 
-    /// Forgets a connection. One that was displaced is forgotten already.
+    /// Removes a connection. Does nothing if the connection was displaced, because
+    /// it's already removed.
     fn remove(&mut self, number: u64) -> Option<One> {
         let one = self.all.remove(&number)?;
         if let Some(client) = &one.client
@@ -131,18 +139,19 @@ impl Open {
         Some(one)
     }
 
-    /// Ends a connection, if there's one to end.
+    /// Frees a place and signals the connection's task to close. Returns `false`
+    /// if the connection is absent.
     fn displace(&mut self, number: Option<u64>) -> bool {
         let one = number.and_then(|number| self.remove(number));
         one.map(|one| one.displaced.notify_one()).is_some()
     }
 }
 
-/// What came of a new connection.
+/// The result of a new connection.
 pub(crate) struct Opened {
-    /// `None` if there's no place for it.
+    /// The connection's place, or `None` if there's no room.
     pub place: Option<Place>,
-    /// Whether another one had to go.
+    /// Whether another connection was displaced and told to close.
     pub has_displaced: bool,
 }
 
@@ -156,8 +165,9 @@ impl Connections {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A place for a new connection, if need be that of the oldest stranger: of
-    /// its own address when that has too many, else of the one with the most.
+    /// Finds a place for a new connection. If its address has too many connections,
+    /// displaces the oldest stranger of that address. If there are too many in
+    /// total, displaces the oldest stranger of the address with the most strangers.
     pub fn enter(self: &Arc<Self>, address: Option<IpAddr>) -> Opened {
         let address = address.map(group);
         let mut open = self.open();
@@ -187,20 +197,20 @@ impl Connections {
         Opened { place: Some(place), has_displaced }
     }
 
-    /// How many still run.
+    /// Returns the number of connections that still run.
     pub fn running(&self) -> usize {
         *self.running.borrow()
     }
 
-    /// Waits until none runs.
+    /// Waits until no connection runs.
     pub async fn end(&self) {
         // The sender is in `self`, so this can't fail.
         let _ = self.running.subscribe().wait_for(|running| *running == 0).await;
     }
 }
 
-/// The addresses that count as one: those of an IPv6 network of 64 bits, as a
-/// single machine has all of them.
+/// Returns the address under which a client is counted. For IPv6, it's the network
+/// of 64 bits, because a single machine can use all addresses in such a network.
 fn group(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
         IpAddr::V6(address) => Ipv6Addr::from_bits(address.to_bits() >> 64 << 64).into(),
@@ -208,7 +218,7 @@ fn group(address: IpAddr) -> IpAddr {
     }
 }
 
-/// The place of an open connection, given back when it's dropped.
+/// The place of an open connection. Dropping it frees the place.
 pub(crate) struct Place {
     connections: Arc<Connections>,
     number: u64,
@@ -218,8 +228,9 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// The client has shown who it is, so the connection isn't displaced, unless
-    /// the client has its share already. `None` is one that needs no name.
+    /// Marks the client as recognized, so that this connection isn't displaced,
+    /// unless the client already has its share. Pass `None` if the listener
+    /// requires no authentication.
     pub fn recognize(&self, client: Option<&Client>) {
         if !self.is_known.load(Relaxed) {
             let is_known = self.connections.open().recognize(self.number, client, self.connections.most_of_client);
@@ -227,12 +238,13 @@ impl Place {
         }
     }
 
-    /// The address of the client, or the network that counts as one.
+    /// Returns the client's address, or its IPv6 network.
     pub fn address(&self) -> Option<IpAddr> {
         self.address
     }
 
-    /// Waits until a newer connection has taken the place. This one ends then.
+    /// Waits until a newer connection has taken this place. This connection must
+    /// then close.
     pub async fn displaced(&self) {
         self.displaced.notified().await;
     }
@@ -267,7 +279,7 @@ mod tests {
         assert_eq!(places.iter().map(is_displaced).collect::<Vec<_>>(), [false, true, false]);
         new.place.as_ref().unwrap().recognize(None);
         places[2].recognize(None);
-        // All are known, so there's no place, until one ends.
+        // All connections are recognized, so there's no place until one ends.
         let refused = connections.enter(None);
         assert!(refused.place.is_none() && !refused.has_displaced);
         assert_eq!(connections.running(), 4);
@@ -284,7 +296,7 @@ mod tests {
         let connections = Connections::new(5, Some(2), 5);
         let other = enter(&connections, "192.0.2.1").unwrap();
         let first = enter(&connections, "192.0.2.2").unwrap();
-        // The same address, as a listener for IPv6 has it.
+        // The same address, in the form that an IPv6 listener reports.
         let second = enter(&connections, "::ffff:192.0.2.2").unwrap();
         let third = enter(&connections, "192.0.2.2").unwrap();
         assert!(is_displaced(&first) && !is_displaced(&second) && !is_displaced(&other));
@@ -292,10 +304,10 @@ mod tests {
         third.recognize(None);
         assert!(enter(&connections, "192.0.2.2").is_none());
         assert!(!is_displaced(&other));
-        // It has room again when one ends.
+        // The address has room again when a connection ends.
         drop(third);
         assert!(enter(&connections, "192.0.2.2").is_some());
-        // Of IPv6, a network of 64 bits is one.
+        // All IPv6 addresses in a network of 64 bits count as one address.
         let _held = [enter(&connections, "2001:db8::1"), enter(&connections, "2001:db8::2")].map(|place| {
             let place = place.unwrap();
             place.recognize(None);
@@ -305,21 +317,22 @@ mod tests {
         assert!(enter(&connections, "2001:db8:0:1::1").is_some());
     }
 
-    /// Such as one with an address of IPv4 and one of IPv6.
+    /// A client can have several addresses, such as one for IPv4 and one for IPv6.
     #[test]
     fn a_client_keeps_its_share() {
         let connections = Connections::new(4, None, 2);
         let (one, other) = (Client::Token("one".into()), Client::Token("other".into()));
         let mut places: Vec<Place> = (0..4).map(|_| connections.enter(None).place.unwrap()).collect();
         for place in &places {
-            // A connection counts once.
+            // Recognizing a connection twice counts it once.
             place.recognize(Some(&one));
             place.recognize(Some(&one));
         }
         let new = connections.enter(None).place.unwrap();
         new.recognize(Some(&other));
         assert_eq!(places.iter().map(is_displaced).collect::<Vec<_>>(), [false, false, true, false]);
-        // When one ends, the next request of another connection takes its part.
+        // When a connection ends, the next request on another connection of the
+        // client takes over its share.
         places.remove(0);
         places[2].recognize(Some(&one));
         assert!(connections.open().crowds.is_empty());
@@ -327,8 +340,9 @@ mod tests {
         assert!(connections.open().clients.is_empty());
     }
 
-    /// A client that connects needs a round trip to say who it is. Strangers from a
-    /// few addresses don't take its place in that time, however many they open.
+    /// A client that connects needs a round trip to authenticate. During that time,
+    /// strangers from a few addresses must not take its place, however many
+    /// connections they open.
     #[test]
     fn a_flood_displaces_its_own() {
         let connections = Connections::new(8, Some(8), 4);
@@ -340,7 +354,8 @@ mod tests {
         let new = enter(&connections, "192.0.2.3").unwrap();
         held.extend(flood(1000));
         assert!(!is_displaced(&new) && connections.open().all.len() == 8);
-        // Of two addresses with as many, the one with the oldest loses it.
+        // Seven strangers remain across two addresses. The address with four
+        // loses its oldest stranger when another client connects.
         new.recognize(None);
         let first = held.iter().position(|place| !is_displaced(place)).unwrap();
         let other = enter(&connections, "192.0.2.4").unwrap();

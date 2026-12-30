@@ -1,5 +1,6 @@
-//! Values and choices for the tests that compare a quick way with the plain
-//! one. All of it comes from a seed, so a failure can be had again.
+//! Generates values and choices for tests that compare an optimized
+//! implementation with a plain one. All of them are derived from a seed, so a
+//! failure can be reproduced.
 
 use std::sync::LazyLock;
 
@@ -8,7 +9,7 @@ use crate::error::InvalidValue;
 use crate::extension::{CustomDataType, CustomType};
 use crate::value::Value;
 
-/// SplitMix64: a small generator that any seed is good for.
+/// SplitMix64, a small random number generator that works with any seed.
 pub(crate) struct Random(pub u64);
 
 impl Random {
@@ -19,7 +20,7 @@ impl Random {
         mixed ^ (mixed >> 31)
     }
 
-    /// A number below `end`, which is not 0.
+    /// Returns a number below `end`. `end` must not be 0.
     pub fn below(&mut self, end: usize) -> usize {
         (self.next() % end as u64) as usize
     }
@@ -35,8 +36,8 @@ impl Random {
 
 type Texts = (DataType, &'static [&'static str]);
 
-/// Texts of each type: the same value written in several ways, and values
-/// that are nearly the same.
+/// Texts for each type. They include the same value written in several ways,
+/// and values that are nearly equal.
 pub(crate) static TEXTS: LazyLock<[Texts; 17]> = LazyLock::new(|| -> [Texts; 17] {
     [
         (
@@ -215,10 +216,10 @@ pub(crate) static TEXTS: LazyLock<[Texts; 17]> = LazyLock::new(|| -> [Texts; 17]
     ]
 });
 
-/// The types that [`TEXTS`] has besides those of XACML.
+/// The custom types in [`TEXTS`].
 pub(crate) static OWN_TYPES: LazyLock<[CustomType; 1]> = LazyLock::new(|| [CustomType::of::<Nickname>()]);
 
-/// A name whose case means nothing.
+/// A custom type whose `equal` ignores case.
 pub(crate) struct Nickname(String);
 
 impl PartialEq for Nickname {
@@ -246,7 +247,8 @@ impl CustomDataType for Nickname {
     }
 }
 
-/// A value of the type: one of the texts above, or one of many plain ones.
+/// Returns a value of the type: one of `texts`, or one of up to 400 generated
+/// values.
 pub(crate) fn value(random: &mut Random, data_type: DataType, texts: &[&str]) -> Value {
     let number = random.below(400);
     let made = match data_type {
@@ -272,7 +274,7 @@ pub(crate) fn value(random: &mut Random, data_type: DataType, texts: &[&str]) ->
     Value::parse(data_type, &text).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// A bag of any size to 200, with duplicates in it.
+/// Returns a bag of 0 to 200 values, some of which can be repeated.
 pub(crate) fn bag(random: &mut Random, data_type: DataType, texts: &[&str]) -> Vec<Value> {
     let most = random.pick(&[&1_usize, &10, &40, &200]);
     let count = random.below(most + 1);

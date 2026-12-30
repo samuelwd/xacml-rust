@@ -1,5 +1,6 @@
-//! In place of an implementation in a build without `digests` and `fips`, which `lib.rs`
-//! refuses: the error there is the only one then.
+//! Placeholders for a build with neither `digests` nor `fips`. `lib.rs` refuses that build
+//! with a `compile_error!`. Without these placeholders, the compiler would also report every
+//! use of the missing functions.
 
 use std::convert::Infallible;
 

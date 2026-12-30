@@ -1,4 +1,4 @@
-//! Policies from the files of a folder.
+//! Tests policies that are loaded from the files of a folder.
 
 use std::fs::{self, File};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -14,7 +14,7 @@ use xacml_rust::{
 
 use crate::support::{policy, rule, set, string};
 
-/// A new and empty folder.
+/// Creates a new policy folder, with an empty folder `references` in it.
 fn folder(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("folders").join(name);
     let _ = fs::remove_dir_all(&folder);
@@ -39,7 +39,8 @@ fn fault(builder: PdpBuilder) -> LoadError {
     builder.build().err().expect("a load error")
 }
 
-/// The build fails and names this file, also when references may be broken.
+/// Asserts that the build fails with an error that names this file, even if broken
+/// references are allowed.
 fn refuses(folder: &Path, name: &str, what: &str) {
     for broken in [BrokenReferences::Refuse, BrokenReferences::Indeterminate] {
         let error = fault(from(folder).broken_references(broken));
@@ -71,10 +72,11 @@ fn roots_go_by_the_order_of_names_and_references_by_identifier() {
     write(&folder, "references/new.xml", with_effect("p", "Deny").replace("1.0", "1.10"));
     write(&folder, "references/old.xml", with_effect("p", "Permit").replace("1.0", "1.9"));
     assert_eq!(decision(from(&folder)), Decision::Deny);
-    // A root is not what a reference leads to.
+    // A reference never leads to a root policy.
     write(&folder, "00.xml", refers("a"));
     assert_eq!(fault(from(&folder)).kind, LoadErrorKind::Reference);
-    // Roots may come from elsewhere, and there may be no references.
+    // The root can come from elsewhere, and the folder doesn't need a `references`
+    // folder.
     for name in ["00.xml", "9.xml", "10.xml"] {
         fs::remove_file(folder.join(name)).unwrap();
     }
@@ -110,8 +112,9 @@ fn every_name_counts_but_hidden_ones() {
     assert!(error.message.contains(&format!("{folder:?}: No such file")), "{error}");
 }
 
-/// Puts a version in place as Kubernetes does with a ConfigMap: a new folder, a
-/// link to it that takes the place of the old one, and then the old folder goes.
+/// Publishes a version as Kubernetes does for a ConfigMap: creates a new folder,
+/// replaces the link to the old folder with a link to the new one, and then deletes
+/// the old folder.
 fn publish(volume: &Path, version: u64, effect: &str) {
     let new = volume.join(format!("..2026_{version}"));
     fs::create_dir_all(new.join("references")).unwrap();
@@ -147,13 +150,14 @@ fn a_mounted_config_map_is_read_once_and_reloaded() {
     assert_eq!(decide(), Decision::Permit);
     pdp.reload().unwrap();
     assert_eq!(decide(), Decision::Deny);
-    // The folder itself may be a link too.
+    // The folder itself can also be a link.
     let link = folder("to-volume").join("link");
     symlink(&volume, &link).unwrap();
     assert_eq!(decision(from(&link)), Decision::Deny);
 }
 
-/// The policies are always of one version, whenever the volume changes.
+/// All policies of a load have the same version, even if the volume changes during
+/// the load.
 #[test]
 fn a_config_map_may_change_during_a_load() {
     let volume = volume("changing");
@@ -164,7 +168,9 @@ fn a_config_map_may_change_during_a_load() {
             while !done.load(SeqCst) {
                 version += 1;
                 publish(&volume, version, "Permit");
-                // Far more often than Kubernetes does, but some loads get through.
+                // The volume changes far more often than in Kubernetes. At every
+                // third version, the thread waits for a load to end, so that some
+                // loads succeed.
                 let before = loads.load(SeqCst);
                 while loads.load(SeqCst) == before && version % 3 == 0 && !done.load(SeqCst) {
                     thread::yield_now();
@@ -204,7 +210,7 @@ fn links_stay_within_the_folder() {
         ("other.xml", outside.join("p.xml")),
         ("references/other.xml", outside.join("p.xml")),
         ("references/other.xml", "../../outside/p.xml".into()),
-        // Its name begins as the folder's does.
+        // The name of this folder starts with the name of the policy folder.
         ("references/other.xml", "../../links-beside/p.xml".into()),
     ] {
         fs::create_dir_all(folder.with_file_name("links-beside")).unwrap();
@@ -223,8 +229,8 @@ fn links_stay_within_the_folder() {
     refuses(&folder, "references", "outside the policy folder");
 }
 
-/// A file that is exchanged with a link to one outside, or with a pipe, and put
-/// back at once, over and over.
+/// Another process can repeatedly replace a file with a link to a file outside the
+/// folder, or with a pipe, and then put the file back.
 #[test]
 fn a_file_may_be_exchanged_during_a_load() {
     let outside = folder("exchanged-outside");
@@ -262,7 +268,7 @@ fn a_file_may_be_exchanged_during_a_load() {
         }
         done.store(true, SeqCst);
     });
-    // A pipe that stays makes each reload fail, and not wait.
+    // If a pipe stays in place, each reload fails and doesn't wait for a writer.
     fs::remove_file(folder.join("a.xml")).unwrap();
     assert!(Command::new("mkfifo").arg(folder.join("a.xml")).status().unwrap().success());
     for _ in 0..3 {
@@ -298,17 +304,19 @@ fn a_file_that_cannot_be_used_is_an_error() {
     }
     write(&folder, name, with_effect("q", "Deny"));
     fs::set_permissions(folder.join(name), fs::Permissions::from_mode(0o000)).unwrap();
-    // Nothing is unreadable to root.
+    // The user root can read the file despite its permissions. The check is then
+    // skipped.
     if File::open(folder.join(name)).is_err() {
         refuses(&folder, name, "Permission denied");
     }
     clean();
-    // To open it would wait for a writer.
+    // Opening the pipe would wait for a writer.
     assert!(Command::new("mkfifo").arg(folder.join(name)).status().unwrap().success());
     refuses(&folder, name, "not a regular file");
     clean();
-    // A fault in one that nothing refers to is not looked for. In one that
-    // something does it is, and names the file.
+    // Every file must be valid XML with an ID and a version, as above. Any other
+    // error in a policy is only reported if something refers to the policy, and
+    // names its file.
     let faulty = |id: &str| policy(id, "deny-overrides", &format!("\n{}", rule("Permit", &string("x"))));
     write(&folder, name, faulty("q"));
     assert_eq!(decision(from(&folder)), Decision::Permit);
@@ -335,7 +343,7 @@ fn a_file_over_the_limit_is_not_read_whole() {
     assert_eq!(decision(limited(length)), Decision::Permit);
     let error = fault(limited(length - 1));
     assert!(error.message.contains(&format!("root.xml\": over the limit of {} bytes", length - 1)), "{error}");
-    // Of a terabyte of zeros, that take no room on a disk.
+    // The file has 1 TiB of zeros that take no space on the disk.
     for name in ["huge.xml", "references/huge.xml"] {
         File::create(folder.join(name)).unwrap().set_len(1 << 40).unwrap();
         refuses(&folder, name, "over the limit of 16777216 bytes");
@@ -343,7 +351,7 @@ fn a_file_over_the_limit_is_not_read_whole() {
     }
 }
 
-/// An identifier is looked up, and never made part of a path.
+/// The ID of a reference is only looked up. It never becomes part of a path.
 #[test]
 fn an_identifier_is_no_path() {
     let folder = folder("identifiers");
@@ -372,8 +380,8 @@ fn a_folder_has_a_limit_of_files() {
     fs::remove_dir_all(&folder).unwrap();
 }
 
-/// A provider around it that leaves out `roots` would go on with what an
-/// earlier build has found.
+/// If another provider wraps the folder and doesn't forward `roots`, the folder has
+/// read no policies. It returns an error, and doesn't report the policy as missing.
 #[test]
 fn a_folder_is_not_asked_before_it_is_read() {
     struct Around(PolicyFolder);

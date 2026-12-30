@@ -1,4 +1,4 @@
-//! Where the policies come from: a folder, and files that the settings name.
+//! Provides the policies: from a folder, and from files that the settings name.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,23 +13,25 @@ use crate::files;
 /// The namespace of XACML 3.0 (core spec, section 5).
 const XACML: &str = "urn:oasis:names:tc:xacml:3.0:core:schema:wd-17";
 
-/// What the last load took.
+/// What the last load read.
 #[derive(Default)]
 pub(crate) struct Taken {
     /// A hash of each root, in the order in which they're combined.
     pub roots: Vec<[u8; SHA256_OUTPUT_LEN]>,
     /// A hash of each policy that others refer to.
     pub references: Vec<[u8; SHA256_OUTPUT_LEN]>,
-    /// The ID of the root, if there's one alone and the settings combine none.
+    /// The ID of the root, if there is only one and the settings name no combining algorithm.
     pub root: Option<String>,
 }
 
 impl Taken {
-    /// A name for all of it that is the same on each server with the same policies,
-    /// wherever their files are.
+    /// Returns a name for the whole set of policies. It's the same on every server with the same
+    /// root policies in the same order and the same references. The paths of the files matter only
+    /// because they determine the order of the roots.
     pub fn revision(&self) -> String {
         let mut references = self.references.clone();
-        // A policy counts once, however many refer to it, and in whatever order.
+        // A reference counts once, regardless of how many policies refer to it and in which
+        // order.
         references.sort_unstable();
         references.dedup();
         let mut hash = Context::new(&SHA256);
@@ -49,12 +51,12 @@ fn hash(policy: &ProvidedPolicy) -> [u8; SHA256_OUTPUT_LEN] {
     hash
 }
 
-/// The policies of the settings, read again by each load.
+/// The policies that the settings name. Each load reads them again.
 pub(crate) struct Policies {
     folder: Option<PolicyFolder>,
     roots: Vec<PathBuf>,
     references: Vec<PathBuf>,
-    /// What `references` have, as `roots` has read them for `policy`.
+    /// The content of the files in `references`. `roots` reads them, and `policy` uses them.
     read: Mutex<Vec<Reference>>,
     combines: bool,
     taken: Arc<Mutex<Taken>>,
@@ -85,7 +87,8 @@ fn read(path: &Path, limits: &Limits) -> Result<(String, String), LookupError> {
     Ok((text, path.display().to_string()))
 }
 
-/// Whether a document is a `<PolicySet>` or a `<Policy>`, its ID, and its version.
+/// Returns whether a document is a `<PolicySet>` and not a `<Policy>`, its ID, and its version.
+/// `None` if one of these is missing.
 #[expect(clippy::disallowed_methods, reason = "each names the namespace, or that there's none")]
 fn name(document: &Document<'_>) -> Option<(bool, String, String)> {
     let root = document.root_element();
@@ -100,7 +103,7 @@ fn name(document: &Document<'_>) -> Option<(bool, String, String)> {
     Some((is_set, attribute(if is_set { "PolicySetId" } else { "PolicyId" })?, attribute("Version")?))
 }
 
-/// The same for a text. The library checks the rest when it's used.
+/// Like [`name`], for a text. The library checks the rest of the document when it's used.
 fn name_of(text: &str, limits: &Limits) -> Option<(bool, String, String)> {
     let options = ParsingOptions { nodes_limit: limits.nodes, ..ParsingOptions::default() };
     Document::parse_with_options(text, options).ok().and_then(|document| name(&document))
@@ -116,7 +119,7 @@ impl Reference {
 }
 
 impl PolicyProvider for Policies {
-    /// The named files, and then those of the folder.
+    /// Returns the named files, followed by those of the folder.
     fn roots(&self, limits: &Limits) -> Result<Vec<ProvidedPolicy>, LookupError> {
         let mut roots = Vec::new();
         for path in &self.roots {
@@ -137,7 +140,8 @@ impl PolicyProvider for Policies {
         Ok(roots)
     }
 
-    /// A named file, if there's one for the reference, or else one of the folder.
+    /// Returns the newest matching named policy, then tries the folder if none matches.
+    /// Returns `Ok(None)` if neither source has a match.
     fn policy(&self, wanted: &PolicyReference) -> Result<Option<ProvidedPolicy>, LookupError> {
         let named = {
             let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
@@ -168,7 +172,8 @@ mod tests {
             Taken { roots: hashes(roots), references: hashes(references), root: None }.revision()
         };
         assert_eq!(of(&[1], &[2, 3]), of(&[1], &[3, 2, 3]));
-        // The order of the roots can decide, and a reference is no root.
+        // The order of the roots can change the decision, and a policy counts differently as a
+        // root and as a reference.
         assert_ne!(of(&[1, 2], &[]), of(&[2, 1], &[]));
         assert_ne!(of(&[1, 2], &[]), of(&[1], &[2]));
     }

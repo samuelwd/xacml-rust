@@ -1,4 +1,4 @@
-//! The record of one event, as the application fills it in.
+//! An event, as the application describes it.
 
 use std::fmt;
 use std::str::FromStr;
@@ -11,20 +11,22 @@ use crate::Text;
 use crate::catalog::EventType;
 use crate::primitives::{Scatter, Unready};
 
-/// The ID of a record: 128 bits, written as a UUID (version 8, RFC 9562).
+/// The ID of a record: 128 bits, written as a UUID. The IDs that the log generates have version 8
+/// (RFC 9562).
 ///
 /// Receivers use it to drop a record that was sent twice.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RecordId(u128);
 
 impl RecordId {
-    /// The ID of these bytes, for example of a UUID that the application made.
+    /// Creates an ID from these bytes, for example those of a UUID that the application
+    /// generated.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; 16]) -> Self {
         RecordId(u128::from_be_bytes(bytes))
     }
 
-    /// The 16 bytes.
+    /// Returns the 16 bytes.
     #[must_use]
     pub const fn to_bytes(self) -> [u8; 16] {
         self.0.to_be_bytes()
@@ -54,8 +56,8 @@ impl fmt::Debug for RecordId {
     }
 }
 
-/// Makes IDs without a system call: a counter through SipHash with random keys, so that an
-/// ID doesn't tell how many came before it. Once it's made, it always has a next one.
+/// Generates record IDs without a system call: SipHash of a counter with random keys, so that
+/// an ID doesn't reveal how many IDs came before it. Only `new` can fail.
 pub(crate) struct Ids {
     high: Scatter,
     low: Scatter,
@@ -97,8 +99,8 @@ pub struct Trace {
     flags: u8,
 }
 
-/// A text that isn't a valid `traceparent`. Go on without a trace, as the
-/// specification says.
+/// The error for a text that isn't a valid `traceparent`. The specification says to continue
+/// without a trace then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TraceError;
@@ -139,7 +141,7 @@ pub(crate) fn to_hex(bytes: &[u8]) -> String {
 }
 
 impl Trace {
-    /// 25 bytes: the trace, the span, and the flags.
+    /// Returns 25 bytes: the trace ID, the span ID, and the flags.
     #[cfg(feature = "forward")]
     pub(crate) fn to_bytes(self) -> [u8; 25] {
         let mut bytes = [self.flags; 25];
@@ -155,7 +157,7 @@ impl Trace {
         Trace::new(*trace, *span, *flags.first()?)
     }
 
-    /// A trace from its parts. `None` if either ID is all zeros, which the
+    /// Creates a trace from its parts. Returns `None` if either ID is all zeros, which the
     /// specification calls invalid.
     #[must_use]
     pub fn new(trace_id: [u8; 16], span_id: [u8; 8], flags: u8) -> Option<Self> {
@@ -166,19 +168,19 @@ impl Trace {
         })
     }
 
-    /// The trace ID, in hexadecimal.
+    /// Returns the trace ID in hexadecimal.
     #[must_use]
     pub fn trace_id(&self) -> String {
         to_hex(&self.trace)
     }
 
-    /// The span ID (`parent-id`), in hexadecimal.
+    /// Returns the span ID (`parent-id`) in hexadecimal.
     #[must_use]
     pub fn span_id(&self) -> String {
         to_hex(&self.span)
     }
 
-    /// The trace flags.
+    /// Returns the trace flags.
     #[must_use]
     pub fn flags(&self) -> u8 {
         self.flags
@@ -195,7 +197,7 @@ impl FromStr for Trace {
             let [version] = hex::<1>(parts.next()?)?;
             let (trace, span) = (hex(parts.next()?)?, hex(parts.next()?)?);
             let [flags] = hex::<1>(parts.next()?)?;
-            // A later version may add parts. This one has none.
+            // A later version of the specification may add parts. Version 00 has none.
             if version == 0xff || (version == 0 && parts.next().is_some()) {
                 return None;
             }
@@ -209,12 +211,12 @@ impl FromStr for Trace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Outcome {
-    /// It was done.
+    /// The action was done.
     #[default]
     Success,
-    /// It was refused, or it failed.
+    /// The action was refused or failed.
     Failure,
-    /// The application can't tell.
+    /// The application doesn't know the outcome.
     Unknown,
 }
 
@@ -228,7 +230,7 @@ impl Outcome {
     }
 }
 
-/// Who did it, or what it was done to.
+/// A participant of an event: who acted, or what the action was applied to.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Party {
     pub(crate) kind: Text,
@@ -237,9 +239,9 @@ pub struct Party {
 }
 
 impl Party {
-    /// A party of a kind, for example `certificate`, `token`, `user`, or
-    /// `policy`, with the ID that it has among them. Use the name of a token or
-    /// the subject of a certificate, never the token itself.
+    /// Creates a party of a kind, for example `certificate`, `token`, `user`, or `policy`, with its
+    /// ID, which is unique among parties of that kind. Use the name of a token or the subject of a
+    /// certificate, never the token itself.
     pub fn new(kind: impl Into<Text>, id: impl Into<Text>) -> Self {
         Party {
             kind: kind.into(),
@@ -261,13 +263,13 @@ impl Party {
 }
 
 impl fmt::Debug for Party {
-    /// Without its values: they haven't been through the privacy settings.
+    /// Leaves the values out, because the privacy settings haven't been applied to them.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Party").finish_non_exhaustive()
     }
 }
 
-/// One event, to give to [`Logger::record`](crate::Logger::record).
+/// An event, for [`Logger::record`](crate::Logger::record).
 #[derive(Clone)]
 #[must_use = "an event is written once it's given to a logger"]
 pub struct Event {
@@ -282,17 +284,18 @@ pub struct Event {
     pub(crate) trace: Option<Trace>,
     pub(crate) request: Option<Text>,
     pub(crate) details: Vec<(Text, Value)>,
-    /// Places of which some were left out, as there were too many.
+    /// Lists from which items were left out because there were too many, as paths in the
+    /// record.
     pub(crate) over: Vec<&'static str>,
     pub(crate) repeats: bool,
-    /// How many events this one stands for.
+    /// How many repeated events this event stands for.
     pub(crate) count: u64,
     #[cfg(feature = "decision")]
     pub(crate) decision: Option<Box<crate::Decision>>,
 }
 
 impl Event {
-    /// An event of a type in the application's [`Catalog`](crate::Catalog).
+    /// Creates an event of a type in the application's [`Catalog`](crate::Catalog).
     pub fn new(kind: impl Into<Text>) -> Self {
         Event {
             kind: kind.into(),
@@ -314,27 +317,27 @@ impl Event {
         }
     }
 
-    /// Sets the record's ID, from [`Logger::new_id`](crate::Logger::new_id) or
-    /// the application. Without it the logger makes one. Never take it from a client:
-    /// receivers may drop a second record with the same ID.
+    /// Sets the record's ID, from [`Logger::new_id`](crate::Logger::new_id) or the
+    /// application. By default, the logger generates one. Never use an ID that a client
+    /// chose, because receivers may drop a second record with the same ID.
     pub fn id(mut self, id: RecordId) -> Self {
         self.id = Some(id);
         self
     }
 
-    /// Sets when it happened. Without it, that's when the logger takes it.
+    /// Sets when the event happened. The default is the time when the logger accepts it.
     pub fn at(mut self, time: SystemTime) -> Self {
         self.time = Some(time);
         self
     }
 
-    /// Sets how it ended.
+    /// Sets the outcome ([`Outcome::Success`] by default).
     pub fn outcome(mut self, outcome: Outcome) -> Self {
         self.outcome = outcome;
         self
     }
 
-    /// Sets who did it. For a decision, that's the application that asked for it.
+    /// Sets who acted. For a decision, that's the application that asked for it.
     pub fn actor(mut self, actor: Party) -> Self {
         self.actor = Some(actor);
         self
@@ -346,8 +349,8 @@ impl Event {
         self
     }
 
-    /// Adds what it was done to. A record keeps the first 16, and names `/targets` in
-    /// its `cut` if there were more.
+    /// Adds a party that the action was applied to. A record keeps the first 16, and names
+    /// `/targets` in its `cut` if there were more.
     pub fn target(mut self, target: Party) -> Self {
         push(
             &mut self.targets,
@@ -359,7 +362,7 @@ impl Event {
         self
     }
 
-    /// Sets why it ended so: a code, or a text without data of the request.
+    /// Sets the reason for the outcome: a code, or a text without data from the request.
     pub fn reason(mut self, reason: impl Into<Text>) -> Self {
         self.reason = Some(reason.into());
         self
@@ -377,10 +380,10 @@ impl Event {
         self
     }
 
-    /// Adds a detail. Its field must be declared in the event's type, with a
-    /// value of the declared kind. Any other is left out of the record and named
-    /// in its `undeclared`. Beyond the first 32 they're left out, and the record names
-    /// `/details` in its `cut`.
+    /// Adds a detail. The event's type must declare a field with this name and kind of value.
+    /// Otherwise, the detail is left out of the record, and its name is listed in
+    /// `undeclared`. A record keeps the first 32 details, and names `/details` in its `cut`
+    /// if there were more.
     pub fn detail(mut self, field: impl Into<Text>, value: impl Into<Value>) -> Self {
         push(
             &mut self.details,
@@ -392,20 +395,23 @@ impl Event {
         self
     }
 
-    /// Marks an event that a client can cause at will, such as a refused caller. Of equal
-    /// ones, the first is written at once, and the rest of a minute's as one record with a
-    /// `count`. Equal means that all is the same but the ID, the time, the trace, and the
-    /// request ID. An event with a decision is always written by itself.
+    /// Marks an event that a client can cause as often as it wants, such as a refused caller.
+    /// The first of several equal events is written at once. The others within a minute are
+    /// counted, and written as one record with a `count`. Events are equal if they differ
+    /// only in the ID, the time, the trace, and the request ID. An event with a decision is always
+    /// written by itself, and so is an event given to
+    /// [`Logger::record_and_wait`](crate::Logger::record_and_wait).
     ///
-    /// Up to 1,024 different ones are told apart, in 4 MiB. Beyond that, failures of one type
-    /// are counted together whatever is in them, and the others are written by themselves.
+    /// Up to 1,024 different events are counted separately, in at most 4 MiB. Beyond that,
+    /// failures of one type are counted together whatever their content, and other events are
+    /// written by themselves.
     pub fn repeats(mut self) -> Self {
         self.repeats = true;
         self
     }
 
-    /// What makes it equal to another that repeats, each part with its length before it, so
-    /// that no text can pass for two.
+    /// Returns a key that is the same for events that count as repetitions. Each part has its
+    /// length before it, so that different parts can't give the same key when joined.
     pub(crate) fn sameness(&self) -> Vec<u8> {
         fn part(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
             let length = bytes.map_or(u64::MAX, |bytes| bytes.len() as u64);
@@ -437,7 +443,7 @@ impl Event {
         out
     }
 
-    /// Whether equal ones are counted.
+    /// Returns whether repetitions of this event are counted.
     pub(crate) fn is_counted(&self) -> bool {
         #[cfg(feature = "decision")]
         if self.decision.is_some() {
@@ -446,7 +452,7 @@ impl Event {
         self.repeats
     }
 
-    /// Roughly the bytes that it holds while it waits.
+    /// Returns roughly how many bytes the event uses while it waits.
     pub(crate) fn weight(&self) -> usize {
         let texts = [&self.address, &self.reason, &self.request];
         let mut total = size_of::<Event>() + self.kind.len();
@@ -479,7 +485,7 @@ impl Event {
 
 pub(crate) const MOST_TARGETS: usize = 16;
 
-/// Adds an item, or notes the place if there are too many.
+/// Adds an item. If the list is full, notes its place in `over` instead.
 pub(crate) fn push<T>(
     list: &mut Vec<T>,
     item: T,
@@ -500,7 +506,8 @@ pub(crate) fn value_weight(value: &Value) -> usize {
             Value::String(text) => text.len(),
             Value::Array(items) => items.iter().map(value_weight).sum(),
             Value::Object(members) => {
-                // The tree's nodes have room for eleven, and are about half full.
+                // A node of the map's B-tree has room for 11 members, and is about half full
+                // on average.
                 let node = 11 * (size_of::<String>() + size_of::<Value>());
                 let inside = |(name, value): (&String, &Value)| {
                     name.len() + value_weight(value) - size_of::<Value>()
@@ -512,7 +519,7 @@ pub(crate) fn value_weight(value: &Value) -> usize {
 }
 
 impl fmt::Debug for Event {
-    /// The type alone: the rest hasn't been through the privacy settings.
+    /// Shows only the type, because the privacy settings haven't been applied to the rest.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Event")
             .field("type", &self.kind.as_str())
@@ -555,7 +562,7 @@ mod tests {
         }
         let named = Value::Object([(long(), Value::Null)].into_iter().collect());
         assert!(value_weight(&named) > 100_000);
-        // Small objects take a hundred times what is written of them.
+        // Small objects use about 100 times as many bytes in memory as in JSON.
         let small: Value =
             serde_json::from_str(&format!("[{}0]", "{\"\":0},".repeat(1000))).unwrap();
         assert!(value_weight(&small) > 600_000, "{}", value_weight(&small));
@@ -573,7 +580,7 @@ mod tests {
             ),
             ("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", 1)
         );
-        // A later version, with a part that this one doesn't know.
+        // A later version, with a part that version 00 doesn't have.
         assert!(
             "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-later"
                 .parse::<Trace>()

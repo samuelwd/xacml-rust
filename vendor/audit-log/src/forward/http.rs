@@ -1,4 +1,5 @@
-//! HTTP: the client that several destinations share, and records as plain JSON.
+//! The HTTP client that several destinations share, and the destination for records as they
+//! are.
 
 use std::fmt;
 use std::io::{self, Read as _, Write as _};
@@ -21,11 +22,11 @@ use crate::{Delivery, Format, Item, Service, Transport, Trouble};
 
 /// Where a receiver is, and how to sign in there.
 ///
-/// The server's certificate is always verified, a redirect is never followed, and
-/// no proxy is taken from the environment. Credentials come from files, which are
-/// read for each request, so that a new one is used at once. No URL or credential
-/// is in an error, a status, a record, or what the HTTP library logs, which has the
-/// host alone.
+/// The certificate of an `https://` server is always verified, redirects are never followed, and no
+/// proxy is taken from the environment. Credentials come from files, which are read for each
+/// request, so that a new credential is used at once. No URL or credential appears in an error, a
+/// status, or a record. The HTTP library only gets placeholders for the credentials and for the
+/// URL's path and query, so its log messages can't contain them.
 ///
 /// ```
 /// use audit_log::{Destination, Endpoint};
@@ -49,7 +50,7 @@ pub struct Endpoint {
 #[derive(Clone)]
 struct Credential {
     header: String,
-    /// Before the content of the file.
+    /// The text before the content of the file.
     scheme: &'static str,
     file: PathBuf,
     basic: bool,
@@ -57,15 +58,15 @@ struct Credential {
 
 impl fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The URL of some receivers has a key in it.
+        // The URL of some receivers contains a key.
         f.debug_struct("Endpoint").finish_non_exhaustive()
     }
 }
 
 impl Endpoint {
-    /// A URL that begins with `https://`. One with `http://` works for this machine
-    /// (`localhost` or a loopback address), and for others with
-    /// [`plain_http`](Self::plain_http).
+    /// Creates an endpoint from a URL that begins with `https://`. A URL with `http://` is
+    /// accepted for this machine (`localhost` or a loopback address), and for other machines
+    /// with [`plain_http`](Self::plain_http).
     pub fn new(url: impl Into<String>) -> Self {
         Endpoint {
             url: url.into(),
@@ -92,12 +93,12 @@ impl Endpoint {
         self
     }
 
-    /// Signs in with `Authorization: Bearer` and the token in a file.
+    /// Signs in with `Authorization: Bearer` and the token from a file.
     pub fn bearer_file(self, path: impl Into<PathBuf>) -> Self {
         self.credential("authorization", "Bearer ", path)
     }
 
-    /// Signs in with `Authorization: Basic` and a file that has `<user>:<password>`.
+    /// Signs in with `Authorization: Basic` and a file that contains `<user>:<password>`.
     pub fn basic_file(mut self, path: impl Into<PathBuf>) -> Self {
         self = self.credential("authorization", "Basic ", path);
         self.credentials
@@ -119,15 +120,14 @@ impl Endpoint {
         self
     }
 
-    /// Trusts the certificates in a PEM file, in place of those that the system
-    /// trusts.
+    /// Trusts the certificates in a PEM file instead of those that the system trusts.
     pub fn ca_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.tls.ca = Some(path.into());
         self
     }
 
-    /// Shows a client certificate: PEM files with the certificate, followed by those
-    /// of its issuers, and with the private key.
+    /// Presents a client certificate. The first PEM file has the certificate, followed by
+    /// those of its issuers. The second has the private key.
     pub fn client_certificate(
         mut self,
         certificate: impl Into<PathBuf>,
@@ -137,22 +137,22 @@ impl Endpoint {
         self
     }
 
-    /// Sets whether requests are compressed with gzip. Without it, they are, except
-    /// for [`Destination::http`](crate::Destination::http) and
+    /// Sets whether requests are compressed with gzip. By default they are, except for
+    /// [`Destination::http`](crate::Destination::http) and
     /// [`Destination::http_lines`](crate::Destination::http_lines).
     pub fn gzip(mut self, gzip: bool) -> Self {
         self.gzip = Some(gzip);
         self
     }
 
-    /// Allows `http://` to another machine. Whoever is on the way can read and
+    /// Allows `http://` to another machine. Anyone on the network path can then read and
     /// change the records, and read the credentials.
     pub fn plain_http(mut self) -> Self {
         self.plain = true;
         self
     }
 
-    /// Whether its URL is one without TLS.
+    /// Returns whether the URL is one without TLS.
     fn is_plain(&self) -> bool {
         let url = self.url.parse::<Uri>();
         url.is_ok_and(|url| url.scheme_str() == Some("http"))
@@ -163,19 +163,19 @@ impl Endpoint {
 pub(super) struct Answer {
     pub status: u16,
     pub retry_after: Option<Duration>,
-    /// How many records it's about.
+    /// The number of records in the request.
     records: usize,
-    /// `None` if it's too long.
+    /// The answer's content, or `None` if it's too long.
     body: Option<Vec<u8>>,
 }
 
-/// The longest answer about so many records. What the receivers say of one has a hundred
-/// bytes or so.
+/// Returns the most bytes that are kept of an answer to a request with this many records.
+/// Receivers write about a hundred bytes for each record.
 fn longest_answer(records: usize) -> usize {
     (64 << 10) + 256 * records
 }
 
-/// How much more of an answer is read, to end the request, and forgotten.
+/// How many more bytes of an answer are read and discarded, so that the request can end.
 const FORGOTTEN: u64 = 16 << 20;
 
 pub(super) struct Client {
@@ -185,7 +185,7 @@ pub(super) struct Client {
     hidden: Hidden,
 }
 
-/// Finds the addresses of a name, without those that can't be a receiver's.
+/// Resolves a name, and leaves out the addresses that a receiver can't have.
 #[derive(Debug, Default)]
 struct Receivers(DefaultResolver);
 
@@ -237,7 +237,7 @@ impl Client {
         }
     }
 
-    /// Finds what can never work.
+    /// Checks the settings for errors that make every request fail.
     pub fn prepare(&mut self) -> Result<(), String> {
         let uri: Uri = self
             .endpoint
@@ -274,7 +274,7 @@ impl Client {
         Ok(())
     }
 
-    /// The headers with credentials.
+    /// Reads the credential files, and returns the headers with their content.
     fn headers(&self) -> io::Result<Vec<(HeaderName, HeaderValue)>> {
         let invalid = || io::Error::from(io::ErrorKind::InvalidData);
         let credentials = self.endpoint.credentials.iter().map(|credential| {
@@ -296,7 +296,7 @@ impl Client {
         credentials.collect()
     }
 
-    /// The client, made anew when a certificate or key has changed.
+    /// Returns the HTTP client. Creates a new one if a certificate or key has changed.
     fn agent(&mut self) -> Result<ureq::Agent, Unusable> {
         let material = self.endpoint.tls.load()?;
         if let Some((_, agent)) = self
@@ -306,8 +306,8 @@ impl Client {
         {
             return Ok(agent.clone());
         }
-        // ureq panics over a key that isn't the certificate's. It asks the system for its
-        // certificates only when it connects with TLS.
+        // ureq panics if a key doesn't belong to its certificate, so the files are checked
+        // first. ureq only loads the system's certificates when it connects with TLS.
         if self.endpoint.is_plain() {
             material.check()?;
         } else {
@@ -352,7 +352,8 @@ impl Client {
         Ok(agent)
     }
 
-    /// Posts something about so many records to the URL with a path after it.
+    /// Posts a body to the endpoint's URL with `path` appended. `records` is the number of
+    /// records that the request is about.
     pub fn post(
         &mut self,
         path: &str,
@@ -423,7 +424,7 @@ impl Client {
             .take(longest_answer(records) as u64)
             .read_to_end(&mut body)
             .and_then(|_| io::copy(&mut reader.take(FORGOTTEN), &mut io::sink()));
-        // What was taken is only known from the whole answer.
+        // The complete answer is needed to know which records were taken.
         let more = read.map_err(|_| Delivery::Failed(Trouble::Answer))?;
         Ok(Answer {
             status,
@@ -434,7 +435,7 @@ impl Client {
     }
 }
 
-/// A path at the end of a URL, before its query.
+/// Appends a path to a URL, before the URL's query.
 fn join(url: &str, path: &str) -> String {
     if path.is_empty() {
         return url.to_owned();
@@ -448,7 +449,7 @@ fn join(url: &str, path: &str) -> String {
     format!("{}{path}{query}", url.trim_end_matches('/'))
 }
 
-/// `Retry-After` in seconds or as a date.
+/// Parses the value of `Retry-After`, which is a number of seconds or a date.
 fn after(value: &str) -> Option<Duration> {
     if let Ok(seconds) = value.trim().parse() {
         return Some(Duration::from_secs(seconds));
@@ -457,7 +458,8 @@ fn after(value: &str) -> Option<Duration> {
     Some(date.duration_since(SystemTime::now()).unwrap_or_default())
 }
 
-/// Whether the receiver can't have read a record yet: then none can be at fault.
+/// Returns whether the error happened before the receiver could read a record. Then no record
+/// can be the cause.
 fn is_before_the_request(error: &ureq::Error) -> bool {
     use io::ErrorKind::{
         AddrNotAvailable, ConnectionRefused, HostUnreachable, NetworkDown, NetworkUnreachable,
@@ -504,8 +506,9 @@ impl Answer {
         self.body.as_ref().is_some_and(empty)
     }
 
-    /// The body as JSON. `None` also if it has far more members than an answer about these
-    /// records needs, as small ones take a hundred times their length in memory.
+    /// Returns the body as JSON, or `None` if the body is missing, isn't JSON, or seems to have
+    /// many more values than an answer about this many records needs. Small values take a hundred
+    /// times their length in memory.
     #[cfg(any(feature = "elasticsearch", feature = "otlp", feature = "splunk"))]
     pub fn json(&self) -> Option<serde_json::Value> {
         let body = self.body.as_ref()?;
@@ -517,19 +520,21 @@ impl Answer {
         serde_json::from_slice(body).ok()
     }
 
-    /// What an answer means, for receivers that have no more to say. `None` if the
-    /// records were taken.
+    /// Returns what the status means, for receivers whose answer has no further details.
+    /// Returns `None` if the records were taken.
     pub fn failure(&self) -> Option<Delivery> {
         let again = |trouble| Some(Delivery::Again(trouble, self.retry_after));
         let failed = |trouble| Some(Delivery::Failed(trouble));
         match self.status {
             200..=299 => None,
             400 | 413 | 422 => Some(Delivery::Refused),
-            // Too many requests or too early, or down for a time that it knows.
+            // There were too many requests, the request came too early, or the receiver says
+            // when it will be available again.
             425 | 429 => again(Trouble::Busy),
             500..=599 if self.retry_after.is_some() => again(Trouble::Busy),
-            // The settings may be at fault, or the receiver is down. But a filter in front of
-            // it, or a proxy, can also answer so because of what is in one record.
+            // The settings may be wrong, or the receiver may be down. But a filter or a proxy
+            // in front of the receiver can also give these answers because of a single
+            // record's content.
             300..=399 => failed(Trouble::Redirect),
             401 | 403 | 407 => failed(Trouble::Unauthorized),
             501 | 505 | 506 => failed(Trouble::Settings),
@@ -539,11 +544,11 @@ impl Answer {
     }
 }
 
-/// Records as they are.
+/// Sends records as they are.
 pub(crate) struct Plain {
     client: Client,
     path: &'static str,
-    /// One JSON array, or a line for each record.
+    /// Whether the body is one JSON array. Otherwise, it has a line for each record.
     array: bool,
     json: bool,
 }
@@ -629,10 +634,10 @@ mod tests {
             records,
             body: Some(body.into_bytes()),
         };
-        // One of these takes a hundred times its length once it's read.
+        // Each of these members takes a hundred times its length in memory.
         let small = |members: usize| format!("[{}0]", "{\"\":0},".repeat(members));
         assert!(answer(small(8000), 1).json().is_none());
-        // What Elasticsearch says of each document, with the longest name of an error.
+        // Elasticsearch's answer about one document, with the longest name of an error.
         let error = r#"{"create":{"status":400,"error":{"type":"document_parsing_exception"}}},"#;
         for records in [1, 500, 100_000] {
             let all = format!(r#"{{"errors":true,"items":[{}0]}}"#, error.repeat(records));

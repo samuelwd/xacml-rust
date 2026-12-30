@@ -1,10 +1,10 @@
 //! OCSF 1.10.0. <https://schema.ocsf.io/1.10.0>
 //!
-//! A decision is an API Activity (6003): the one class with the operation that
-//! was asked for, its actor with the policies that authorized it
-//! (`actor.authorizations`), the resources, and, in the profile
+//! A decision is written as an API Activity (6003). It's the only class that has
+//! the requested operation, an actor with the policies that authorized the
+//! request (`actor.authorizations`), the resources, and, in the profile
 //! `security_control`, whether the action was allowed. Authorize Session (3003)
-//! is about the privileges that a new session gets, not about one request.
+//! describes the privileges of a new session, not a single request.
 
 use serde_json::{Value, json};
 
@@ -152,7 +152,8 @@ fn first_reason(record: &Record) -> Option<Value> {
     record.get(&["decision", "reasons"])?.get(0).cloned()
 }
 
-/// `uid`, `name`, and the kind of a party.
+/// Returns the `uid` and `name` of a party, and its kind in the member that `kind`
+/// names.
 fn typed(kind: &str, party: &Value) -> Object {
     Object::default()
         .set_some("uid", id_of(party).cloned())
@@ -168,7 +169,7 @@ fn endpoint(record: &Record) -> Option<Value> {
     })
 }
 
-/// Who did it. For an event that isn't a decision, the caller itself.
+/// Returns the caller as the actor, for an event that isn't a decision.
 fn actor(record: &Record) -> Object {
     let Some(caller) = record.get(&["actor"]) else {
         return Object::default();
@@ -212,7 +213,8 @@ fn access(event: Object, record: &Record, service: &Service) -> Object {
     let user = decision("subject")
         .map(|subject| typed("type", subject))
         .unwrap_or_default();
-    // The class wants to know who it was, so that it says when that isn't known.
+    // The class requires an actor, so the application is `unknown` if the caller
+    // isn't known.
     let actor = Object::default()
         .set_object("user", user)
         .set("application", application.0)
@@ -259,7 +261,7 @@ fn access(event: Object, record: &Record, service: &Service) -> Object {
         .set_some("duration", duration)
 }
 
-/// What the class has no place for.
+/// Returns the data that the class has no attribute for.
 fn rest(record: &Record) -> Object {
     let decision = |name: &str| record.get(&["decision", name]).cloned();
     let mut rest = Object::default();
@@ -293,7 +295,7 @@ fn rest(record: &Record) -> Object {
             .filter(|targets| targets.len() > 1);
         rest = rest.set_some("targets", others.cloned());
     }
-    // These classes have no place for who it was.
+    // These classes have no attribute for the actor and the address.
     if matches!(
         record.category,
         Category::Start | Category::Stop | Category::Other

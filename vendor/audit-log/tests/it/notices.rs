@@ -1,4 +1,5 @@
-//! What the log says of the events that it dropped or counted.
+//! Tests of the records in which the log reports dropped events and counts repeated
+//! ones.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ fn decisions() -> audit_log::Builder {
     builder().catalog(audit_log::Catalog::new(types).unwrap())
 }
 
-/// The destinations and the counts in the records that tell of drops.
+/// Returns the destinations and the counts in the drop reports.
 fn told(records: &[Value]) -> Vec<(String, u64)> {
     let own = |record: &&Value| record["type"] == "audit_log.records.drop";
     let told = |record: &Value| {
@@ -30,7 +31,7 @@ fn sum(told: &[(String, u64)], destination: &str) -> u64 {
     told.iter().filter(of).map(|(_, records)| records).sum()
 }
 
-/// So slow that its queue never has room during a flood.
+/// A writer that is so slow that its queue has no room during a flood.
 struct Slow(Gate);
 
 impl std::io::Write for Slow {
@@ -86,7 +87,8 @@ fn the_others_are_told_what_one_lost() {
     for number in 0..500 {
         log.logger().record(event(number)).unwrap();
     }
-    // The one that lost them takes nothing at all.
+    // The destination that lost the records is blocked, so the other one gets the
+    // report.
     let found = || told(&records(&folder.path("a")));
     wait("the notice", || !found().is_empty());
     wait("the drops", || {
@@ -96,7 +98,8 @@ fn the_others_are_told_what_one_lost() {
     let dropped = log.status().destinations[0].dropped;
     gate.set(false, false);
     log.shutdown(LONG);
-    // Each once, and the name says whose they are.
+    // Each lost record is counted once, under the name of the destination that lost
+    // it.
     assert_eq!(sum(&found(), "writer"), dropped);
     assert_eq!(sum(&found(), "file"), 0);
 }
@@ -142,10 +145,10 @@ fn only_equal_events_are_counted_together() {
     };
     for _ in 0..3 {
         refuse(&|event| event);
-        // The ID of the request is another one each time.
+        // Another request ID doesn't make it a different event.
         refuse(&|event| event.request_id("another"));
     }
-    // Each of these is another event.
+    // Each of these changes makes it a different event.
     let changes: [&dyn Fn(Event) -> Event; 12] = [
         &|event| event.outcome(Outcome::Success),
         &|event| event.target(Party::new("door", "vault")),
@@ -168,7 +171,8 @@ fn only_equal_events_are_counted_together() {
     }
     log.shutdown(LONG);
     let written = gate.records();
-    // Thirteen are the first of their kind, and one stands for the five that repeat.
+    // Thirteen records are the first of their kind, and one counts the five
+    // repetitions.
     assert_eq!(written.len(), 14, "{written:#?}");
     let counts: Vec<_> = written.iter().map(|record| &record["count"]).collect();
     assert_eq!(counts.iter().filter(|count| **count == 5).count(), 1);
@@ -228,7 +232,7 @@ fn a_notice_that_the_receiver_refuses_is_untold_again() {
     for number in 0..50 {
         log.logger().record(event(number)).unwrap();
     }
-    // It refuses the records that tell of it too.
+    // The receiver also refuses the drop reports.
     wait("the notice", || log.status().destinations[0].refused > 50);
     let left = log.shutdown(LONG);
     assert_eq!((left.records, left.untold), (0, 50));

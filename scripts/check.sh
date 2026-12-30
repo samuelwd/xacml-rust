@@ -1,30 +1,31 @@
 #!/bin/sh
-# Every check. Set XACML_SUITE to the folder of the OASIS conformance suite to
-# run it too. The last lines say whether it ran.
+# Runs every check. To run the OASIS conformance suite too, set XACML_SUITE to its
+# folder. The last lines say whether it ran.
 set -eu
 cd "$(dirname "$0")/.."
 if [ -n "${XACML_SUITE:-}" ]; then
   sh scripts/suite.sh "$XACML_SUITE"
 fi
 cargo fmt --all --check
-# Without JSON, so without the server, which turns it on in every crate of a build.
+# Without JSON. The server is excluded, because it enables the feature `json` of xacml-rust for the
+# whole build.
 cargo clippy --workspace --exclude xacml-rust-server --all-targets --locked -- -D warnings
 cargo test --workspace --exclude xacml-rust-server --locked
-# All with JSON. serde_json reads numbers in another way if any crate of a
-# build turns on its feature `arbitrary_precision`, so also with that.
+# Everything with JSON. serde_json reads numbers differently if any crate in the
+# build enables its feature `arbitrary_precision`, so the tests also run with it.
 cargo clippy --workspace --all-targets --locked --features json -- -D warnings
 cargo test --workspace --locked --features json
 cargo test --workspace --locked --features json,serde_json/arbitrary_precision
-# As its users build it: the tests turn on the feature `testing`.
+# The library as its users build it, because the tests enable the feature `testing`.
 cargo clippy --quiet --locked -p xacml-rust --lib -- -D warnings
 cargo clippy --quiet --locked -p xacml-rust --lib --features json -- -D warnings
-# The program too. The tests above run it, and here it's built without them.
+# The program as its users build it. The tests above only run it with the feature `testing`.
 cargo clippy --quiet --locked -p xacml-rust --features cli --bin xacml-rust -- -D warnings
 cargo clippy --quiet --locked -p xacml-rust --features cli,json --bin xacml-rust -- -D warnings
 cargo run --quiet --locked -p xacml-rust --features cli -- check crates/xacml-rust/tests/data/team.xml
-# The server as it's built for use, for the same reason. The tests above ran it.
+# The server as its users build it. The tests above also ran it with the feature `testing`.
 cargo clippy --quiet --locked -p xacml-rust-server --bins -- -D warnings
-# The fuzz targets are a workspace of their own, which nothing above reads.
+# The fuzz targets are a separate workspace, which the commands above don't check.
 cargo clippy --quiet --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 if [ -n "${XACML_SUITE:-}" ]; then
   cargo run --quiet --locked -p xacml-rust-conformance --features json

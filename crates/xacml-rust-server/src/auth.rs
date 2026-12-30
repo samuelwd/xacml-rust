@@ -1,5 +1,5 @@
-//! Who asks: a client certificate that the handshake has checked, or a bearer
-//! token (RFC 6750). The admin listener asks for neither.
+//! Authenticates clients: by a client certificate that the TLS handshake has
+//! checked, or by a bearer token (RFC 6750). The admin listener requires neither.
 
 use std::fmt;
 use std::path::Path;
@@ -19,18 +19,19 @@ use x509_cert::ext::pkix::ExtendedKeyUsage;
 use crate::files;
 use crate::load::Failure;
 
-/// A client that is authenticated.
+/// An authenticated client.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Client {
-    /// The subject of its certificate.
+    /// The certificate's subject, or its SHA-256 digest if the subject is empty.
     Certificate(Arc<str>),
-    /// The name that the token file gives its token.
+    /// The name of the client's token in the token file.
     Token(Arc<str>),
 }
 
 impl Client {
-    /// Names a certificate by its subject (RFC 4514), or by its SHA-256 if that
-    /// is empty, as in one that has only alternative names.
+    /// Names a certificate by its subject (RFC 4514). If the subject is empty, as
+    /// in a certificate with only alternative names, uses the SHA-256 of the
+    /// certificate.
     fn of_certificate(certificate: &CertificateDer<'_>, read: &Certificate) -> Self {
         let mut name = read.tbs_certificate().subject().to_string();
         if name.is_empty() {
@@ -42,7 +43,8 @@ impl Client {
 }
 
 impl fmt::Display for Client {
-    /// Quoted, as a certificate can have any character in its subject.
+    /// Quotes the name, because the subject of a certificate can contain any
+    /// character.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Client::Certificate(subject) => write!(f, "certificate {subject:?}"),
@@ -51,32 +53,37 @@ impl fmt::Display for Client {
     }
 }
 
-/// Now, in seconds since 1970, or `None` if the clock is before that.
+/// Returns the current time in seconds since 1970, or `None` if the clock is set
+/// to a time before 1970.
 pub(crate) fn seconds() -> Option<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs())
 }
 
-/// What a handshake has found of a client certificate. The connection can last
-/// longer than that holds.
+/// What the handshake established about a client certificate. The connection can
+/// stay open after the certificate expires or the client CA changes.
 #[derive(Debug, Clone)]
 pub(crate) struct Certified {
     pub client: Client,
-    /// The last second in which all its certificates are valid.
+    /// The last second, in Unix time, in which the client's own certificate and the
+    /// others that it sent are valid. Others that had expired before the handshake
+    /// don't count.
     until: u64,
-    /// The client CA's certificates that it was checked with, by their number.
+    /// The generation of the client CA certificate set used for the handshake.
+    /// See [`crate::load::Access::authority`].
     authority: u64,
 }
 
 impl Certified {
-    /// Reads the certificates that a client sent, its own first, after a handshake
-    /// that began at `start` has accepted them.
+    /// Reads the certificates that a client sent, starting with the client's own,
+    /// after the handshake accepted them. `start` is the time when the handshake
+    /// began.
     pub fn read(chain: &[CertificateDer<'_>], authority: u64, start: u64) -> Result<Self, &'static str> {
         let read = |certificate: &CertificateDer<'_>| {
             Certificate::from_der(certificate).map_err(|_| "a client certificate can't be read")
         };
         let (own, others) = chain.split_first().ok_or("there's no client certificate")?;
         let certificate = read(own)?;
-        // The verifier accepts one that says nothing of its use.
+        // The verifier also accepts a certificate without an extended key usage.
         let usage = certificate.tbs_certificate().get_extension::<ExtendedKeyUsage>().ok().flatten();
         if !usage.is_some_and(|(_, usage)| usage.0.contains(&ID_KP_CLIENT_AUTH)) {
             return Err("the client certificate isn't for client authentication");
@@ -85,26 +92,31 @@ impl Certified {
             |certificate: &Certificate| certificate.tbs_certificate().validity().not_after.to_unix_duration().as_secs();
         let mut until = end(&certificate);
         for other in others {
-            // One that had ended is no part of the chain that was accepted.
+            // A certificate that had already expired can't be part of the accepted
+            // chain, so its end is ignored.
             until = Some(end(&read(other)?)).filter(|end| *end >= start).map_or(until, |end| until.min(end));
         }
         Ok(Certified { client: Client::of_certificate(own, &certificate), until, authority })
     }
 
-    /// Whether a new handshake could still accept it.
+    /// Returns whether the client CA certificates are the same as in the handshake, and
+    /// the client's certificates haven't expired. Returns `false` if the clock is
+    /// before 1970.
     pub fn holds(&self, authority: u64) -> bool {
         self.authority == authority && seconds().is_some_and(|now| now <= self.until)
     }
 }
 
-/// The fewest characters of a token: 128 bits, if it's random and hexadecimal.
+/// The minimum length of a token in characters. A random hexadecimal token of this
+/// length has 128 bits.
 const SHORTEST: usize = 32;
 
-/// The tokens that are valid. Of each there's a hash alone.
+/// The valid tokens. Only the hash of each token is kept.
 pub(crate) struct Tokens(Vec<(Arc<str>, Digest)>);
 
 impl Tokens {
-    /// Reads a file with a name and a token on each line. No error quotes it.
+    /// Reads a file with a name and a token on each line. Errors don't quote the
+    /// file.
     pub fn read(path: &Path) -> Result<Self, Failure> {
         let text = files::read(path, files::LARGEST)?;
         let mut tokens: Vec<(Arc<str>, Digest)> = Vec::new();
@@ -118,7 +130,8 @@ impl Tokens {
             if token.len() < SHORTEST {
                 return Err(wrong("the token is shorter than 32 characters"));
             }
-            // What `Authorization` can hold (RFC 6750, section 2.1).
+            // The characters that a bearer token can have in `Authorization`
+            // (RFC 6750, section 2.1).
             if !token.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte)) {
                 return Err(wrong("the token has a character other than A-Z a-z 0-9 - . _ ~ + / ="));
             }
@@ -138,7 +151,8 @@ impl Tokens {
     fn client(&self, token: &[u8]) -> Option<Client> {
         let hash = digest(&SHA256, token);
         let mut found = None;
-        // Each is compared, and each as a whole, so the time says nothing.
+        // Compares every hash completely, and continues after a match, so that the time
+        // doesn't depend on which token matches.
         for (name, own) in &self.0 {
             if verify_slices_are_equal(own.as_ref(), hash.as_ref()).is_ok() {
                 found = Some(name);
@@ -147,8 +161,9 @@ impl Tokens {
         found.map(|name| Client::Token(Arc::clone(name)))
     }
 
-    /// The client of a request, or `None` if it isn't authenticated. A client
-    /// with a certificate needs no token, but one that it sends must be valid.
+    /// Returns the client of a request, or `None` if the request isn't
+    /// authenticated. A client with a certificate needs no token, but if it sends
+    /// a token, the token must be valid.
     pub fn authenticate(&self, headers: &HeaderMap, certificate: Option<&Client>) -> Option<Client> {
         let mut values = headers.get_all(AUTHORIZATION).iter();
         match (values.next(), values.next()) {
@@ -170,7 +185,8 @@ mod tests {
 
     use super::*;
 
-    /// A certificate for client authentication that ends in so many seconds.
+    /// Returns a certificate for client authentication that expires in this many
+    /// seconds.
     fn ends_in(seconds: i64) -> CertificateDer<'static> {
         let now = SystemTime::now();
         let time = Duration::from_secs(seconds.unsigned_abs());
@@ -184,7 +200,7 @@ mod tests {
     fn a_client_has_a_name_on_one_line() {
         let certificate = ends_in(1000);
         let read = |certificate: &CertificateDer<'_>| Certified::read(std::slice::from_ref(certificate), 1, 0);
-        // One without a subject.
+        // A certificate without a subject.
         let mut params = CertificateParams::new(Vec::new()).unwrap();
         params.distinguished_name = rcgen::DistinguishedName::new();
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
@@ -208,7 +224,8 @@ mod tests {
         {
             assert!((first..first + 5).contains(&until(ends)), "{ends:?}: {}", until(ends));
         }
-        // Its own counts in any case.
+        // The end of the client's own certificate always counts, even if it's
+        // before the start of the handshake.
         assert_eq!(until(&[-9, 1000]), 0);
         let one = Certified::read(&[ends_in(1000)], 1, now).unwrap();
         assert!(one.holds(1) && !one.holds(2));

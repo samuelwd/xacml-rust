@@ -21,22 +21,22 @@ use crate::{Delivery, Fate, Format, Item, Service, Severity, Transport, Trouble}
 
 /// A syslog receiver, such as rsyslog, syslog-ng, QRadar, or ArcSight.
 ///
-/// Each record is one RFC 5424 message with the type of its event as MSGID. With
-/// [`Format::Json`](crate::Format::Json) and the other JSON formats a message is
-/// plain ASCII.
+/// Each record is one RFC 5424 message, with the type of its event as MSGID (cut to 32 characters).
+/// With [`Format::Json`](crate::Format::Json) and the other JSON formats, a message is plain ASCII.
 ///
-/// Syslog has no confirmation: a record counts as sent once the operating system
-/// has it. When a connection breaks, what went over it in the last 5 minutes, up to
-/// 4 MiB and at least the last batch, is sent again over the next one, since it may
-/// not have arrived. A receiver tells the copies by the ID in the record. What is
-/// older, or beyond that, can be lost without a trace, and so can what was on the way when
-/// the application ended, with a spool too. A connection breaks when the receiver confirms
-/// nothing for 30 seconds (on Linux).
+/// Syslog has no confirmation, so a record counts as sent once the operating system has it.
+/// When a connection breaks, its records from the last 5 minutes are sent again over the next
+/// one, because they may not have arrived. This covers up to 4 MiB, and at least the last
+/// batch. A receiver can recognize the copies by the ID in the record. Older records and those
+/// beyond this limit can be lost without a trace. So can records that were on their way when
+/// the application ended, even with a spool. A connection counts as broken if the receiver's system
+/// leaves data unacknowledged for 30 seconds (on Linux).
 ///
-/// If the receiver ends one connection after another right after it was sent something, the
-/// messages are sent in ever smaller parts, until it's clear over which one it does. That one
-/// is tried again by itself, and given up after eight such failures, if others arrived after
-/// each of them. It then counts among the dropped. In an outage none is given up.
+/// If the receiver closes several connections in a row right after data was sent, the messages
+/// are sent in smaller and smaller parts until the messages that cause this are found. Those are
+/// retried over a separate connection. A message is given up and counted as dropped after it has
+/// failed alone eight times, if other messages arrived after each failure. No message is given up
+/// during an outage. Messages that are still being retried at the shutdown count as dropped too.
 ///
 /// ```
 /// use audit_log::{Destination, Syslog};
@@ -83,79 +83,78 @@ impl Syslog {
         }
     }
 
-    /// Over TLS to `<host>:<port>`, usually port 6514. The server's certificate has
-    /// to be valid for the host.
+    /// Sends over TLS to `<host>:<port>`, usually port 6514. The server's certificate must be valid
+    /// for the host.
     #[cfg(feature = "syslog-tls")]
     pub fn tls(address: impl Into<String>) -> Self {
         Self::new(To::Tls(address.into()))
     }
 
-    /// Over TCP to `<host>:<port>`, usually port 601. Whoever is on the way can read
-    /// and change the records: use it on this machine or in a network that you trust.
+    /// Sends over TCP to `<host>:<port>`, usually port 601. Anyone on the network path can read and
+    /// change the records, so only use it on this machine or in a trusted network.
     pub fn tcp(address: impl Into<String>) -> Self {
         Self::new(To::Tcp(address.into()))
     }
 
-    /// To a datagram socket of a collector on this machine that takes RFC 5424.
+    /// Sends to the datagram socket of a collector on this machine that accepts RFC 5424.
     #[cfg(unix)]
     pub fn unix(path: impl Into<PathBuf>) -> Self {
         Self::new(To::Unix(path.into()))
     }
 
-    /// Sets the facility, from 0 to 23. Without it, that's 13, log audit.
+    /// Sets the facility, from 0 to 23 (13, log audit, by default).
     pub fn facility(mut self, facility: u8) -> Self {
         self.facility = facility.min(23);
         self
     }
 
-    /// Sets the longest message with its header, in bytes (8,000 without it, from 2,048 to
-    /// 2 MiB). A record that is longer loses parts, as with
-    /// [`Builder::longest_record`](crate::Builder::longest_record), and names them in its
-    /// `cut`. A receiver has to take messages of this length: rsyslog takes 8,096 bytes unless
-    /// its `maxMessageSize` says otherwise, and syslog-ng 64 KiB (`log-msg-size()`). One that
-    /// gets a longer message cuts it, and may read the rest as another message, or ends the
-    /// connection.
+    /// Sets the longest message in bytes, including its header (8,000 by default, from 2,048 to 2
+    /// MiB). A longer record loses parts, as with
+    /// [`Builder::longest_record`](crate::Builder::longest_record), and lists them in its `cut`.
+    ///
+    /// The receiver must accept messages of this length. rsyslog accepts 8,096 bytes unless its
+    /// `maxMessageSize` is changed, and syslog-ng 64 KiB (`log-msg-size()`). A receiver that gets a
+    /// longer message cuts it, and may read the rest as another message, or closes the connection.
     pub fn longest_message(mut self, bytes: usize) -> Self {
         self.longest = bytes.clamp(2048, 2 << 20);
         self
     }
 
-    /// The longest record that fits, whatever is in the header.
+    /// Returns the length of the longest record that fits with any header.
     pub(crate) fn longest_record(&self) -> usize {
         self.longest - LONGEST_HEADER
     }
 
-    /// Sets the APP-NAME. Without it, that's the name of the service.
+    /// Sets the APP-NAME (the name of the service by default).
     pub fn app_name(mut self, name: impl Into<String>) -> Self {
         self.app = Some(name.into());
         self
     }
 
-    /// Sets the HOSTNAME. Without it, that's the host of the service.
+    /// Sets the HOSTNAME (the host of the service by default).
     pub fn hostname(mut self, name: impl Into<String>) -> Self {
         self.host = Some(name.into());
         self
     }
 
-    /// Sets the name that the server's certificate has to be valid for, if it isn't
-    /// the host in the address.
+    /// Sets the name for which the server's certificate must be valid, if it isn't the host in the
+    /// address.
     #[cfg(feature = "syslog-tls")]
     pub fn server_name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
-    /// Trusts the certificates in a PEM file, in place of those that the system
-    /// trusts. The file is read again for each connection.
+    /// Trusts the certificates in a PEM file instead of those that the system trusts. The file is
+    /// read again for each connection.
     #[cfg(feature = "syslog-tls")]
     pub fn ca_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.tls.ca = Some(path.into());
         self
     }
 
-    /// Shows a client certificate: PEM files with the certificate, followed by those
-    /// of its issuers, and with the private key. They're read again for each
-    /// connection.
+    /// Presents a client certificate. The first PEM file has the certificate, followed by those of
+    /// its issuers. The second has the private key. Both are read again for each connection.
     #[cfg(feature = "syslog-tls")]
     pub fn client_certificate(
         mut self,
@@ -167,24 +166,24 @@ impl Syslog {
     }
 }
 
-/// More than the priority (5 bytes), the version, the time (27), HOSTNAME (255), APP-NAME
-/// (48), PROCID (10), MSGID (32), and what is between them.
+/// More than the longest header: the priority (5 bytes), the version, the time (27), HOSTNAME
+/// (255), APP-NAME (48), PROCID (10), MSGID (32), and the separators.
 const LONGEST_HEADER: usize = 400;
 
-/// Records that went over the connection, and may be lost with it.
+/// Messages that were sent over the connection, and may be lost if it breaks.
 struct Sent {
     frames: Vec<u8>,
-    /// Where each message in it ends.
+    /// The positions in `frames` where the messages end.
     ends: Vec<usize>,
     at: Instant,
-    /// Over an earlier connection too.
+    /// Whether the messages were already sent over an earlier connection too.
     twice: bool,
-    /// The connection stayed open after it.
+    /// Whether the connection stayed open after the messages were sent.
     stood: bool,
 }
 
 impl Sent {
-    /// Takes the second half of the messages out.
+    /// Removes the second half of the messages, and returns it.
     fn split(&mut self) -> Option<Sent> {
         let half = self.ends.len() / 2;
         let at = *self.ends.get(half.checked_sub(1)?)?;
@@ -199,41 +198,43 @@ impl Sent {
     }
 }
 
-/// After how many connections in a row that end right after something was sent, it's looked
-/// for the message at fault.
+/// After this many connections in a row that ended right after data was sent, the sender searches
+/// for the message that causes this.
 const SOON: u32 = 2;
-/// How long to look whether it ends one.
+/// How long a connection must stay open after a message to show that the message doesn't end it.
 const PROOF: Duration = Duration::from_millis(500);
 
-/// How much is kept to be sent again, beside the last batch, and for how long.
+/// The most bytes that are kept to be sent again, and how long they're kept. The last batch is kept
+/// even if it alone has more bytes.
 const KEPT: usize = 4 << 20;
 const KEPT_FOR: Duration = Duration::from_secs(300);
 pub(crate) struct Sender {
     settings: Syslog,
-    /// ` 1 ` and what follows the time, up to the type.
+    /// The HOSTNAME, APP-NAME, and PROCID, which come between the time and the type.
     middle: String,
     connection: Option<Connection>,
-    /// The oldest first.
+    /// The messages that may have to be sent again, the oldest first.
     sent: VecDeque<Sent>,
-    /// From here on they have to go over the present or the next connection again.
+    /// The index in `sent` from which messages must be sent again, over the current or the next
+    /// connection.
     again: Option<usize>,
-    /// While nothing waits: when to try again, and how long to wait after that.
+    /// When to try again while there are no new records, and the wait before that attempt.
     pause: Option<(Instant, Duration)>,
-    /// How many connections in a row ended right after something was sent.
+    /// How many connections in a row ended right after data was sent.
     ended: u32,
-    /// It's looked for the message at fault.
+    /// Whether the sender is searching for the message that ends connections.
     searching: bool,
-    /// The search came further in the last attempt.
+    /// Whether the last attempt made progress in the search.
     further: bool,
     /// The messages that failed alone.
     suspects: Vec<Suspect>,
-    /// How many of them to send at once.
+    /// How many of the suspects to send at once.
     at_once: usize,
-    /// Records that counted as taken and are given up.
+    /// The number of records that were reported as taken and have been given up since.
     lost: u64,
 }
 
-/// A field of the header: printable ASCII without spaces, or `-`.
+/// Returns a field of the header: printable ASCII without spaces, or `-` if the text is empty.
 fn field(text: &str, longest: usize) -> String {
     let field: String = text
         .chars()
@@ -292,7 +293,7 @@ impl Sender {
             &self.middle,
             field(item.kind(), 32),
         );
-        // No structured data: the record has it all.
+        // There's no structured data, because the record has everything.
         out.extend_from_slice(format!("<{priority}>1 {time} {middle} {kind} - ").as_bytes());
         out.extend_from_slice(item.bytes());
     }
@@ -383,7 +384,7 @@ impl Sender {
         Ok(Connection::Tls(Box::new(Encrypted { session, stream })))
     }
 
-    /// Looks whether the connection still stands.
+    /// Checks the state of the connection.
     fn look(&mut self) {
         match self.connection.as_mut().map(Connection::health) {
             None => {}
@@ -400,7 +401,8 @@ impl Sender {
             }
             Some(Health::Broken) => self.lose(false),
             Some(Health::Ended) => {
-                // Bytes that crossed the end of the connection are lost without an error.
+                // Data that is sent while the receiver closes the connection is lost without an
+                // error.
                 let just_sent = self.sent.back();
                 let clean =
                     just_sent.is_some_and(|sent| sent.at.elapsed() >= Duration::from_secs(1));
@@ -409,9 +411,9 @@ impl Sender {
         }
     }
 
-    /// The connection is gone: what went over it goes over the next one. If the receiver
-    /// ended it, once is enough: one that ends each connection after a while would get
-    /// the same records again and again.
+    /// Discards the connection, and marks its messages to be sent again. If the receiver closed it
+    /// cleanly, messages that were already sent twice are left out. Otherwise, a receiver that
+    /// closes each connection after a while would get the same records again and again.
     fn lose(&mut self, clean: bool) {
         self.connection = None;
         self.ended = if clean { 0 } else { self.ended + 1 };
@@ -421,7 +423,7 @@ impl Sender {
         self.again = (!self.sent.is_empty()).then_some(0);
     }
 
-    /// Forgets what has arrived by all signs, or is too much to keep.
+    /// Discards messages that have probably arrived, or that exceed the limit.
     fn trim(&mut self) {
         if self.again.is_some() {
             return;
@@ -435,13 +437,15 @@ impl Sender {
         }
     }
 
-    /// Makes sure that there's a connection, and that what may be lost went over it.
+    /// Makes sure that there's a connection, and sends the messages that may have been lost over
+    /// it.
     fn ready(&mut self, timeout: Duration, end: Instant) -> Result<(), Trouble> {
         self.look();
         if self.connection.is_none() {
             self.connection = Some(self.connect(timeout)?);
         }
-        // Only a search ends it, and without anything to send again there's none.
+        // A search begins after several connections in a row ended early, if there are messages to
+        // send again. Only a completed search ends it.
         self.searching |= self.ended >= SOON && self.again.is_some();
         if self.searching {
             self.find_fault(timeout, end)?;
@@ -457,7 +461,7 @@ impl Sender {
                 break;
             };
             if !first && end.saturating_duration_since(Instant::now()) < timeout / 2 {
-                // The rest at the next attempt, over the same connection.
+                // The remaining messages are sent at the next attempt, over the same connection.
                 return Err(Trouble::Timeout);
             }
             first = false;
@@ -468,7 +472,8 @@ impl Sender {
             (sent.at, sent.twice) = (Instant::now(), true);
             self.again = Some(index + 1);
         }
-        // Then a connection that ends over new records ends over nothing else.
+        // After an early end, waits until the connection has stayed open after the old messages. If
+        // it then ends after new records, those are probably the cause.
         if resent && self.ended > 0 {
             let open = self.connection.as_mut();
             if !open.is_some_and(|connection| connection.stays_open(PROOF)) {
@@ -542,7 +547,7 @@ impl Transport for Sender {
         for item in items {
             message.clear();
             self.message(item, &mut message);
-            // From a spool that was filled with other settings.
+            // The record comes from a spool that was filled with other settings.
             if message.len() > self.settings.longest {
                 fates.push(Fate::Refused);
                 continue;
@@ -563,8 +568,8 @@ impl Transport for Sender {
             return Delivery::Again(io_trouble(&error), None);
         }
         if careful {
-            // They count as taken once the connection has stood. If it didn't, the log finds
-            // out which one is at fault.
+            // The records count as taken once the connection has stayed open. If it doesn't, the
+            // delivery thread finds the record that causes this.
             if !connection.stays_open(PROOF) {
                 (self.connection, self.ended) = (None, 1);
                 return Delivery::Failed(Trouble::Connect);
@@ -606,7 +611,7 @@ impl Transport for Sender {
     }
 
     fn lost_at_the_end(&mut self) -> u64 {
-        // The last attempt of each failed.
+        // The last attempt failed for each of these messages.
         self.suspects.drain(..).count() as u64 + self.lost()
     }
 }
@@ -627,12 +632,12 @@ impl Sender {
             };
             match socket.send(&message) {
                 Ok(_) => fates.push(Fate::Taken),
-                // Longer than the socket takes, today and tomorrow.
+                // The message is longer than the socket will ever accept.
                 Err(error) if error.raw_os_error() == Some(libc::EMSGSIZE) => {
                     fates.push(Fate::Refused);
                 }
                 Err(error) => {
-                    // A new collector has a new socket. The ones without a fate are sent
+                    // A restarted collector has a new socket. The records without a fate are sent
                     // again.
                     self.connection = None;
                     if fates.is_empty() {
@@ -656,7 +661,7 @@ impl Drop for Sender {
         {
             self.lose(false);
         }
-        // One more attempt, a short one: nobody can make it later.
+        // There's only a short last attempt, because no later one is possible.
         let timeout = Duration::from_secs(1);
         if self.again.is_some()
             && self.ready(timeout, after(timeout)).is_ok()
@@ -680,7 +685,8 @@ mod tests {
         );
     }
 
-    /// A sender that sent batches of so many bytes, each of messages of 10 bytes.
+    /// Creates a sender that sent batches with these numbers of bytes, in messages of 10 bytes
+    /// each.
     fn sent(batches: &[usize]) -> Sender {
         let mut sender = Sender::new(Syslog::tcp("127.0.0.1:1"));
         for bytes in batches {
@@ -701,19 +707,19 @@ mod tests {
 
     #[test]
     fn what_is_kept_to_be_sent_again_has_bounds() {
-        // The oldest go beyond 4 MiB, but never the last batch.
+        // The oldest batches are discarded above 4 MiB, but never the last batch.
         let mut sender = sent(&[3 << 20, 2 << 20, 1 << 20]);
         sender.trim();
         assert_eq!(sizes(&sender), [2 << 20, 1 << 20]);
         let mut sender = sent(&[10, 5 << 20]);
         sender.trim();
         assert_eq!(sizes(&sender), [5 << 20]);
-        // Not while they have to be sent again.
+        // Nothing is discarded while the messages must be sent again.
         let mut sender = sent(&[3 << 20, 2 << 20]);
         sender.again = Some(0);
         sender.trim();
         assert_eq!(sender.sent.len(), 2);
-        // The time.
+        // Batches are also discarded after the time limit.
         let mut sender = sent(&[10, 20]);
         if let Some(old) = Instant::now().checked_sub(KEPT_FOR + PROOF) {
             sender.sent[0].at = old;
@@ -728,7 +734,7 @@ mod tests {
         sender.sent[0].twice = true;
         sender.lose(true);
         assert_eq!((sizes(&sender), sender.again), (vec![20], Some(0)));
-        // After a break nobody knows.
+        // After a broken connection, it isn't known which messages arrived.
         let mut sender = sent(&[10, 20]);
         sender.sent[0].twice = true;
         sender.lose(false);

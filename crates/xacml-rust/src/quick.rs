@@ -1,10 +1,11 @@
-//! A quick reader of requests in their usual form.
+//! A fast reader for requests in their usual form.
 //!
-//! It reads a `<Request>` of plain attributes in one pass, with no tree.
-//! Whatever else it meets, a fault too, it gives up on, and the whole reader
-//! in [`crate::request`] reads the document from the start. So every refusal,
-//! and its message, is the whole reader's. What is taken here must be read
-//! exactly as it is there: `quick/tests.rs` compares the two.
+//! It reads a `<Request>` with plain attributes in one pass, without building a
+//! tree. If it finds anything else, including an error, it stops, and the whole
+//! reader in [`crate::request`] reads the document from the start. Every error
+//! and its message therefore comes from the whole reader. A document that this
+//! reader accepts must give exactly the same request as with the whole reader.
+//! `quick/tests.rs` compares the two.
 
 use std::borrow::Cow;
 
@@ -16,14 +17,15 @@ use crate::text::Text;
 use crate::value::Value;
 use crate::xml::{LONGEST_NAMESPACE, Limits, XACML, XML, XSI, is_schema_hint};
 
-/// How deep the elements of a request without content nest.
+/// The nesting depth of the elements in a request without content.
 const DEPTH: usize = 4;
-/// The most namespaces, and attributes with them, that the `<Request>` tag may
-/// have here. No other tag has as many attributes.
+/// Maximum number of namespaces that the `<Request>` tag can declare here, and
+/// maximum number of its attributes, including the declarations. No other tag
+/// has as many attributes.
 const NAMESPACES: usize = 4;
 const ATTRIBUTES: usize = 8;
 
-/// The XML declarations it knows.
+/// The XML declarations that this reader accepts.
 const DECLARATIONS: [&str; 5] = [
     r#"<?xml version="1.0" encoding="UTF-8"?>"#,
     r#"<?xml version="1.0" encoding="utf-8"?>"#,
@@ -32,8 +34,8 @@ const DECLARATIONS: [&str; 5] = [
     r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?>"#,
 ];
 
-/// How many bytes from the start are plain text: neither one of `stops`, nor a
-/// control character. It looks at eight at a time, as one number.
+/// Returns the number of bytes at the start that are neither in `stops` nor
+/// below 0x20. It checks eight bytes at a time, as one integer.
 pub(crate) fn plain<const N: usize>(text: &[u8], stops: [u8; N]) -> usize {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGHS: u64 = 0x8080_8080_8080_8080;
@@ -42,9 +44,10 @@ pub(crate) fn plain<const N: usize>(text: &[u8], stops: [u8; N]) -> usize {
     let mut at = 0;
     for word in words {
         let word = u64::from_le_bytes(*word);
-        // The high bit of a byte is set where taking away more than it has
-        // borrows. A borrow can also mark a byte after that one, never one
-        // before it, so the first mark is right.
+        // The subtraction borrows, and sets the high bit of a byte, if the byte
+        // is smaller than the number subtracted from it. A borrow can also mark
+        // a later byte by mistake, but never an earlier one, so the first mark
+        // is always correct.
         let zero = |word: u64| word.wrapping_sub(ONES) & !word;
         let control = word.wrapping_sub(0x20 * ONES) & !word;
         let marks = stops.iter().fold(control, |marks, stop| marks | zero(word ^ stop)) & HIGHS;
@@ -59,10 +62,10 @@ pub(crate) fn plain<const N: usize>(text: &[u8], stops: [u8; N]) -> usize {
 
 const DEFAULT_NAMESPACE: &str = r#" xmlns="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17""#;
 
-/// The references that need no declaration.
+/// The entity references that don't need a declaration.
 const REFERENCES: [(&str, char); 5] = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&quot;", '"'), ("&apos;", '\'')];
 
-/// The two characters over U+001F that XML does not allow.
+/// Checks for the two characters above U+001F that XML doesn't allow.
 fn has_no_character(text: &str) -> bool {
     !text.is_ascii() && text.contains(['\u{FFFE}', '\u{FFFF}'])
 }
@@ -70,17 +73,19 @@ fn has_no_character(text: &str) -> bool {
 struct Reader<'t> {
     text: &'t str,
     at: usize,
-    /// The nodes as the whole reader counts them.
+    /// The number of nodes so far, counted in the same way as in the whole
+    /// reader.
     nodes: u64,
     most_nodes: u64,
-    /// What stands before the name of each element, its colon included.
+    /// The prefix of every element name, including the colon.
     prefix: &'t str,
-    /// The last `<AttributeValue>` start tag, for the next is mostly the same.
+    /// The last `<AttributeValue>` start tag and its data type. The next tag is
+    /// usually the same.
     value_tag: (&'t str, DataType),
     types: &'t [CustomType],
 }
 
-/// Reads a request, or gives `None` when the whole reader has to.
+/// Reads a request. Returns `None` if the whole reader has to read it.
 pub(crate) fn read<'t>(text: &'t str, limits: &Limits, types: &'t [CustomType]) -> Option<Request> {
     let small = limits.depth < DEPTH || limits.attributes < ATTRIBUTES || limits.namespaces < NAMESPACES;
     if text.len() > limits.document_bytes || small {
@@ -123,8 +128,9 @@ fn boolean(text: &str) -> Option<bool> {
     }
 }
 
-/// The ASCII characters that a name may begin with, and those that may follow
-/// (XML 5th edition, 2.3). Any other is left to the whole reader.
+/// The ASCII characters that a name can start with, and those that can follow
+/// (XML 5th edition, 2.3). Names with other characters are left to the whole
+/// reader.
 fn begins_name(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }
@@ -137,15 +143,16 @@ fn is_name(text: &str) -> bool {
     text.bytes().next().is_some_and(begins_name) && text.bytes().all(is_of_name)
 }
 
-/// Whether a prefix is another. Two empty ones are not handed to `==`: it
-/// would look at the 0 bytes at their address, which is none, and on some
-/// processors that takes 100 ns.
+/// Returns whether two prefixes are the same. Two empty prefixes aren't
+/// compared with `==`, because reading 0 bytes at an address that isn't valid
+/// memory can take 100 ns on some processors.
 fn is_prefix(one: &str, other: &str) -> bool {
     one.len() == other.len() && (one.is_empty() || one == other)
 }
 
-/// Notes a namespace, `None` for one that is not plain or is one too many.
-/// Gives whether its prefix was declared before.
+/// Records a namespace declaration. Returns whether the prefix was declared
+/// before, or `None` if the declaration isn't a plain one or there are too
+/// many.
 fn declare<'t>(known: &mut [(&'t str, &'t str)], count: &mut usize, prefix: &'t str, uri: &'t str) -> Option<bool> {
     let twice = known[..*count].iter().any(|known| is_prefix(known.0, prefix));
     if matches!(uri, "" | XML | "http://www.w3.org/2000/xmlns/") || uri.len() > LONGEST_NAMESPACE {
@@ -173,14 +180,14 @@ impl<'t> Reader<'t> {
         self.rest().starts_with(expected.as_bytes()).then(|| self.at += expected.len())
     }
 
-    /// Takes what fits, which may be nothing.
+    /// Takes the bytes that fit, which can be none.
     fn take_while(&mut self, fits: impl Fn(u8) -> bool) -> Option<&'t str> {
         let start = self.at;
         self.at += self.rest().iter().take_while(|byte| fits(**byte)).count();
         self.text.get(start..self.at)
     }
 
-    /// Whether there was any.
+    /// Returns whether there was any white space.
     fn skip_space(&mut self) -> bool {
         let start = self.at;
         while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
@@ -189,8 +196,9 @@ impl<'t> Reader<'t> {
         self.at > start
     }
 
-    /// Takes a tag's start, such as `<Attribute` or `</Attribute>`, with the
-    /// prefix put in. What follows a start tag's name is not looked at here.
+    /// Takes the start of a tag, such as `<Attribute` or `</Attribute>`, with
+    /// the prefix inserted. The text after the name of a start tag isn't
+    /// checked here.
     #[inline(always)]
     fn tag(&mut self, whole: &'static str) -> Option<()> {
         if self.prefix.is_empty() {
@@ -202,8 +210,8 @@ impl<'t> Reader<'t> {
         self.take(name)
     }
 
-    /// Takes the start of the next element within this one, which must have
-    /// this name. Gives false at the end of this one.
+    /// Takes the start of the next child element, which must have this name.
+    /// Returns `false` at the end of the parent element.
     #[inline(always)]
     fn child(&mut self, start: &'static str) -> Option<bool> {
         self.nodes += u64::from(self.skip_space());
@@ -214,8 +222,8 @@ impl<'t> Reader<'t> {
         self.tag(start).map(|()| true)
     }
 
-    /// Reads the next attribute of a start tag, as its name and value, or
-    /// gives `None` at the tag's end.
+    /// Reads the next attribute of a start tag and returns its name and value.
+    /// The inner `None` means that the tag ends here.
     fn attribute(&mut self) -> Option<Option<(&'t str, &'t str)>> {
         let spaced = self.skip_space();
         match self.peek()? {
@@ -230,8 +238,9 @@ impl<'t> Reader<'t> {
         self.quoted(quote).map(|value| Some((name, value)))
     }
 
-    /// An attribute's value and the quote after it. Of white space only the
-    /// space is taken, for a reader has to change the others.
+    /// Reads the value of an attribute and the closing quote. A space is the
+    /// only white space that is accepted, because an XML reader has to replace
+    /// the others.
     fn quoted(&mut self, quote: u8) -> Option<&'t str> {
         let start = self.at;
         self.at += plain(self.rest(), [b'<', b'&', quote]);
@@ -243,13 +252,14 @@ impl<'t> Reader<'t> {
         Some(value)
     }
 
-    /// Reads the attributes of a start tag that may have only these, each
-    /// once and named as in ` Category="`. Gives their values and whether the
-    /// element is an empty one.
+    /// Reads the attributes of a start tag. Only the attributes in `known` are
+    /// allowed, each at most once. `known` has the usual form of each one, as
+    /// in ` Category="`, which is read fastest. Another order and single quotes
+    /// are also accepted. Returns the values, and whether the element is empty.
     #[inline(always)]
     fn attributes<const N: usize>(&mut self, known: [&'static str; N]) -> Option<([Option<&'t str>; N], bool)> {
         let mut values = [None; N];
-        // As they mostly come: in this order, with these quotes.
+        // The usual form: in this order, with these quotes.
         for (name, value) in known.iter().zip(&mut values) {
             if self.take(name).is_some() {
                 *value = Some(self.quoted(b'"')?);
@@ -265,14 +275,15 @@ impl<'t> Reader<'t> {
         Some((values, self.tag_end()?))
     }
 
-    /// Whether the start tag is a whole element.
+    /// Reads the end of a start tag. Returns whether the tag is an empty
+    /// element.
     fn tag_end(&mut self) -> Option<bool> {
         let empty = self.take("/").is_some();
         self.take(">")?;
         Some(empty)
     }
 
-    /// The rest of a comment, which may hold no `--` but at its end.
+    /// Reads the rest of a comment, which can only have `--` at its end.
     fn comment(&mut self) -> Option<()> {
         let start = self.at;
         self.at += self.text.get(start..)?.find("--")?;
@@ -285,8 +296,8 @@ impl<'t> Reader<'t> {
         self.take("-->")
     }
 
-    /// The `<Request>` tag with its namespaces. All other elements must have
-    /// the prefix that this one has, and may declare nothing.
+    /// Reads the `<Request>` tag and its namespaces. All other elements must
+    /// have the same prefix and can't declare namespaces.
     fn root(&mut self) -> Option<Request> {
         self.take("<")?;
         self.nodes += 1;
@@ -302,10 +313,11 @@ impl<'t> Reader<'t> {
         let (mut return_policy_ids, mut combined_decision) = (None, None);
         let mut declared = [("", ""); NAMESPACES];
         let mut declarations = 0;
-        // The prefix of an `xsi:schemaLocation`, which changes nothing.
+        // The prefix of a schema hint such as `xsi:schemaLocation`, which has
+        // no effect.
         let mut other = None;
         loop {
-            // The usual ones, then any.
+            // The usual attributes are checked first, and then any other.
             let twice = if self.take(DEFAULT_NAMESPACE).is_some() {
                 declare(&mut declared, &mut declarations, "", XACML)?
             } else if self.take(" ReturnPolicyIdList=\"").is_some() {
@@ -345,7 +357,8 @@ impl<'t> Reader<'t> {
         })
     }
 
-    /// The rest of an `<Attributes>`. `values` is only here to be used again.
+    /// Reads the rest of an `<Attributes>` element. `values` is a buffer that
+    /// is reused.
     fn group(&mut self, values: &mut Vec<Value>) -> Option<Attributes> {
         let ([category], empty) = self.attributes([" Category=\""])?;
         let mut group = Attributes::new(category?);
@@ -367,14 +380,14 @@ impl<'t> Reader<'t> {
         Some(group)
     }
 
-    /// The values of an `<Attribute>`, one at least.
+    /// Reads the values of an `<Attribute>`. There must be at least one.
     fn values(&mut self, values: &mut Vec<Value>) -> Option<()> {
         values.clear();
         loop {
             self.nodes += u64::from(self.skip_space());
             let tag = self.value_tag.0;
             if !tag.is_empty() && self.take(tag).is_some() {
-                // Its attribute.
+                // Counts the `DataType` attribute.
                 self.nodes += 1;
             } else if self.rest().starts_with(b"</") {
                 return (!values.is_empty()).then_some(());
@@ -394,9 +407,10 @@ impl<'t> Reader<'t> {
         }
     }
 
-    /// An `<AttributeValue>` start tag that is not as the last one: kept for the
-    /// next, or its type if it is a whole element. Kept out of the loop above
-    /// too, as what it holds would take the registers of the usual value.
+    /// Reads an `<AttributeValue>` start tag that differs from the last one.
+    /// Returns the data type if the element is empty. Otherwise, the tag is
+    /// stored for the next value. This is a separate function because its
+    /// variables would take registers from the usual case in the loop above.
     #[inline(never)]
     fn other_tag(&mut self) -> Option<Option<DataType>> {
         let start = self.at;
@@ -410,8 +424,9 @@ impl<'t> Reader<'t> {
         Some(None)
     }
 
-    /// A value that is no string. Each part of an X.500 name counts as a node.
-    /// Kept out of the loop above, which grew slower with it there.
+    /// Parses a value that isn't a string. Each part of an X.500 name counts as
+    /// a node. This is a separate function because it made the loop above
+    /// slower.
     #[inline(never)]
     fn other_value(&mut self, data_type: DataType, text: &str) -> Option<Value> {
         let left = usize::try_from(self.most_nodes.saturating_sub(self.nodes)).ok()?;
@@ -421,7 +436,7 @@ impl<'t> Reader<'t> {
         Some(value)
     }
 
-    /// The text up to the next tag.
+    /// Reads the text up to the next tag.
     fn value_text(&mut self) -> Option<Cow<'t, str>> {
         let text = self.run()?;
         if self.peek() != Some(b'&') {
@@ -437,13 +452,14 @@ impl<'t> Reader<'t> {
         Some(Cow::Owned(whole))
     }
 
-    /// Text with nothing in it that has a meaning in XML.
+    /// Reads text that has no characters with a meaning in XML.
     fn run(&mut self) -> Option<&'t str> {
         let start = self.at;
         loop {
             self.at += plain(self.rest(), *b"<>&");
-            // The two control characters that are text as they stand. A
-            // carriage return is not, for a reader has to change it.
+            // Tab and newline are the only control characters that are accepted
+            // as text. A carriage return isn't, because an XML reader has to
+            // replace it.
             if !matches!(self.peek(), Some(b'\t' | b'\n')) {
                 break;
             }

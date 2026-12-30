@@ -1,5 +1,6 @@
-//! `xs:integer` of any size: the functions of core spec A.3 held to what
-//! Python gives (`data/integers.py`), and the limit.
+//! Tests `xs:integer` with numbers of any size, by comparing the functions of core
+//! spec A.3 with Python's results (`data/integers.py`). Also tests the maximum
+//! number of digits.
 
 use xacml_rust::{DataType, Integer, StatusCode, Value};
 
@@ -7,14 +8,15 @@ use crate::functions::ask;
 
 const TABLE: &str = include_str!("../data/integers.txt");
 
-/// An argument of the table, written out.
+/// Returns an argument of the table with all of its digits.
 fn read(written: &str) -> String {
     let Some((piece, count)) = written.split_once('*') else { return written.to_owned() };
     let (sign, piece) = piece.strip_prefix('-').map_or(("", piece), |piece| ("-", piece));
     format!("{sign}{}", piece.repeat(count.parse().unwrap()))
 }
 
-/// A result as the table has it.
+/// Returns a result in the form that the table uses, which has a hash in place of a
+/// long number.
 fn short(text: &str) -> String {
     if text.len() <= 40 {
         return text.to_owned();
@@ -63,7 +65,8 @@ fn integers_calculate_as_those_of_python() {
         let found = one("1.0:integer-to-double", &[&x]).unwrap();
         let wanted = Value::parse(DataType::Double, double).unwrap();
         assert_eq!(found.to_string(), wanted.to_string(), "{a}");
-        // The whole part of that double, which another way gives exactly.
+        // Formatting the double writes all of its digits exactly, so the expected
+        // integer doesn't depend on `double-to-integer`.
         if let Value::Double(wanted) = wanted {
             let found = one("1.0:double-to-integer", &[&format!("double {double}")]);
             let whole = wanted.is_finite().then(|| format!("{wanted:.0}").parse::<Integer>().unwrap());
@@ -83,7 +86,7 @@ fn an_integer_has_so_many_digits_and_no_more() {
     let most = "9".repeat(4096);
     let over = format!("1{}", "0".repeat(4096));
     for sign in ["", "+", "-"] {
-        // Zeros in front are no digits of the number.
+        // Leading zeros don't count as digits of the number.
         let read: Integer = format!("{sign}000{most}").parse().unwrap();
         assert_eq!(read.to_string(), format!("{sign}{most}").trim_start_matches('+'));
         let refused = format!("{sign}{over}").parse::<Integer>().unwrap_err().to_string();

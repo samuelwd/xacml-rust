@@ -3,8 +3,8 @@
 //! c85e51dfac47a78544e8e6d78168bfaff4d5c72c, `cefevent/extensions.py` and
 //! `cefevent/test_event.py`. Copyright (c) 2016 Kamus Hadenes, MIT License.
 //!
-//! Its checks of MAC addresses and of the custom IPv6 fields have no counterpart, as
-//! this crate doesn't write such fields.
+//! The checks of MAC addresses and of the custom IPv6 fields aren't ported, because this
+//! crate doesn't write such fields.
 
 use audit_log::{Destination, Event, Format, Outcome, Party, Service};
 use serde_json::Value;
@@ -29,8 +29,8 @@ fn line(event: Event) -> String {
     gate.text().trim_end().to_owned()
 }
 
-/// The fields of the extension, read as a receiver does: a key is a word before a
-/// bare `=`, and a value goes on until the next one.
+/// Returns the fields of the extension, parsed as a receiver does it: a key is the word
+/// before an unescaped `=`, and its value ends at the next key.
 fn extension(line: &str) -> Vec<(String, String)> {
     let text = line.splitn(8, '|').nth(7).unwrap();
     let mut equals = Vec::new();
@@ -101,7 +101,8 @@ fn every_field_is_in_the_dictionary_and_as_long_as_it_allows() {
         assert!(fields.len() > 15, "{line}");
         for (key, value) in fields {
             let known = &dictionary["keys"][&key];
-            // The dictionary hasn't got `outcome`, of 63 characters in ArcSight's document.
+            // The dictionary doesn't have `outcome`. ArcSight's document limits it to 63
+            // characters.
             if key == "outcome" && known.is_null() {
                 assert!(value.len() <= 63);
                 continue;

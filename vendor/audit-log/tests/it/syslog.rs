@@ -1,4 +1,4 @@
-//! Syslog over TCP, TLS, and a Unix socket.
+//! Tests of syslog over TCP, TLS, and a Unix socket.
 
 use std::io::{BufReader, Read, Write as _};
 use std::os::unix::net::UnixDatagram;
@@ -13,7 +13,7 @@ use crate::common::{Folder, LONG, event, wait};
 use crate::server::Certificates;
 use crate::server::{Stream, give, listen, numbers, start, start_batch};
 
-/// Reads one message by its length.
+/// Reads one message, which begins with its length.
 fn frame(stream: &mut impl Read) -> Option<String> {
     let mut length = String::new();
     loop {
@@ -29,10 +29,10 @@ fn frame(stream: &mut impl Read) -> Option<String> {
     Some(String::from_utf8(message).unwrap())
 }
 
-/// Checks the header, and gives the record.
+/// Checks the header, and returns the record.
 fn record(message: &str) -> Value {
     let parts: Vec<&str> = message.splitn(8, ' ').collect();
-    // Facility 13 and severity 6.
+    // This is facility 13 with severity 6.
     assert_eq!(
         (parts[0], parts[2], parts[3]),
         ("<110>1", "node-1", "doors"),
@@ -48,7 +48,8 @@ fn record(message: &str) -> Value {
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
-/// Reads messages into a list, and closes the first connection after some.
+/// Returns a receiver that adds messages to a list, and closes the first connection
+/// after `first` messages.
 fn receiver(seen: &Seen, first: usize) -> impl Fn(Box<dyn Stream>) + Send + Sync + 'static {
     let (seen, connections) = (Arc::clone(seen), Mutex::new(0));
     move |stream| {
@@ -106,7 +107,7 @@ fn a_broken_connection_loses_nothing() {
     std::thread::sleep(Duration::from_millis(100));
     log.logger().record(event(5)).unwrap();
     assert_eq!(log.shutdown(LONG).records, 0);
-    // The first two came twice, by the same IDs.
+    // The first two messages were sent twice, with the same IDs.
     wait("the rest", || seen.lock().unwrap().len() == 8);
     let records = found(&seen);
     assert_eq!(numbers(&records), [0, 1, 0, 1, 2, 3, 4, 5]);
@@ -115,8 +116,8 @@ fn a_broken_connection_loses_nothing() {
 
 #[test]
 fn every_batch_on_a_dead_connection_is_sent_again() {
-    // Takes connections at the port, and reads nothing from the first one until it dies
-    // with all that is in the kernel's buffers.
+    // The receiver reads nothing from the first connection. The connection then breaks,
+    // and everything in the kernel's buffers is lost.
     let seen = Seen::default();
     let read = receiver(&seen, usize::MAX);
     let connections = Mutex::new(0);
@@ -143,7 +144,7 @@ fn every_batch_on_a_dead_connection_is_sent_again() {
         });
     }
     die.send(()).unwrap();
-    // Nothing else is recorded that would make the sender look at its connection.
+    // No other event is recorded that would make the sender check its connection.
     wait("all of them", || seen.lock().unwrap().len() == 5);
     assert_eq!(numbers(&found(&seen)), [0, 1, 2, 3, 4]);
     log.shutdown(LONG);
@@ -154,7 +155,7 @@ fn a_receiver_that_ends_each_connection_gets_a_record_twice_at_most() {
     let seen = Seen::default();
     let list = Arc::clone(&seen);
     let address = listen(None, move |mut stream| {
-        // Reads what comes for a while, and ends the connection in good order.
+        // The receiver reads for a while, and then closes the connection cleanly.
         let end = std::time::Instant::now() + Duration::from_millis(1500);
         while let Some(message) = frame(&mut stream) {
             list.lock().unwrap().push(message);
@@ -182,7 +183,7 @@ fn a_handshake_ends_in_time_however_slowly_its_bytes_come() {
     let address = listen(None, |mut stream| {
         let mut hello = [0; 1024];
         let _ = stream.read(&mut hello);
-        // The header of a TLS record of 16 KiB, and then a byte now and then.
+        // The header of a TLS record of 16 KiB, followed by a single byte every 50 ms.
         let _ = stream.write_all(&[22, 3, 3, 0x40, 0]);
         while stream.write_all(&[2]).is_ok() {
             std::thread::sleep(Duration::from_millis(50));
@@ -194,7 +195,7 @@ fn a_handshake_ends_in_time_however_slowly_its_bytes_come() {
     let half = Duration::from_millis(500);
     let log = start(Destination::syslog(to).timeout(half));
     give(&log, 1);
-    // The bytes would go on for 13 minutes.
+    // At this speed, the record would take 13 minutes.
     wait("the failure", || log.status().destinations[0].failing);
     log.shutdown(Duration::from_millis(100));
 }
@@ -259,6 +260,52 @@ fn to_a_unix_socket() {
     log.shutdown(LONG);
 }
 
+/// Tests that no record is lost if the socket accepts only the first record of a batch.
+#[test]
+fn a_unix_socket_with_room_for_one_record() {
+    let folder = Folder::new();
+    let path = folder.path("syslog.sock");
+    let socket = UnixDatagram::bind(&path).unwrap();
+    socket.set_read_timeout(Some(LONG)).unwrap();
+    let read = || {
+        let mut bytes = vec![0; 65536];
+        let length = socket.recv(&mut bytes).unwrap();
+        bytes.truncate(length);
+        String::from_utf8(bytes).unwrap()
+    };
+    // Fills the queue of the socket, and then removes one message. The operating system also
+    // limits what each sender has in the queue, so this can take several senders.
+    let mut filled = 0;
+    loop {
+        let other = UnixDatagram::unbound().unwrap();
+        other.connect(&path).unwrap();
+        other.set_nonblocking(true).unwrap();
+        let before = filled;
+        while other.send(b"other").is_ok() {
+            filled += 1;
+        }
+        if filled == before {
+            break;
+        }
+    }
+    read();
+    let log = start_batch(
+        Destination::syslog(Syslog::unix(&path)).timeout(Duration::from_millis(100)),
+        5,
+    );
+    give(&log, 5);
+    let sent = || log.status().destinations[0].sent;
+    wait("the first record", || sent() > 0);
+    assert_eq!(sent(), 1);
+    for _ in 1..filled {
+        assert_eq!(read(), "other");
+    }
+    let records: Vec<_> = (0..5).map(|_| record(&read())).collect();
+    assert_eq!(numbers(&records), [0, 1, 2, 3, 4]);
+    let left = log.shutdown(LONG);
+    assert_eq!(left.records, 0);
+}
+
 #[test]
 fn a_receiver_that_does_not_read() {
     let address = listen(None, |stream| {
@@ -268,7 +315,7 @@ fn a_receiver_that_does_not_read() {
     let log = start(
         Destination::syslog(Syslog::tcp(address.to_string())).timeout(Duration::from_millis(200)),
     );
-    // How much the operating system takes in the receiver's place differs.
+    // How much data the operating system accepts for the receiver varies.
     wait("the failure", || {
         for number in 0..500 {
             log.logger()
@@ -284,7 +331,8 @@ fn a_receiver_that_does_not_read() {
     assert!(log.shutdown(Duration::from_millis(500)).records > 0);
 }
 
-/// Listens at an address, and gives each connection and its number to a function.
+/// Listens on a free port, and calls a function with the number and the stream of each
+/// connection.
 fn connections(take: impl Fn(usize, std::net::TcpStream) + Send + 'static) -> std::net::SocketAddr {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -301,7 +349,7 @@ fn no_message_is_longer_than_the_receiver_takes() {
     let seen = Seen::default();
     let address = listen(None, receiver(&seen, usize::MAX));
     let syslog = || Syslog::tcp(address.to_string()).hostname("node-1");
-    // What is short in the record is six times as long in ASCII.
+    // This character takes six bytes when it's escaped in ASCII.
     let long = || event(1).detail("note", "\u{e9}".repeat(2000));
     let formats = [
         audit_log::Format::Json,
@@ -327,7 +375,7 @@ fn no_message_is_longer_than_the_receiver_takes() {
         wait("both", || seen.lock().unwrap().len() == 2);
         let seen = seen.lock().unwrap();
         assert!(seen[0].len() <= most, "{format:?}: {}", seen[0].len());
-        // It says what is missing.
+        // The record lists what is missing.
         assert!(seen[0].contains("/details"), "{format:?}: {}", seen[0]);
         assert!(!seen[1].contains("/details"), "{format:?}: {}", seen[1]);
     }
@@ -363,7 +411,8 @@ fn a_record_from_a_spool_that_is_too_long_now_is_refused() {
 fn a_message_over_which_the_receiver_ends_the_connection_holds_up_no_other() {
     let seen = Seen::default();
     let list = Arc::clone(&seen);
-    // As a receiver does that gets a longer message than it takes: it reads no further.
+    // A receiver that gets a message above its limit does the same: it stops reading and
+    // closes.
     let address = listen(None, move |stream| {
         let mut stream = BufReader::new(stream);
         while let Some(message) = frame(&mut stream) {
@@ -390,10 +439,10 @@ fn a_message_over_which_the_receiver_ends_the_connection_holds_up_no_other() {
     wait("the others", || {
         (0..10).all(|number| number == 4 || of(number))
     });
-    // Nothing is given up while no other one shows that the receiver works.
+    // The message isn't given up as long as no other message arrives after its failures.
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(log.status().destinations[0].dropped, 0);
-    // Then it's told, and the next ones arrive.
+    // After that, the loss is reported, and the next messages arrive.
     let mut next = 10;
     wait("the end of the attempts", || {
         log.logger().record(event(next)).unwrap();
@@ -417,7 +466,7 @@ fn a_shutdown_makes_one_more_attempt_after_a_break() {
     let read = receiver(&seen, usize::MAX);
     let address = connections(move |number, stream| {
         if number == 0 {
-            // It goes away with everything that it was sent.
+            // The connection ends, and all data that was sent over it is lost.
             stream.peek(&mut [0]).unwrap();
             drop(stream);
         } else {
@@ -433,7 +482,8 @@ fn a_shutdown_makes_one_more_attempt_after_a_break() {
 
 #[test]
 fn an_outage_behind_a_balancer_gives_up_nothing() {
-    // It takes connections, and ends them as nobody is behind it.
+    // The load balancer accepts connections and closes them, because no receiver is
+    // behind it.
     let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let is_down = Arc::clone(&down);
     let seen = Seen::default();
@@ -458,7 +508,7 @@ fn an_outage_behind_a_balancer_gives_up_nothing() {
     down.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut number = 60;
     wait("every record", || {
-        // Records go on coming.
+        // New records keep arriving.
         log.logger().record(event(number)).unwrap();
         number += 1;
         std::thread::sleep(Duration::from_millis(50));
@@ -474,7 +524,7 @@ fn an_outage_behind_a_balancer_gives_up_nothing() {
 #[test]
 fn a_message_that_failed_alone_is_told_at_the_end() {
     let address = listen(None, |mut stream| {
-        // It ends every connection over what it's sent.
+        // The receiver closes every connection over which it gets this message.
         while let Some(message) = frame(&mut stream) {
             if message.contains("poison") {
                 return;
@@ -508,7 +558,7 @@ fn a_message_that_failed_alone_arrives_after_an_outage_though_nothing_follows() 
     });
     let log = start(Destination::syslog(Syslog::tcp(address.to_string())));
     log.logger().record(event(1)).unwrap();
-    // Long enough for the search to end with the only message.
+    // This is long enough for the search to end with the only message.
     std::thread::sleep(Duration::from_secs(5));
     down.store(false, std::sync::atomic::Ordering::SeqCst);
     wait("the message", || numbers(&found(&seen)).contains(&1));
@@ -532,13 +582,14 @@ fn after_an_outage_it_is_as_quick_as_before() {
     let destination = Destination::syslog(Syslog::tcp(address.to_string()));
     let log = start(destination.linger(quick).retry(quick, quick));
     log.logger().record(event(0)).unwrap();
-    // Long enough for connections that end though nothing was sent over them.
+    // This is long enough for connections that end although nothing was sent over them.
     std::thread::sleep(Duration::from_secs(4));
     down.store(false, std::sync::atomic::Ordering::SeqCst);
     log.logger().record(event(1)).unwrap();
     wait("both", || numbers(&found(&seen)).len() >= 2);
-    // One after the other. If each connection were still watched for half a second, none
-    // would arrive sooner. On a slow machine some don't either.
+    // The records are sent one after another. If the sender still watched each
+    // connection for half a second, none would arrive sooner. On a slow machine, some
+    // take longer anyway, so only the quickest counts.
     let quickest = (2..42).map(|number| {
         let begin = std::time::Instant::now();
         log.logger().record(event(number)).unwrap();

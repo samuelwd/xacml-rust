@@ -1,10 +1,10 @@
-//! Makes policies that refer to each other, and a provider that returns them,
-//! or goes wrong at some of its calls.
+//! Generates policies that refer to each other, and a provider that returns them or
+//! makes an error in some of its calls.
 //!
-//! The target fails if the library panics, if a build succeeds although the
-//! provider went wrong, if the policies of a provider that does not go wrong
-//! answer otherwise than the same ones added with `reference`, or if a reload
-//! that fails changes an answer. `fuzz/README.md` says how to run it.
+//! The target fails if the library panics, or if a build succeeds although the
+//! provider made an error. It also fails if the policies of a correct provider give
+//! different answers than the same policies added with `reference`, or if a failed
+//! reload changes an answer. `fuzz/README.md` describes how to run it.
 
 #![no_main]
 
@@ -70,16 +70,16 @@ fn document(choices: &mut Choices<'_>, number: usize) -> Document {
     Document { is_set, id, version, xml }
 }
 
-/// What a provider does at each call, and what came of it.
+/// What a provider does in each call, and what it returned.
 struct State {
     roots: Vec<Document>,
     library: Vec<Document>,
-    /// What to do at each call to `policy`, honest past the end.
+    /// What to do in each call to `policy`. After the end, the provider is correct.
     script: Mutex<Vec<u8>>,
     calls: AtomicUsize,
-    /// Whether it went wrong in a way that no build may pass over.
+    /// Whether the provider made an error that every build must report.
     was_wrong: AtomicBool,
-    /// The references that it had nothing for, and what it had for others.
+    /// The references for which the provider returned nothing.
     had_none: Mutex<Vec<PolicyReference>>,
     gave: Mutex<Vec<Document>>,
 }
@@ -88,15 +88,17 @@ struct State {
 struct Provider(Arc<State>);
 
 impl State {
-    /// The newest one that fits, as the documentation says to find it.
+    /// Returns the newest document that matches, as `PolicyReference::newest` selects
+    /// it, or `None` if none matches. Returns an error if `newest` does.
     fn honest(&self, wanted: &PolicyReference) -> Result<Option<&Document>, LookupError> {
         let of_name = || self.library.iter().filter(|one| one.is_set == wanted.is_set && wanted.id == *one.id);
         let newest = wanted.newest(of_name().map(|one| one.version))?;
         Ok(newest.and_then(|version| of_name().find(|one| one.version == version)))
     }
 
-    /// Whether a reference leads to nothing that it gave. One that it had
-    /// nothing for may still lead to what it gave for another.
+    /// Returns whether a reference leads to none of the returned documents. A
+    /// reference for which the provider returned nothing can still lead to a
+    /// document that it returned for another one.
     fn is_missing(&self) -> bool {
         let gave = self.gave.lock().unwrap();
         self.had_none.lock().unwrap().iter().any(|wanted| {
@@ -130,7 +132,7 @@ impl PolicyProvider for Provider {
             Ok(Some(one.xml.as_str().into()))
         };
         match action {
-            // The other kind, or another name.
+            // Another kind of document, or another name.
             200..=219 => {
                 let other = state.library.iter().find(|one| one.is_set != wanted.is_set || wanted.id != *one.id);
                 if other.is_some() {
@@ -138,7 +140,7 @@ impl PolicyProvider for Provider {
                 }
                 give(other.or(honest))
             }
-            // A version that the reference does not take.
+            // A version that the reference doesn't accept.
             220..=229 => {
                 let named = |one: &&Document| one.is_set == wanted.is_set && wanted.id == *one.id;
                 let fits = |one: &&Document| wanted.newest([one.version]).is_ok_and(|newest| newest.is_some());
@@ -167,7 +169,7 @@ fn builder(broken: BrokenReferences) -> PdpBuilder {
     Pdp::builder().combine_roots(Combining::DenyOverrides).broken_references(broken)
 }
 
-/// The decision for each of a few requests, with the policies that made it.
+/// Returns the decisions for a few requests, each with the policies that applied.
 fn answers(pdp: &Pdp) -> Vec<String> {
     (0..4)
         .map(|number| {
@@ -198,14 +200,16 @@ libfuzzer_sys::fuzz_target!(|input: &[u8]| {
         }))
     };
     for broken in [BrokenReferences::Refuse, BrokenReferences::Indeterminate] {
-        // One that never goes wrong, and the same policies added by hand.
+        // A provider that is always correct, and the same policies added with
+        // `reference`.
         let honest = state(Vec::new());
         let provided = builder(broken).policy_provider(honest.clone()).build();
         let added = roots.iter().fold(builder(broken), |builder, one| builder.root(&one.xml));
         let added = library.iter().fold(added, |builder, one| builder.reference(&one.xml)).build();
         match (&provided, &added) {
             (Ok(provided), Ok(added)) => assert_eq!(answers(provided), answers(added), "the same policies"),
-            // Two of one version that nothing refers to, say.
+            // This can happen, for example, if two documents that nothing refers to
+            // have the same ID and version. The provider never loads them.
             (Ok(_), Err(_)) => {}
             (Err(error), Ok(_)) => panic!("a provider that does what it should: {error}"),
             (Err(_), Err(_)) => {}
@@ -222,7 +226,8 @@ libfuzzer_sys::fuzz_target!(|input: &[u8]| {
             assert!(may_miss || !faulty.0.is_missing(), "a missing policy was passed over");
         }
 
-        // A first load with no faults, and then one that may have them.
+        // The provider makes no errors in the first load, and can make some in the
+        // second.
         let changing = state(Vec::new());
         let Ok(pdp) = ReloadablePdp::new(builder(broken).policy_provider(changing.clone())) else { continue };
         let before = answers(&pdp.current());

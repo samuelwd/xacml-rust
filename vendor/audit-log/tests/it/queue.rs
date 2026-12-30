@@ -54,7 +54,7 @@ fn a_destination_that_hangs_holds_up_neither_the_caller_nor_the_others() {
         log.logger().record(event(number)).unwrap();
     }
     assert!(start.elapsed() < Duration::from_secs(5));
-    // The file gets all, and the record of the dropped ones.
+    // The file gets all events, and the report of the dropped ones.
     wait("the file", || log.status().destinations[1].sent >= 100);
     let stuck = log.status().destinations[0].clone();
     assert!(stuck.dropped >= 80 && stuck.waiting >= 10, "{stuck:?}");
@@ -86,7 +86,7 @@ fn it_says_stop_before_the_answer() {
     logger.record_and_wait(event(0), LONG).unwrap();
     assert_eq!(logger.ready(), Ok(()));
 
-    // It hangs: exactly as many are taken as may wait.
+    // The writer hangs, so exactly as many events are accepted as the queue holds.
     gate.set(true, false);
     let taken = (1..100)
         .take_while(|number| logger.record(event(*number)).is_ok())
@@ -95,7 +95,7 @@ fn it_says_stop_before_the_answer() {
     assert_eq!(logger.ready(), Err(Refused::Full));
     assert_eq!(logger.record(event(-1)), Err(Refused::Full));
 
-    // It fails: nothing is taken, and what was taken isn't lost.
+    // The writer fails. No event is accepted, and the accepted ones aren't lost.
     gate.set(false, true);
     wait("the failure", || logger.ready() == Err(Refused::Unwritable));
     assert_eq!(
@@ -132,7 +132,8 @@ fn a_late_record_is_told() {
 #[test]
 fn lines_stay_whole_through_short_and_failed_writes() {
     let gate = Gate::default();
-    // All of them in one batch, which fails about 40 times.
+    // Blocks the writer until the records wait. Later, each write takes at most five
+    // bytes, and some writes fail in the middle of a line.
     gate.set(true, false);
     let log = log(Destination::writer(gate.clone()));
     for number in 0..20 {
@@ -180,7 +181,7 @@ fn a_flood_of_refusals_is_a_few_records() {
     };
     for number in 0..5_000 {
         log.logger().record(refused("mallory".to_owned())).unwrap();
-        // One who comes under many names.
+        // This caller uses a new name each time.
         log.logger()
             .record(refused(format!("sock-{number}")))
             .unwrap();
@@ -239,7 +240,7 @@ fn a_path_that_names_no_file_is_refused_before_anything_is_made() {
     let folder = Folder::new();
     let ends = format!("{}/", folder.path("logs").display());
     std::fs::create_dir(&ends).unwrap();
-    // The other destination's file isn't made either.
+    // The other destination's file isn't created either.
     let other = || Destination::file(LogFile::new(folder.path("a.log")));
     for path in ["", &ends, ".."] {
         let file = Destination::file(LogFile::new(path)).name("second");
@@ -253,7 +254,7 @@ fn a_path_that_names_no_file_is_refused_before_anything_is_made() {
             receiver().spool(audit_log::Spool::new("")),
             receiver().refused_records("", 1000),
             receiver().refused_records(&ends, 1000),
-            // It would break the lines of the log.
+            // Two files with this path would mix their lines.
             receiver().refused_records(folder.path("a.log"), 1000),
         ] {
             let started = builder().to(other()).to(destination).start();
@@ -280,7 +281,8 @@ impl audit_log::Transport for Nobody {
 fn an_event_outside_the_catalog_keeps_only_its_type() {
     let gate = Gate::default();
     let log = log(Destination::writer(gate.clone()));
-    // The caller is told, or a server without the right catalog would log no decision.
+    // The caller gets an error. Otherwise, nobody would notice that a server with the
+    // wrong catalog logs no decisions.
     let refused = log
         .logger()
         .record(Event::new("some.thing.else").detail("password", "hunter2"));

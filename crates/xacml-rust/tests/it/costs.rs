@@ -1,9 +1,9 @@
-//! Time and memory stay in proportion to the bytes of the documents and to
-//! the steps that are counted. Each shape here once took far more of one of
-//! them: gigabytes, or minutes.
+//! Tests that time and memory stay in proportion to the bytes of the documents and
+//! the number of counted steps. Without the limits and counts, each shape here took
+//! gigabytes of memory or minutes.
 //!
-//! A shape runs in a process of its own, whose memory can be measured and
-//! limited. That needs Linux.
+//! Each shape runs in its own process, so that its memory can be measured and
+//! limited. This needs Linux.
 #![cfg(target_os = "linux")]
 
 use std::process::Command;
@@ -18,13 +18,14 @@ const X500: &str = "urn:oasis:names:tc:xacml:1.0:data-type:x500Name";
 const DEFAULTS: &str =
     "<PolicyDefaults><XPathVersion>http://www.w3.org/TR/1999/REC-xpath-19991116</XPathVersion></PolicyDefaults>";
 
-/// The policies of a shape, the root first, and its request.
+/// The policies of a shape, with the root first, and its request.
 struct Shape {
     policies: Vec<String>,
     request: String,
 }
 
-/// A request about a subject with this content and these attributes.
+/// Returns a request about a subject with this content and these attributes. `root`
+/// is added to the `<Request>` tag.
 fn about(root: &str, content: &str, attributes: &str) -> String {
     let subject = category::SUBJECT;
     let content = if content.is_empty() { String::new() } else { format!("<Content>{content}</Content>") };
@@ -60,14 +61,16 @@ fn denies(condition: &str) -> Vec<String> {
 const ONE: &str = "1999/REC-xpath-19991116";
 const TWO: &str = "2007/REC-xpath20-20070123";
 
-/// A policy that denies if this selects anything of the subject's content.
+/// Returns a policy that denies if the path selects anything in the subject's
+/// content.
 fn selects(version: &str, path: &str) -> Vec<String> {
     let mut policies = denies(&finds(path));
     policies[0] = policies[0].replace(ONE, version);
     policies
 }
 
-/// Whether this selects anything of the subject's content.
+/// Returns a condition that is true if the path selects anything in the subject's
+/// content.
 fn finds(path: &str) -> String {
     let (subject, path) = (category::SUBJECT, path.replace('<', "&lt;"));
     let selector =
@@ -80,7 +83,8 @@ fn many(count: usize, each: impl Fn(usize) -> String) -> String {
     (0..count).map(each).collect()
 }
 
-/// Half zeros and half ones, in no order that a pattern could use.
+/// Returns zeros and ones in a pseudorandom order, so that a pattern can't take a
+/// shortcut.
 fn bits(count: usize) -> String {
     let mut state = 88_172_645_463_325_252_u64;
     let mut next = || {
@@ -159,14 +163,15 @@ use json::{JSON_SHAPES, json_shape};
 #[cfg(not(feature = "json"))]
 const JSON_SHAPES: [&str; 0] = [];
 
-/// What a shape may take beyond the rule: where a limit of its own holds it.
+/// Returns the extra memory in bytes that a shape can use beyond the general rule,
+/// because another limit applies to it.
 fn more(name: &str) -> u64 {
     match name {
-        // All the patterns of a policy together.
+        // The limit for all patterns of a policy together.
         "many large patterns in a policy" | "many patterns with large classes in a policy" => 1 << 27,
-        // All the indexes.
+        // The limit for all indexes together.
         "many documents with large indexes" => 100_000_000,
-        // The response, as its text grows.
+        // The buffer of the response, which grows as text is added.
         "a text to escape in many results" | "JSON: a text to escape in many results" => 1 << 25,
         _ => 0,
     }
@@ -325,7 +330,7 @@ fn shape(name: &str) -> Shape {
             }
         }
         "many messages that quote" => {
-            // Each decision has the text in its message.
+            // The message of each decision quotes the text.
             let convert = apply(&format!("{V3}integer-from-string"), &[&one_team]);
             let content = format!("<r xmlns=\"\">{}</r>", "<b/>".repeat(1000));
             Shape {
@@ -360,12 +365,13 @@ fn shape(name: &str) -> Shape {
     }
 }
 
-/// The rest of the kinds of input.
+/// Returns the shapes that `shape` doesn't have.
 fn later_shape(name: &str) -> Shape {
     let on_request = |request: String| Shape { policies: permits(), request };
     let team = subject("team", false);
     let regexp = format!(r#"<Function FunctionId="{V1}string-regexp-match"/>"#);
-    // Characters of three bytes, none beside another.
+    // Characters of three bytes, none of which is next to another in Unicode, so
+    // the class has many ranges.
     let class = |from: u32| (0..1300).filter_map(|at| char::from_u32(0x3400 + from + 2 * at)).collect::<String>();
     let long_name = |parts: usize| {
         let name = "a=,".repeat(parts);
@@ -591,8 +597,9 @@ fn later_shape(name: &str) -> Shape {
     }
 }
 
-/// Texts that the hash for names once gave one number: the second word of
-/// each undoes what the first did.
+/// Returns names that all have the same value in the multiplicative hash that this
+/// engine once used for names. The second 8 bytes of each name cancel the effect of
+/// the first 8.
 fn colliding(count: usize) -> Vec<String> {
     let times = |state: u64, word: u64| (state.rotate_left(23) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let may_be = |byte: &u8| byte.is_ascii_graphic() && !b"<>&\"'\\".contains(byte);
@@ -613,13 +620,14 @@ fn colliding(count: usize) -> Vec<String> {
     found
 }
 
-/// In nanoseconds, of this thread.
+/// Returns the processor time of this thread, in nanoseconds.
 fn processor_time() -> u64 {
     let text = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
     text.split(' ').next().unwrap().parse().unwrap()
 }
 
-/// The most that this process had at once, in bytes.
+/// Returns the largest amount of memory that this process has used at once, in
+/// bytes.
 fn memory() -> u64 {
     let text = std::fs::read_to_string("/proc/self/status").unwrap();
     let line = text.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
@@ -634,7 +642,7 @@ fn respond(pdp: &Pdp, request: &str) -> Result<Response, BudgetExceeded> {
     pdp.respond_to_xml(request)
 }
 
-/// As the request is.
+/// Returns the response in the format of the request.
 fn written(response: &Response, _request: &str) -> Result<String, InvalidValue> {
     #[cfg(feature = "json")]
     if _request.starts_with('{') {
@@ -643,7 +651,7 @@ fn written(response: &Response, _request: &str) -> Result<String, InvalidValue> 
     response.to_xml()
 }
 
-/// Run by the test below, in a process of its own.
+/// Measures one shape. The test below runs this one in its own process.
 #[test]
 #[ignore = "a part of time_and_memory_keep_to_bytes_and_steps"]
 fn one_shape() {
@@ -677,7 +685,8 @@ fn time_and_memory_keep_to_bytes_and_steps() {
     let only = std::env::var("XACML_SHAPES").unwrap_or_default();
     let mut wrong = Vec::new();
     for name in SHAPES.into_iter().chain(NOTHING_SHAPES).chain(JSON_SHAPES).filter(|name| name.contains(&only)) {
-        // Past 3 GB of memory it aborts, and after a minute it is ended.
+        // Limits the process to 3,000,000 KiB of address space and 60 seconds of
+        // processor time. A shape that needs more doesn't print its measurements.
         let script = r#"ulimit -v 3000000; ulimit -t 60; exec "$0" --exact costs::one_shape --ignored --nocapture"#;
         let test = std::env::current_exe().unwrap();
         let output = Command::new("sh").args(["-c", script]).arg(test).env("XACML_SHAPE", name).output().unwrap();
@@ -696,7 +705,8 @@ fn time_and_memory_keep_to_bytes_and_steps() {
             parts.next().unwrap_or_default()
         );
         println!("{line}");
-        // Machines differ. The shapes once took a hundred times as long.
+        // The factors allow for slower machines. Without the limits, the shapes
+        // took a hundred times as long.
         let slower = if cfg!(debug_assertions) { 10 } else { 3 };
         let more = more(name);
         if memory > 20_000_000 + more + 60 * bytes + 4 * steps
@@ -708,12 +718,13 @@ fn time_and_memory_keep_to_bytes_and_steps() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The limits that refuse the first shapes above, at a request that has just
-/// as many as they allow.
+/// Tests the limits that refuse the first shapes above. A request that is just
+/// within each limit is accepted.
 #[test]
 fn a_request_may_have_what_the_limits_say() {
     let limits = Limits::requests();
-    // The namespaces are half on one element and half on the one within.
+    // Half of the namespaces are declared on one element, and half on the element
+    // inside it.
     let element = |attributes: usize, namespaces: usize| {
         let attributes = many(attributes, |index| format!(" a{index}=\"\""));
         let declare = |from: usize, to: usize| many(to - from, |index| format!(" xmlns:n{}=\"n\"", from + index));
@@ -721,7 +732,7 @@ fn a_request_may_have_what_the_limits_say() {
         about("", &format!("<r{outer}><s{inner}><t{attributes}/></s></r>"), "")
     };
     let read = |xml: &str| Request::from_xml(xml, &limits).map(drop).map_err(|status| status.message);
-    // The request declares a namespace of its own.
+    // The request itself declares a namespace too.
     assert_eq!(read(&element(1, limits.namespaces - 1)), Ok(()));
     assert!(read(&element(1, limits.namespaces)).unwrap_err().contains("namespaces"));
     assert_eq!(read(&element(limits.attributes, 0)), Ok(()));
@@ -731,9 +742,10 @@ fn a_request_may_have_what_the_limits_say() {
     assert!(read(&nodes(limits.nodes as usize)).unwrap_err().contains("node"));
 }
 
-/// An index is as large as what it is made from, so there is a limit. One set
-/// that refers thousands of times to a policy of many values used all of it,
-/// and every policy after that one was evaluated for each request.
+/// There is a limit on the total size of the indexes, because an index is as large
+/// as the values it's built from. One policy set that refers thousands of times to
+/// a policy with many values must not use up that limit. Otherwise, every policy
+/// after it would be evaluated for each request.
 #[test]
 fn one_set_does_not_take_the_index_from_the_others() {
     let team = subject("team", false);
@@ -753,7 +765,8 @@ fn one_set_does_not_take_the_index_from_the_others() {
         outcome.steps
     };
     let alone = steps(Pdp::builder().root(&*others));
-    // In a document of its own that comes first, and before them in the same.
+    // The large sets are in a separate document that comes first, or in the same
+    // document before the others.
     let combining = xacml_rust::Combining::DenyOverrides;
     let apart = steps(Pdp::builder().root(hog("hog")).root(&*others).combine_roots(combining));
     let same = steps(Pdp::builder().root(set("root", "deny-overrides", &(hog("a") + &hog("b") + &others))));

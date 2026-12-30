@@ -1,16 +1,18 @@
-//! Dates, times and durations of XML Schema, and the arithmetic of core
-//! spec A.3.7 (XML Schema part 2, appendix E).
+//! Dates, times, and durations of XML Schema, and the arithmetic of core spec
+//! A.3.7 (XML Schema part 2, appendix E).
 //!
-//! Every value keeps its local time and its zone apart, so that adding a
-//! month works on the local calendar and comparing works in UTC. A value
-//! with no zone is compared as UTC, the implicit zone core spec 6 sets.
+//! Dates and times store their local time and their time zone separately.
+//! Months are added in the local calendar, and values are compared in UTC. A
+//! value without a time zone is compared as UTC, which is the implicit time
+//! zone of core spec 6. The exception is ordering an `xs:time` with a zone and
+//! one without, which is an error (A.3.8).
 
 use std::fmt;
 
 const DAY: i64 = 86_400;
 
-/// Seconds and nanoseconds; `nanos` always counts forward from `seconds`,
-/// so the derived ordering is the right one.
+/// Seconds and nanoseconds. `nanos` always counts forward from `seconds`, also
+/// for negative values, so the derived ordering is correct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Moment {
     seconds: i64,
@@ -38,11 +40,12 @@ impl Moment {
     }
 }
 
-/// Minutes east of UTC, or none given.
+/// Minutes east of UTC, or `None` if there is no time zone.
 type Zone = Option<i16>;
 
 fn to_utc(local: Moment, zone: Zone) -> Moment {
-    // The years are bounded by `parse_year`, so this cannot overflow.
+    // `Date::held` and `DateTime::held` limit the years, so this can't
+    // overflow.
     let offset = i64::from(zone.unwrap_or(0)) * 60;
     Moment { seconds: local.seconds - offset, nanos: local.nanos }
 }
@@ -68,7 +71,7 @@ pub struct Date {
 /// An `xs:time`, with an optional time zone.
 #[derive(Debug, Clone, Copy)]
 pub struct Time {
-    /// Counted from midnight, always below one day.
+    /// The time since midnight, which is always less than one day.
     local: Moment,
     zone: Zone,
 }
@@ -86,8 +89,8 @@ pub struct YearMonthDuration {
 
 // ---- the calendar -------------------------------------------------------
 
-/// Days since 1970-01-01 of a day in the proleptic Gregorian calendar, by
-/// Howard Hinnant's `days_from_civil`.
+/// Returns the days from 1970-01-01 to a day in the proleptic Gregorian
+/// calendar, with Howard Hinnant's `days_from_civil` algorithm.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
@@ -97,7 +100,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// The reverse: year, month and day.
+/// Returns the year, month, and day for a number of days since 1970-01-01.
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
@@ -120,17 +123,17 @@ fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
-/// The furthest year this engine holds, either way.
+/// The largest supported year, before and after year 1.
 const MAX_YEAR: i64 = 999_999;
 
-/// Whether a day is of a year that this engine holds. The first is one more
-/// than the least, for the year -1 is 0 here.
+/// Returns whether the year of a day is supported. The first year is `1 -
+/// MAX_YEAR`, because the year -1 is stored as 0.
 fn is_held(day: i64) -> bool {
     (days_from_civil(1 - MAX_YEAR, 1, 1)..days_from_civil(MAX_YEAR + 1, 1, 1)).contains(&day)
 }
 
-/// Adds months and keeps the day, or the month's last day when it has no
-/// such day (XML Schema part 2, appendix E).
+/// Adds months to a day. If the resulting month is too short for the day, the
+/// result is the last day of that month (XML Schema part 2, appendix E).
 fn add_months(days: i64, months: i64) -> Option<i64> {
     let (year, month, day) = civil_from_days(days);
     let total = year.checked_mul(12)?.checked_add(month - 1)?.checked_add(months)?;
@@ -158,8 +161,9 @@ fn literal(text: &mut &str, expected: char) -> Option<()> {
     Some(())
 }
 
-/// The digits after the point, as nanoseconds. A value finer than that is
-/// refused, for two different values must never be read as the same one.
+/// Parses the digits after the decimal point as nanoseconds. More than nine
+/// digits, without the zeros at the end, are an error, because two different
+/// values must never be read as the same one.
 fn parse_fraction(text: &mut &str) -> Option<u32> {
     let Some(rest) = text.strip_prefix('.') else { return Some(0) };
     let length = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -195,8 +199,8 @@ fn parse_zone(text: &str) -> Option<Zone> {
     i16::try_from(sign * (hours * 60 + minutes)).ok().map(Some)
 }
 
-/// Years have four digits or more, and there is no year 0 (XML Schema 1.0).
-/// The year before 1 is -1, which the calendar arithmetic calls 0.
+/// Parses a year. It has at least four digits, and there is no year 0 (XML
+/// Schema 1.0). The year before 1 is -1, which is 0 in the calendar arithmetic.
 fn parse_year(text: &mut &str) -> Option<i64> {
     let negative = literal(text, '-').is_some();
     let length = text.bytes().take_while(u8::is_ascii_digit).count();
@@ -222,7 +226,7 @@ fn parse_day(text: &mut &str) -> Option<i64> {
     Some(days_from_civil(year, month, day))
 }
 
-/// The time since midnight; 24:00:00 is allowed and gives a whole day.
+/// Parses the time since midnight. 24:00:00 is allowed and returns a whole day.
 fn parse_clock(text: &mut &str) -> Option<Moment> {
     let hours = digits(text, 2)?;
     literal(text, ':')?;
@@ -254,7 +258,8 @@ impl DateTime {
         if nanos > 999_999_999 { None } else { Self::held(Moment { seconds, nanos }, Some(0)) }
     }
 
-    /// Its text is of the day in UTC, and its date has a text of its own.
+    /// Returns `None` if the date, or the day in UTC that the text form uses,
+    /// isn't supported.
     fn held(local: Moment, zone: Zone) -> Option<Self> {
         Date::held(local.seconds.div_euclid(DAY), zone)?;
         is_held(to_utc(local, zone).seconds.div_euclid(DAY)).then_some(DateTime { local, zone })
@@ -299,8 +304,8 @@ impl Date {
         (is_held(day) && is_held(date.canonical().0)).then_some(date)
     }
 
-    /// The day and the zone that its text has. The canonical zone of a date
-    /// lies between -11:59 and +12:00 (XML Schema part 2, 3.2.9.2).
+    /// Returns the day and time zone for the text form. The canonical time zone
+    /// of a date is between -11:59 and +12:00 (XML Schema part 2, 3.2.9.2).
     fn canonical(self) -> (i64, Zone) {
         match self.zone {
             Some(zone @ 721..) => (self.day - 1, Some(zone - 1440)),
@@ -309,7 +314,7 @@ impl Date {
         }
     }
 
-    /// A date stands for the moment it starts at.
+    /// Returns the moment at which the date starts.
     pub(crate) fn utc(self) -> Moment {
         to_utc(Moment { seconds: self.day * DAY, nanos: 0 }, self.zone)
     }
@@ -328,8 +333,8 @@ impl Time {
         Some(Time { local, zone: parse_zone(text)? })
     }
 
-    /// On a fixed day, so 01:00+02:00 comes before 00:00Z (XPath functions,
-    /// `op:time-equal`).
+    /// Returns the time in UTC on a fixed day, so 01:00+02:00 is before 00:00Z
+    /// (XPath functions, `op:time-equal`).
     pub(crate) fn utc(self) -> Moment {
         to_utc(self.local, self.zone)
     }
@@ -354,7 +359,8 @@ impl Time {
     }
 }
 
-/// The number before the unit `unit`, when the text goes on with one.
+/// Parses the number before `unit`. The inner `None` means that the text
+/// doesn't continue with this unit.
 fn component(text: &mut &str, unit: char) -> Option<Option<i64>> {
     let length = text.bytes().take_while(u8::is_ascii_digit).count();
     if length == 0 || !text[length..].starts_with(unit) {
@@ -365,7 +371,7 @@ fn component(text: &mut &str, unit: char) -> Option<Option<i64>> {
     Some(Some(number))
 }
 
-/// The sign, with the `P` taken off.
+/// Returns whether the duration is negative, and the text after the `P`.
 fn duration_body(text: &str) -> Option<(bool, &str)> {
     let (negative, rest) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -535,7 +541,8 @@ impl fmt::Display for YearMonthDuration {
 mod tests {
     use super::*;
 
-    /// Whatever makes a date, its text can be read again.
+    /// Tests that no date outside the range that can be parsed is created from
+    /// a Unix time or by adding a duration.
     #[test]
     fn no_date_is_past_what_can_be_read() {
         let edges = [("999999-12-31T23:59:59Z", 1, "PT1S"), ("-999999-01-01T00:00:00Z", -1, "-PT1S")];
@@ -554,7 +561,8 @@ mod tests {
         assert!(DateTime::parse("999999-12-31T24:00:00Z").is_none(), "that is of the year after");
     }
 
-    /// The text of a value with a zone may be of the day before or after.
+    /// Tests the first and last supported days with time zones. The text form
+    /// can have the day before or after.
     #[test]
     fn a_zone_leads_past_no_edge() {
         let last = "999999-12-31";
@@ -585,7 +593,7 @@ mod tests {
         {
             assert!(Date::parse(far).is_none() && Date::parse(near).is_some(), "{far}");
         }
-        // The arithmetic is held to the same.
+        // The same limits apply to arithmetic.
         let near = moment("999999-11-30T23:59:59-14:00");
         assert!(near.add_months(months("P1M")).is_some());
         assert!(near.add_duration(DayTimeDuration::parse("P31D").unwrap()).is_none());

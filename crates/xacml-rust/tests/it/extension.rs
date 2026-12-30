@@ -1,5 +1,5 @@
-//! Functions and data types of the program's own, wherever XACML lets a
-//! policy or a request name one.
+//! Tests custom functions and data types in every place where a policy or request
+//! can name one.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,7 +17,7 @@ use crate::support::{STRING, apply, policy, rule, string, subject, typed};
 const V3: &str = "urn:oasis:names:tc:xacml:3.0:function:";
 const POINT: &str = "urn:example:data-type:point";
 
-/// A place on a map, of whole numbers: `3,4`. Two that are the same may be
+/// A point on a map with integer coordinates, written as `3,4`. Equal points can be
 /// written differently.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Point(i64, i64);
@@ -39,7 +39,7 @@ impl CustomDataType for Point {
     }
 }
 
-/// Another type, whose identifier is the first one's.
+/// Another type with the same identifier as `Point`.
 #[derive(PartialEq)]
 struct Impostor;
 
@@ -106,7 +106,7 @@ fn point() -> DataType {
     DataType::of::<Point>()
 }
 
-/// With the type `Point` and some functions of it.
+/// Returns a builder with the type `Point` and some functions for it.
 fn builder() -> PdpBuilder {
     Pdp::builder()
         .data_type::<Point>()
@@ -155,7 +155,8 @@ fn load(condition: &str) -> Result<Pdp, LoadError> {
     builder().root(policy("p", "deny-overrides", &rule("Permit", condition))).build()
 }
 
-/// True, false, or the status of an "Indeterminate".
+/// Returns whether the condition is true, or the status if the decision is
+/// "Indeterminate".
 fn ask(condition: &str, request: &Request) -> Result<bool, (StatusCode, String)> {
     let outcome = load(condition).unwrap_or_else(|error| panic!("{error}\n{condition}")).decide(request).unwrap();
     match outcome.decision {
@@ -170,7 +171,7 @@ fn refused(result: Result<Pdp, LoadError>, kind: LoadErrorKind, part: &str) {
     assert!(error.kind == kind && error.message.contains(part), "{error}, not {part}");
 }
 
-/// Core spec A.3.1, A.3.10 and A.3.11, under the type's own prefix.
+/// Core spec A.3.1, A.3.10, and A.3.11, with the type's own function prefix.
 #[test]
 fn a_type_has_its_equality_its_bags_and_its_sets() {
     let bag = |texts: &[&str]| {
@@ -204,7 +205,7 @@ fn a_type_has_its_equality_its_bags_and_its_sets() {
     }
 }
 
-/// Long bags too, which for a built-in type have an index.
+/// Tests long bags too. For a built-in type, these would have an index.
 #[test]
 fn a_long_bag_is_searched_by_the_equality_of_its_type() {
     let many: Vec<Point> = (0..100).map(|index| Point(index, index)).collect();
@@ -230,7 +231,7 @@ fn a_function_takes_and_gives_values_and_bags() {
     let corners = call("corners", &[&places(false)]);
     assert_eq!(ask(&call("point-is-in", &[&literal("7,2"), &corners]), &request), Ok(true));
     assert_eq!(ask(&call("point-is-in", &[&literal("1,2"), &corners]), &request), Ok(false));
-    // An argument that is not there leaves the function unasked.
+    // If an argument is missing, the function isn't called.
     let missing = call("corners", &[&places(true)]);
     let (code, _) = ask(&call("point-is-in", &[&literal("7,2"), &missing]), &Request::new()).unwrap_err();
     assert_eq!(code, StatusCode::MissingAttribute);
@@ -278,7 +279,7 @@ fn what_goes_wrong_in_a_function_is_indeterminate_with_its_message() {
     let near = call("near", &[&literal("1,1"), &literal("-1,1")]);
     let failed = "the function urn:example:function:near failed: off the map";
     assert_eq!(ask(&near, &Request::new()), Err((StatusCode::ProcessingError, failed.into())));
-    // As any other error, it matters only where the answer hangs on it.
+    // Like any other error, this error only matters if the result depends on it.
     let no = typed("boolean", "false");
     assert_eq!(ask(&apply("and", &[&near, &no]), &Request::new()), Ok(false));
 
@@ -346,7 +347,7 @@ impl AttributeProvider for Directory {
     }
 }
 
-/// A designator, a selector and a provider; and what the result says.
+/// Tests a designator, a selector, and a provider, and the values in the response.
 #[test]
 fn a_type_comes_from_wherever_a_value_does() {
     let is_in = |source: &str| call("point-is-in", &[&literal("5,6"), source]);
@@ -388,7 +389,7 @@ fn a_type_comes_from_wherever_a_value_does() {
     for value in ["7,8", "5,6", "0,0"] {
         assert!(written.contains(&format!(r#"DataType="{POINT}">{value}</Attribute"#)), "{written}");
     }
-    // Quickly or not, a request is read alike.
+    // The fast parser and the general one must return the same request.
     let read = designator.request_from_xml(&xml).unwrap();
     assert_eq!(format!("{read:?}"), format!("{:?}", designator.request_from_xml_whole(&xml).unwrap()));
     let types: Vec<DataType> = read.groups[0].attributes.iter().map(|attribute| attribute.data_type()).collect();
@@ -407,15 +408,16 @@ fn a_type_comes_from_wherever_a_value_does() {
     let wrong = answer(&selected, &content("5"));
     assert_eq!((wrong.decision, wrong.status.code), (Decision::Indeterminate, StatusCode::ProcessingError));
 
-    // A type that says it is this one is not.
+    // A value of another type with the same identifier isn't accepted.
     let impostor = pdp(&is_in(&places(false).replace("\"place\"", "\"impostor\"")));
     let outcome = impostor.decide(&Request::new()).unwrap();
     assert!(outcome.status.message.contains("a value of another type"), "{:?}", outcome.status);
     assert_ne!(Value::custom(Impostor), Value::custom(Point(3, 4)));
 }
 
-/// A type gets the text of each node that an XPath selects, of any kind, and
-/// never the string, number or boolean of another expression (core spec 7.3.7).
+/// A custom type parses the text of each node that an XPath selects, whatever the
+/// kind of node. The string, number, or boolean result of an expression is never
+/// used (core spec 7.3.7).
 #[test]
 fn a_type_comes_from_nodes_alone() {
     const ONE: &str = "http://www.w3.org/TR/1999/REC-xpath-19991116";
@@ -448,7 +450,8 @@ fn a_type_comes_from_nodes_alone() {
         assert_eq!(ask(version, "//place[1] | //place[1]/text()"), Ok(Decision::NotApplicable), "{version}");
         assert_eq!(ask(version, "//place | //word"), Err(StatusCode::ProcessingError), "{version}");
         assert_eq!(ask(version, "//none"), Err(StatusCode::MissingAttribute), "{version}");
-        // No text to parse, though that of the first two would be a point.
+        // These expressions return no nodes, although the text of the first two is
+        // a valid point.
         for path in ["'5,6'", "string(//place[2])", "count(//place)", "//place = '5,6'"] {
             refused(build(version, path), LoadErrorKind::Unsupported, "");
         }
@@ -457,7 +460,8 @@ fn a_type_comes_from_nodes_alone() {
     assert_eq!(ask(TWO, "data(//place[2])"), Err(StatusCode::SyntaxError));
 }
 
-/// The JSON Profile, 3.3: by its identifier, as a string, and never inferred.
+/// JSON Profile, 3.3: a value of a custom type is a string with the identifier of
+/// its type, and the type is never inferred.
 #[cfg(feature = "json")]
 #[test]
 fn a_type_has_its_place_in_json() {
@@ -494,7 +498,7 @@ fn a_type_has_its_place_in_json() {
     wrong(ask(r#""DataType":"point","Value":"5,6""#), StatusCode::ProcessingError, "is not known");
 }
 
-/// What a policy or request names and this PDP was not told of.
+/// Names in a policy or request that this PDP doesn't have.
 #[test]
 fn a_type_or_function_that_was_not_added_is_unknown() {
     let xml = policy("p", "deny-overrides", &rule("Permit", &call("point-is-in", &[&literal("1,1"), &places(false)])));
@@ -511,10 +515,11 @@ fn a_type_or_function_that_was_not_added_is_unknown() {
     assert_eq!(whole.unwrap_err(), outcome.status);
 }
 
-/// A value of a type that the PDP was not given, in a request built in Rust: in
-/// a document the type would not be known. Were it only missing, a rule that
-/// denies by it would not apply, though its identifier is that of a type that
-/// the PDP has. That happens to a program with two versions of one crate.
+/// A request built in Rust can have a value of a type that the PDP doesn't have, even
+/// if the PDP has a type with the same identifier. This happens in a program that
+/// uses two versions of one crate. It can't happen with a document, which only names
+/// the identifier. If the value were only treated as missing, a rule that denies
+/// because of it wouldn't apply.
 #[test]
 fn a_value_of_a_type_that_the_pdp_does_not_have_is_no_missing_one() {
     let deny = over(&format!("{V3}any-of"), &uri("near"), &[&literal("1,1"), &places(false)]);
@@ -534,11 +539,13 @@ fn a_value_of_a_type_that_the_pdp_does_not_have_is_no_missing_one() {
     let impostor = || Request::new().with(category::SUBJECT, "place", [Value::custom(Impostor)]);
     refused(&known, &impostor());
     refused(&plain, &at(&[Point(1, 1)]));
-    // Whatever else the request has, and whoever asks for it.
+    // The result is the same with other values in the request, and with a value
+    // that no policy uses.
     refused(&known, &impostor().with(category::SUBJECT, "place", [Value::custom(Point(90, 1))]));
     refused(&known, &at(&[Point(90, 1)]).with("urn:example:other", "unheard-of", [Value::custom(Impostor)]));
 
-    // Of several decisions, only those that have the value.
+    // If the request is for several decisions, only the ones that have the value
+    // fail.
     let mut request = at(&[Point(90, 1)]);
     for resource in [Value::custom(Impostor), Value::custom(Point(1, 1))] {
         request.groups.extend(Request::new().with(category::RESOURCE, "near", [resource]).groups);
@@ -563,8 +570,8 @@ fn no_identifier_has_two_meanings() {
     }
     impl<const N: usize> CustomDataType for Named<N> {
         const IDENTIFIER: &'static str = [
-            // The type of an XPath expression, one of a XACML that is to come,
-            // and any other.
+            // The type of an XPath expression, a type from a future version of
+            // XACML, and an unrelated type.
             "urn:oasis:names:tc:xacml:3.0:data-type:xpathExpression",
             "urn:oasis:names:tc:xacml:4.0:data-type:point",
             "urn:example:zero",
@@ -611,8 +618,9 @@ fn no_identifier_has_two_meanings() {
 
     let named =
         |identifier: &str| Own { identifier: identifier.into(), ..own("", [], DataType::Boolean, |_| Ok(true.into())) };
-    // The last is a function of no XACML yet: a policy that has one from a
-    // later version must not get another in its place.
+    // The last-but-one is in no version of XACML yet. If a later version defines
+    // such a function, a policy that uses it must not get a custom function in its
+    // place.
     for name in ["1.0:function:string-equal", "3.0:function:any-of", "3.0:function:not-in-xacml", ""] {
         refused(root().function(named(&format!("urn:oasis:names:tc:xacml:{name}"))).build(), kind, of_xacml);
     }
@@ -624,11 +632,12 @@ fn no_identifier_has_two_meanings() {
     }
     let needs = || own("needs", [one(DataType::of::<Impostor>())], DataType::Boolean, |_| Ok(true.into()));
     refused(root().function(needs()).build(), kind, "needs the data type");
-    // OASIS has other standards.
+    // Other OASIS standards have similar identifiers, which are allowed.
     assert!(root().function(named("urn:oasis:names:tc:SAML:2.0:function:equal")).build().is_ok());
 }
 
-/// A panic is no decision, and leaves the PDP and the request as they were.
+/// A panic isn't caught and gives no decision. The PDP and the request can still be
+/// used afterward.
 #[test]
 fn a_panic_goes_through_and_the_pdp_goes_on() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -646,7 +655,7 @@ fn a_panic_goes_through_and_the_pdp_goes_on() {
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
-/// The calls count, with the size of what they take and give.
+/// A call costs steps in proportion to the size of its arguments and result.
 #[test]
 fn a_call_takes_steps() {
     let steps = |condition: &str, request: &Request| {
@@ -667,7 +676,8 @@ fn a_call_takes_steps() {
     let gives = steps(&call("long", &[&name]), &named(10));
     assert!((10_000..10_200).contains(&(gives - short)), "{short} {gives}");
 
-    // For each pair of two bags.
+    // Each call of the function for a pair of values costs steps. These bags have
+    // enough pairs to use up the budget.
     let near = over("any-of-all", &uri("near"), &[&places(false), &places(false)]);
     let far: Vec<Point> = (0..200).map(|index| Point(index * 100, 0)).collect();
     let xml = policy("p", "deny-overrides", &rule("Permit", &near));
@@ -690,7 +700,7 @@ fn a_pdp_with_functions_goes_between_threads() {
     });
 }
 
-/// Each load gives a policy for another place.
+/// A provider that returns a policy for another place at each load.
 #[derive(Default)]
 struct Moving(AtomicUsize);
 

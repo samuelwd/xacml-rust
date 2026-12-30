@@ -1,4 +1,4 @@
-//! The type that a value has with no `DataType`, and numbers of every form.
+//! Tests the type of a value without a `DataType`, and numbers in every form.
 
 use xacml_rust::{DataType, Decision, StatusCode, Value, category};
 
@@ -21,7 +21,8 @@ fn a_type_is_inferred_as_the_profile_says() {
         ("9223372036854775807", integers(&[i64::MAX])),
         ("-9223372036854775808", integers(&[i64::MIN])),
         ("9223372036854775808", Ok(vec![Value::Integer(9_223_372_036_854_775_808_u64.into())])),
-        // An exponent makes no fraction, unless the number then has one.
+        // A number with an exponent and no decimal point is an integer unless its
+        // value has a fraction.
         ("5e0", integers(&[5])),
         ("5E+2", integers(&[500])),
         ("-1e3", integers(&[-1000])),
@@ -36,7 +37,7 @@ fn a_type_is_inferred_as_the_profile_says() {
         ("50e-2", doubles(&[0.5])),
         ("5e-99999999999999999999", doubles(&[0.0])),
         ("[1e3, 5e-1]", doubles(&[1000.0, 0.5])),
-        // What is written with a fraction is a double, whole or not.
+        // A number written with a decimal point is a double, even if it's whole.
         ("5.0", doubles(&[5.0])),
         ("1.5e3", doubles(&[1500.0])),
         ("1.0E3", doubles(&[1000.0])),
@@ -45,7 +46,7 @@ fn a_type_is_inferred_as_the_profile_says() {
         ("[1, 2.5]", doubles(&[1.0, 2.5])),
         ("[2.5, 1]", doubles(&[2.5, 1.0])),
         ("0.1", doubles(&[0.1])),
-        // Any others together are strings, each as it is written.
+        // Any other mixture becomes strings, each with its text as it was written.
         (r#"[1, "a"]"#, strings(&["1", "a"])),
         (r#"["a", 1.50, true, 1E3]"#, strings(&["a", "1.50", "true", "1E3"])),
         ("[1, true]", strings(&["1", "true"])),
@@ -55,9 +56,10 @@ fn a_type_is_inferred_as_the_profile_says() {
     }
 }
 
-/// A rule that denies an amount over 500, for each way that a client's JSON
-/// writer may put 1,000. An integer that was read as a double is no integer to
-/// the rule, which then finds no amount and permits.
+/// A rule denies an integer over 500. The test sends 1,000 in each form in which a
+/// client's JSON library can write it, a larger number, and a list. If an integer
+/// were read as a double, the rule would find no integer, and the decision would be
+/// Permit.
 #[test]
 fn an_exponent_hides_no_amount_from_a_rule() {
     let amounts = format!(
@@ -77,11 +79,12 @@ fn an_exponent_hides_no_amount_from_a_rule() {
         assert_eq!(decide(&typed), (Decision::Deny, StatusCode::Ok), "{typed}");
     }
     assert_eq!(decide("5e2"), (Decision::Permit, StatusCode::Ok));
-    // The profile makes this one a double (3.3.1, table 1).
+    // According to the profile, this number is a double (3.3.1, table 1).
     assert_eq!(decide("1000.0"), (Decision::Permit, StatusCode::Ok));
 }
 
-/// 3.3.4, however they are written; and numbers that do not fit.
+/// Numbers that the profile excludes (3.3.4), in every form, and numbers that are
+/// out of range.
 #[test]
 fn a_number_that_cannot_be_is_an_error() {
     for number in ["-0", "-0.0", "-0e5", "-0.00E-3", "-1e-400", "1.0e400", "[1, -0]", "[\"a\", -0.0]"] {
@@ -93,11 +96,12 @@ fn a_number_that_cannot_be_is_an_error() {
         let read = values(&format!(r#""DataType":"double","Value":"{text}""#));
         assert_eq!(read, Err(StatusCode::SyntaxError), "{text}");
     }
-    // As many digits as an integer may have, and one more.
+    // The maximum number of digits of an integer, and one more.
     let long = "-".to_owned() + &"9".repeat(4096);
     assert_eq!(values(&format!(r#""Value":{long}"#)).unwrap()[0].to_string(), long);
     assert_eq!(values(&format!(r#""Value":{long}9"#)), Err(StatusCode::SyntaxError));
-    // Nor with an exponent, which is refused before a zero is written.
+    // The same limit applies to a number with an exponent, which is refused before
+    // its zeros are written out.
     assert_eq!(values(r#""Value":1e4095"#).unwrap()[0].to_string(), "1".to_owned() + &"0".repeat(4095));
     assert_eq!(values(r#""Value":-0e4096"#), Err(StatusCode::SyntaxError));
     for long in ["1e4096", "10e4095", "-1E+4096", "1e99999999", "1e999999999999", "7e99999999999999999999999"] {
@@ -105,9 +109,10 @@ fn a_number_that_cannot_be_is_an_error() {
             assert_eq!(values(&format!(r#"{data}"Value":{long}"#)), Err(StatusCode::SyntaxError), "{data}{long}");
         }
     }
-    // The same digits beside a double are a double, which they don't fit.
+    // Next to a double, the same digits are read as a double, which is out of
+    // range.
     assert_eq!(values(&format!(r#""Value":[{long},0.5]"#)), Err(StatusCode::SyntaxError));
-    // Between two doubles it is the nearest, as in XML.
+    // These are all digits of the double that is written as 0.1.
     let near = "0.1000000000000000055511151231257827021181583404541015625";
     assert_eq!(values(&format!(r#""Value":{near}"#)), Ok(vec![Value::Double(0.1)]));
     for no_number in ["01", "+1", "1.", ".5", "1e", "NaN", "Infinity", "-", "0x1", "1_0"] {

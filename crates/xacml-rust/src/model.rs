@@ -1,6 +1,6 @@
-//! A policy in the form it is evaluated in: names looked up, functions
-//! resolved, types checked. Nothing here changes once it is loaded, so one
-//! loaded policy serves any number of threads.
+//! The compiled form of a policy: names are looked up, functions are resolved,
+//! and types are checked. A policy never changes after it's loaded, so any
+//! number of threads can use it at the same time.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -59,7 +59,8 @@ pub enum Combining {
 }
 
 impl Combining {
-    /// Reads an identifier of B.9; `kind` is `rule` or `policy`.
+    /// Returns the algorithm for an identifier of B.9. `kind` is `rule` or
+    /// `policy`.
     pub(crate) fn from_uri(uri: &str, kind: &str) -> Option<Self> {
         let rest = uri.strip_prefix("urn:oasis:names:tc:xacml:")?;
         let (version, rest) = rest.split_once(':')?;
@@ -78,17 +79,18 @@ impl Combining {
     }
 }
 
-/// A function as another function's argument, or a match's.
+/// The function of a `<Match>`, or the function that a higher-order function
+/// calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Inner {
     Scalar(Scalar),
     Logic(Logic),
     XPath(XPathFunction),
-    /// By its place in the PDP's list.
+    /// A custom function, by its index in the list of the PDP.
     Custom(u16),
 }
 
-/// Where a match or an expression finds a bag of the request's values.
+/// Where a `<Match>` or an expression gets a bag of values from.
 #[derive(Debug)]
 pub(crate) enum Source {
     Attribute { slot: usize, must_be_present: bool },
@@ -102,7 +104,8 @@ pub(crate) struct Selector {
     pub path: XPath,
     pub data_type: DataType,
     pub must_be_present: bool,
-    /// The slot of the attribute that gives the context node.
+    /// The slot of the attribute that selects the context node
+    /// (`ContextSelectorId`).
     pub context: Option<usize>,
 }
 
@@ -132,8 +135,8 @@ pub(crate) enum Expr {
     Custom { function: u16, arguments: Vec<Expr> },
 }
 
-// An evaluation goes from one of these to the next: a data type or function of
-// the program's own must not make that slower.
+// Evaluation reads these for every step, so custom functions and data types
+// must not make them larger.
 const _: () = assert!(size_of::<Expr>() == 40 && size_of::<Inner>() <= 8 && size_of::<Scalar>() <= 8);
 
 #[derive(Debug)]
@@ -169,7 +172,8 @@ pub(crate) struct Policy {
     pub variables: Vec<Expr>,
     pub rules: Vec<Rule>,
     pub duties: Vec<DutyExpression>,
-    /// Finds the rules a request can matter to, when there are many.
+    /// Finds the rules that can affect a request. Only created if there are
+    /// enough rules.
     pub index: Option<PolicyIndex>,
 }
 
@@ -180,7 +184,8 @@ pub(crate) struct PolicySet {
     pub combining: Combining,
     pub children: Vec<PolicyNode>,
     pub duties: Vec<DutyExpression>,
-    /// As a policy's, for the children.
+    /// Finds the child policies that can affect a request. Only created if
+    /// there are enough of them.
     pub index: Option<PolicyIndex>,
 }
 
@@ -196,16 +201,17 @@ pub struct PolicyName {
     pub version: Text,
 }
 
-/// A policy may be referred to from several places, so it is shared.
+/// A policy or policy set, which is shared because several references can lead
+/// to it.
 #[derive(Debug, Clone)]
 pub(crate) enum PolicyNode {
     Policy(Arc<Policy>),
     Set(Arc<PolicySet>),
-    /// A reference that leads nowhere (core spec 7.15).
+    /// A reference that can't be resolved (core spec 7.15).
     Broken(Status),
 }
 
-/// The environment attributes the engine supplies (core spec 7.3.6, B.7).
+/// The environment attributes that the engine provides (core spec 7.3.6, B.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Clock {
     Time,
@@ -217,20 +223,22 @@ pub(crate) enum Clock {
 pub(crate) struct Slot {
     pub attribute: Arc<MissingAttribute>,
     pub clock: Option<Clock>,
-    /// Whether neither the request nor the provider is asked.
+    /// Whether the request and the provider are ignored for this slot. The
+    /// value then always comes from the clock. If the slot has another data
+    /// type than the clock's value, the bag is empty.
     pub clock_alone: bool,
 }
 
-/// A quick hash for what policies name. Each map has numbers of its own that
-/// nobody knows, so that the author of a policy cannot choose names which
-/// collide, and so make finding any of them slow.
+/// A fast hasher for names in policies. Each map uses its own secret random
+/// numbers. Otherwise, the author of a policy could choose names whose hashes
+/// collide, which would make lookups slow.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NameHasher {
     state: u64,
     secret: u64,
 }
 
-/// Gives a map's hashers its numbers.
+/// Creates the hashers of a map, all with the same random numbers.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NameHashes(NameHasher);
 
@@ -271,8 +279,9 @@ impl Hasher for NameHasher {
         self.write_u64(number.into());
     }
 
-    /// Half of the number stands where the secret does for a smaller one, and
-    /// is not known to who chose it: the secret is in it.
+    /// Combines both halves of the number in one multiplication. The high half
+    /// is combined with the secret, so whoever chooses the number doesn't know
+    /// the factors.
     #[inline]
     fn write_u128(&mut self, number: u128) {
         let (low, high) = (number as u64, (number >> 64) as u64);
@@ -282,8 +291,8 @@ impl Hasher for NameHasher {
 
     #[inline]
     fn write_u64(&mut self, number: u64) {
-        // Both halves of the product, for its low bits alone would only know
-        // of the low bits of the number.
+        // Uses both halves of the product. The low bits of the product alone
+        // would only depend on the low bits of the number.
         let product = u128::from(self.state ^ number) * u128::from(self.secret);
         self.state = product as u64 ^ (product >> 64) as u64;
     }
@@ -296,20 +305,20 @@ impl Hasher for NameHasher {
 
 pub(crate) type NameMap<K, V> = HashMap<K, V, NameHashes>;
 
-/// Every attribute the policies ask for, each with a number: its slot. A
-/// request's attributes are sorted into slots once, and the policies then
-/// find them by number.
+/// Every attribute that the policies use, with a number that is called its
+/// slot. The attributes of a request are assigned to slots once, and
+/// expressions then find their values by slot.
 #[derive(Debug, Default)]
 pub(crate) struct AttributeTable {
     slots: Vec<Slot>,
     by_id: TextMap<Vec<Wanted>>,
-    /// The slot of each attribute, while the policies are loaded.
+    /// The slot of each attribute. Only used while policies are loaded.
     known: HashMap<Arc<MissingAttribute>, usize>,
-    /// Whether the current time comes from the machine's clock alone.
+    /// Whether the current time always comes from the clock of the machine.
     clock_alone: bool,
 }
 
-/// What the policies ask of the attributes with one `AttributeId`.
+/// A slot for attributes with a certain `AttributeId`.
 #[derive(Debug)]
 pub(crate) struct Wanted {
     category: Text,
@@ -319,12 +328,12 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
-    /// Whether an attribute with the right `AttributeId` belongs in the slot.
-    /// One that names no issuer takes the attribute from any.
+    /// Returns whether an attribute with the right `AttributeId` belongs in
+    /// this slot. A slot without an issuer accepts attributes of any issuer.
     pub fn fits(&self, category: &Text, data_type: DataType, issuer: Option<&Text>) -> bool {
         self.data_type == data_type
             && self.category == *category
-            // Core spec 7.3.4: by identifier equality, but the issuer by
+            // Core spec 7.3.4 compares identifiers exactly, but the issuer with
             // `string-equal`.
             && self.issuer.as_ref().is_none_or(|wanted| issuer.is_some_and(|issuer| wanted.same(issuer)))
     }
@@ -339,7 +348,8 @@ const CURRENT: [(&str, Clock); 3] = [
     ("urn:oasis:names:tc:xacml:1.0:environment:current-dateTime", Clock::DateTime),
 ];
 
-/// Which part of the current time an attribute is, whatever its type.
+/// Returns which part of the current time an attribute is. Ignores the data
+/// type.
 fn current(category: &Text, id: &Text) -> Option<Clock> {
     if *category != *ENVIRONMENT {
         return None;
@@ -373,15 +383,16 @@ impl AttributeTable {
         slot
     }
 
-    /// Frees what only loading needs.
+    /// Frees the data that is only needed for loading.
     pub fn finish(mut self) -> Self {
         self.known = HashMap::new();
         self
     }
 
-    /// Has the current time come from the machine's clock alone, for every
-    /// designator that names no issuer. No attribute of a request fits their
-    /// slots from then on, so a decision does no more than before.
+    /// Makes the current time always come from the clock of the machine, for
+    /// every designator without an issuer. Attributes of a request no longer
+    /// match the slots of these designators, so this adds no work to a
+    /// decision.
     pub fn use_the_clock_alone(&mut self) {
         self.clock_alone = true;
         for (id, _) in CURRENT {
@@ -393,13 +404,13 @@ impl AttributeTable {
         }
     }
 
-    /// Whether an attribute of a request says a time that a decision did not
-    /// go by, or may not have.
+    /// Returns whether an attribute of a request has a time that the decision
+    /// didn't use, or may not have used.
     pub fn is_another_time(&self, category: &Text, id: &Text) -> bool {
         self.clock_alone && current(category, id).is_some()
     }
 
-    /// The slots that ask for an attribute with this `AttributeId`.
+    /// Returns the slots for attributes with this `AttributeId`.
     #[inline]
     pub fn by_id(&self, id: &Text) -> &[Wanted] {
         self.by_id.get(id).map_or(&[], Vec::as_slice)
@@ -414,7 +425,7 @@ impl AttributeTable {
 mod tests {
     use super::*;
 
-    /// Every identifier of core spec B.9, for rules and for policies.
+    /// Tests every identifier of core spec B.9, for rules and for policies.
     #[test]
     fn each_combining_algorithm_has_its_identifiers() {
         let of = |version: &str, kind: &str, name: &str| {

@@ -1,4 +1,4 @@
-//! Destinations on this machine, and the thread that writes to one.
+//! Destinations on this machine, and the thread that writes to each.
 
 use std::io::{self, Write};
 use std::sync::atomic::Ordering;
@@ -9,12 +9,14 @@ use crate::destination::{Backoff, End, Item, Queue};
 use crate::file::Recovery;
 use crate::status::State;
 
-/// How far a sink got with the records that it was given.
+/// How many of the given records a sink has written.
 #[derive(Debug, Default)]
 pub(crate) struct Done {
-    /// The first ones: written, as safe as the settings say.
+    /// The number of records at the start that were written and are as safe as the
+    /// settings require.
     pub safe: usize,
-    /// The ones after them: written, but a power failure may lose them.
+    /// The number of records after those that were written, but that a power failure can
+    /// lose.
     pub unsafe_: usize,
 }
 
@@ -26,16 +28,18 @@ impl Done {
 
 /// A destination on this machine.
 pub(crate) trait Sink: Send {
-    /// Writes records, and counts those that are written, also if the rest fails. That
-    /// comes again until it's done.
+    /// Writes records, and adds the written ones to `done`, even if it returns an error.
+    /// The caller calls it again with the remaining records.
     fn write(&mut self, items: &[Item], done: &mut Done) -> io::Result<()>;
 
-    /// Called at least once a second.
+    /// Does periodic work, such as syncing or rotating. It's called after each batch, and
+    /// every 250 ms while no records arrive.
     fn idle(&mut self) -> io::Result<()> {
         Ok(())
     }
 
-    /// Called at the end.
+    /// Called once when the log shuts down, after the last record was written. It isn't
+    /// called if the deadline passes before that.
     fn finish(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -44,24 +48,25 @@ pub(crate) trait Sink: Send {
         Recovery::default()
     }
 
-    /// The state of the chain, if it's time to tell the other destinations.
+    /// Returns the state of the hash chain if it's time to report it to the other
+    /// destinations.
     fn checkpoint(&mut self, _state: &State) -> Option<Checkpoint> {
         None
     }
 
-    /// Shows the state of the chain, if there is one.
+    /// Stores the state of the hash chain, if there is one, in the destination's status.
     fn show_chain(&self, _state: &State) {}
 }
 
-/// Lines to the standard output or another writer.
+/// Writes lines to the standard output or another writer.
 pub(crate) struct WriterSink<W> {
     writer: W,
     buffer: Vec<u8>,
-    /// Bytes of the buffer that are written, after an error in the middle.
+    /// The bytes of the buffer that were written before an error.
     written: usize,
-    /// Where each line in the buffer ends.
+    /// The end of each line in the buffer.
     ends: Vec<usize>,
-    /// Lines in the buffer that count as written already.
+    /// The lines in the buffer that were already added to `Done`.
     counted: usize,
 }
 
@@ -76,7 +81,7 @@ impl<W: Write + Send> WriterSink<W> {
         }
     }
 
-    /// Counts the lines that are written whole.
+    /// Adds the lines that were written completely to `done`.
     fn count(&mut self, done: &mut Done) {
         let whole = self.ends.partition_point(|end| *end <= self.written);
         done.safe += whole - self.counted;
@@ -93,8 +98,9 @@ impl<W: Write + Send> Sink for WriterSink<W> {
                 self.ends.push(self.buffer.len());
             }
         }
-        // After an error it goes on at the byte where it stopped, so that no line is
-        // broken or doubled. The same records come again until they're done.
+        // After an error, the caller passes the records again that weren't counted as
+        // written, and writing goes on at the byte where it stopped. No line is broken or
+        // written twice.
         while self.written < self.buffer.len() {
             let error = match self.writer.write(&self.buffer[self.written..]) {
                 Ok(0) => io::ErrorKind::WriteZero.into(),
@@ -105,8 +111,9 @@ impl<W: Write + Send> Sink for WriterSink<W> {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => error,
             };
-            // The lines before it are written nevertheless: whoever waits for one is told,
-            // and the wait before the next attempt begins small again.
+            // If the flush succeeds, the complete lines before the error count as
+            // written, so callers who wait for them are told, and the caller's backoff
+            // starts again with a short wait.
             if self.writer.flush().is_ok() {
                 self.count(done);
             }
@@ -121,12 +128,14 @@ impl<W: Write + Send> Sink for WriterSink<W> {
     }
 }
 
-/// The standard output, without a buffer of its own that would hide an error.
+/// The standard output without a buffer, because a buffer would hide write errors.
 pub(crate) struct Stdout;
 
 impl Write for Stdout {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        // Under the lock of `println!`, so that lines of the application don't get in.
+        // Holds the lock that `println!` uses, so that the application's output can't end
+        // up inside these bytes. If the system writes only a part of them, that output
+        // can still come before the rest.
         let mut held = io::stdout().lock();
         held.flush()?;
         #[cfg(unix)]
@@ -145,13 +154,15 @@ impl Write for Stdout {
     }
 }
 
-/// What a sink has to tell the log.
+/// What a sink reports to the log.
 pub(crate) enum Told {
     Recovered(Recovery),
     Checkpoint(Checkpoint),
 }
 
-/// Tells what was there before this run, and can't be changed unseen from here on.
+/// Reports the state at the start: the checkpoint of the existing lines, and what was
+/// found or repaired when the file was opened. Once other destinations have the
+/// checkpoint, a change to those lines can be detected.
 pub(crate) fn begin(sink: &mut dyn Sink, state: &State, tell: &dyn Fn(Told)) {
     if let Some(checkpoint) = sink.checkpoint(state) {
         tell(Told::Checkpoint(checkpoint));
@@ -166,7 +177,7 @@ fn tell_recovery(sink: &mut dyn Sink, tell: &dyn Fn(Told)) {
     }
 }
 
-/// The thread of a destination on this machine.
+/// Runs the thread of a destination on this machine.
 pub(crate) fn run(mut sink: Box<dyn Sink>, queue: &Queue, state: &State, tell: &dyn Fn(Told)) {
     let mut backoff = Backoff::new(Duration::from_millis(50), Duration::from_secs(5));
     loop {
@@ -206,7 +217,7 @@ pub(crate) fn run(mut sink: Box<dyn Sink>, queue: &Queue, state: &State, tell: &
         }
         match sink.idle() {
             Ok(()) => {
-                // A file whose disk was full may have room again, with nothing waiting.
+                // A file whose disk was full can have room again, even if no record waits.
                 if state.is_failing() {
                     state.worked();
                 }

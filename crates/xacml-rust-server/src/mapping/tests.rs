@@ -16,7 +16,7 @@ fn with_properties(properties: &Json) -> EvaluationRequest {
     }))
 }
 
-/// The attributes of a category: name, data type, and values as text.
+/// Returns the attributes of a category: name, data type, and values as text.
 fn attributes(request: &Request, category: &str) -> Vec<(String, DataType, Vec<String>)> {
     let groups: Vec<_> = request.groups.iter().filter(|group| &*group.category == category).collect();
     assert!(groups.len() <= 1);
@@ -27,7 +27,7 @@ fn attributes(request: &Request, category: &str) -> Vec<(String, DataType, Vec<S
     groups.iter().flat_map(|group| group.attributes.iter().map(read)).collect()
 }
 
-/// Those that come from properties.
+/// Returns the attributes that come from properties of the subject.
 fn properties(properties: &Json) -> Vec<(String, DataType, Vec<String>)> {
     let mapped = request(&with_properties(properties)).expect("it has a form");
     let mut all = attributes(&mapped, category::SUBJECT);
@@ -73,7 +73,7 @@ fn each_member_is_an_attribute_of_its_category() {
             one("size", DataType::Integer, &["5"])
         ]
     );
-    // The context has no members of its own, so every name is free.
+    // The context has no members of its own, so a context can use every name.
     let mut context = attributes(&mapped, category::ENVIRONMENT);
     context.sort_by(|one, other| one.0.cmp(&other.0));
     let expected = [("id", "x"), ("ip", "192.0.2.1"), ("name", "z"), ("type", "y")];
@@ -107,7 +107,9 @@ fn a_value_has_the_data_type_of_its_json() {
     assert_eq!(properties(&json!({"p": null, "q": []})), []);
 }
 
-/// What has no data type arrives as JSON, so a policy can compare all of it.
+/// An object, or an array with a null, an object, or an array in it, is mapped
+/// to its JSON text, so that a policy can compare the complete value. The
+/// members of an object also become attributes with dotted names.
 #[test]
 fn nested_values_arrive_whole_and_by_their_members() {
     let text = DataType::String;
@@ -131,7 +133,7 @@ fn nested_values_arrive_whole_and_by_their_members() {
     );
 }
 
-/// Otherwise a property could add another subject to the one of the request.
+/// Otherwise, a property could add a second subject to the request.
 #[test]
 fn a_property_cannot_add_to_another_attribute() {
     for taken in [
@@ -162,7 +164,8 @@ fn what_xacml_cannot_hold_is_refused() {
     }
 }
 
-/// 100,000 members below a name of 500,000 characters would be 50 GB.
+/// Without a limit, repeating a 500,000-byte name for 100,000 nested members
+/// would take 50 GB just for the repeated prefixes.
 #[test]
 fn long_names_do_not_multiply() {
     let members: serde_json::Map<_, _> = (0..100).map(|at| (at.to_string(), json!(at))).collect();
@@ -171,7 +174,8 @@ fn long_names_do_not_multiply() {
     assert!(error.contains("too long in total"), "{error}");
 }
 
-/// The work of a mapping is in its steps, or a batch would repeat it for free.
+/// The work of the mapping must count as steps. Otherwise, a batch could repeat
+/// it without a limit.
 #[test]
 fn a_large_entity_takes_steps() {
     let steps = |properties: Json| {
@@ -182,7 +186,8 @@ fn a_large_entity_takes_steps() {
     let small = steps(json!({}));
     assert!(small < 200, "{small}");
     assert!(steps(json!({"p": vec![1; 1000]})) > small + 5000);
-    // Also one that fails at its end, and the values of a nested list.
+    // Also counts the work of a mapping that fails at its end, and of the
+    // values in a nested list.
     let failing: serde_json::Map<_, _> = (0..1000).map(|at| (format!("a{at}"), json!(at))).collect();
     let mut failing = Json::Object(failing);
     failing["z"] = json!("\u{0}");
@@ -192,7 +197,7 @@ fn a_large_entity_takes_steps() {
     assert!(steps(json!({"p": {"q": vec![json!({}); 10_000]}})) > small + 2000);
 }
 
-/// An outcome of a real evaluation, with what the rule and policy hold.
+/// Returns the outcome of a real evaluation of a policy with these parts.
 fn outcome(effect: &str, condition: &str, duties: &str) -> Outcome {
     let policy = format!(
         "<Policy xmlns=\"urn:oasis:names:tc:xacml:3.0:core:schema:wd-17\" PolicyId=\"p\" Version=\"1\" \
@@ -258,7 +263,7 @@ fn a_permit_with_obligations_is_true_only_if_they_are_wanted() {
     let advised = outcome("Permit", "", &advice("Permit"));
     for obligations in [Obligations::Deny, Obligations::InContext] {
         assert_eq!(answer(&deny, obligations), with(false, "xacml.obligations", "Deny"));
-        // A PEP may ignore advice.
+        // Advice doesn't change the decision, because a PEP may ignore advice.
         assert_eq!(answer(&advised, obligations), with(true, "xacml.advice", "Permit"));
     }
 }

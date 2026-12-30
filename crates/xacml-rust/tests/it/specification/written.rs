@@ -1,5 +1,5 @@
-//! The policies and requests of `specification.rs`: how they are written in
-//! XML, and how they are made up.
+//! Generates the policies and the attributes of the requests of `specification.rs`,
+//! and writes the policies as XML.
 
 use std::fmt;
 
@@ -24,7 +24,7 @@ impl Kind {
         }
     }
 
-    /// The identifier of a function that each type has.
+    /// Returns the identifier of a function that every type has.
     fn function(self, name: &str) -> String {
         match self {
             Kind::Integer => format!("{V1}integer-{name}"),
@@ -44,7 +44,8 @@ impl fmt::Display for Known {
 }
 
 impl Known {
-    /// An integer has more than one way to be written.
+    /// Returns the value as XML. Some integers are written in a form that isn't
+    /// canonical.
     fn xml(self) -> String {
         let (kind, text) = match self {
             Known::Integer(value @ (1 | 3)) => (Kind::Integer, format!(" +00{value} ")),
@@ -66,7 +67,7 @@ impl Designator {
         )
     }
 
-    /// Its `one-and-only`.
+    /// Returns the XML for the `one-and-only` function of this designator.
     fn one(&self) -> String {
         apply(&self.kind.function("one-and-only"), &[&self.xml()])
     }
@@ -165,7 +166,7 @@ fn effect(permit: bool) -> &'static str {
 }
 
 impl Algorithm {
-    /// Its version and its name.
+    /// Returns the version and name in the algorithm's identifier.
     fn name(self) -> (&'static str, &'static str) {
         match self {
             Algorithm::DenyOverrides => ("3.0", "deny-overrides"),
@@ -179,7 +180,8 @@ impl Algorithm {
 }
 
 impl Policy {
-    /// `before` is how many rules, policies and sets come before it.
+    /// Returns the policy as XML. `before` is the number of rules, policies, and
+    /// policy sets before this one.
     pub fn xml(&self, before: &mut usize) -> String {
         *before += 1;
         let id = *before;
@@ -209,8 +211,9 @@ impl Policy {
     }
 }
 
-/// Few enough that a policy and a request often name the same, and some of the
-/// integers around the ends of 64 bits, and far past them.
+/// Returns a value from a small set, so that a policy and a request often have the
+/// same one. Some integers are near the limits of 64 bits, and some are far beyond
+/// them.
 fn known(random: &mut Random, kind: Kind) -> Known {
     const INTEGERS: [i128; 11] = [
         0,
@@ -271,8 +274,8 @@ fn expression(random: &mut Random, depth: usize) -> Expression {
     }
 }
 
-/// Mostly an equality, which an index looks up, and often [`LONGER`], which can
-/// fail.
+/// Returns a match that is usually an equality, which an index can look up, and
+/// often [`LONGER`], which can fail.
 fn one_match(random: &mut Random) -> Match {
     let kind = kind(random);
     let source = designator(random, kind);
@@ -306,7 +309,8 @@ fn duties(random: &mut Random, percent: usize) -> Vec<Duty> {
 
 fn rule(random: &mut Random) -> Policy {
     let condition = match random.below(100) {
-        // What an index looks up, alone or beside something else.
+        // An expression that an index can look up, alone or together with another
+        // one.
         0..30 => {
             let kind = kind(random);
             let looked_up = Expression::IsIn(known(random, kind), designator(random, kind));
@@ -319,8 +323,8 @@ fn rule(random: &mut Random) -> Policy {
     Policy::Rule(random.chance(50), target(random, 50), condition, duties(random, 10))
 }
 
-/// A policy, or a set of so many levels; often with enough children for an
-/// index by default.
+/// Returns a policy, or a policy set with this many levels. It often has enough
+/// children for an index with the default setting.
 pub fn group(random: &mut Random, depth: usize) -> Policy {
     const ALGORITHMS: [Algorithm; 6] = [
         Algorithm::DenyOverrides,
@@ -342,8 +346,8 @@ pub fn group(random: &mut Random, depth: usize) -> Policy {
     }
 }
 
-/// The attributes of a category: with one value as a rule, and now and then
-/// with enough for an index over them.
+/// Returns the attributes of a category. An attribute usually has one value, and
+/// sometimes enough for an index over them.
 pub fn given(random: &mut Random, category: usize) -> Vec<Given> {
     let one = |random: &mut Random| {
         let kind = kind(random);

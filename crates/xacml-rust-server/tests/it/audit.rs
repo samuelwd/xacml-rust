@@ -1,4 +1,5 @@
-//! The audit log: what a record says, and what a client gets when there's no room.
+//! Tests the audit log: the content of records, and the answers to clients when there's no room
+//! for a record.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
@@ -19,7 +20,8 @@ const RESOURCE_ID: &str = "urn:oasis:names:tc:xacml:1.0:resource:resource-id";
 const ACTION_ID: &str = "urn:oasis:names:tc:xacml:1.0:action:action-id";
 const NAME_OF_TOKEN: &str = "Bearer 0123456789abcdef0123456789abcdef";
 
-/// Settings with a file for the log, and the path of that.
+/// Writes settings with a file as the destination. Returns the paths of the settings and of the
+/// log.
 fn settings(more: &Value) -> (String, PathBuf) {
     let folder = new_folder();
     let log = folder.join("audit.log");
@@ -32,13 +34,13 @@ fn settings(more: &Value) -> (String, PathBuf) {
     (file.to_str().expect("a name").into(), log)
 }
 
-/// The records of a type, once there are `count` of them.
+/// Waits until the log has `count` records of a type, and returns all records of that type.
 fn records(log: &Path, kind: &str, count: usize) -> Vec<Value> {
     until(kind, || {
         let text = std::fs::read_to_string(log).ok()?;
         let whole = text.rsplit_once('\n').map_or("", |(whole, _)| whole);
         let all: Vec<Value> = whole.lines().map(|line| serde_json::from_str(line).expect("JSON")).collect();
-        // Each detail is one that the server has declared.
+        // Every detail must be one that the server has declared.
         assert!(all.iter().all(|record| record.get("undeclared").is_none()), "{text}");
         let of_kind: Vec<Value> = all.into_iter().filter(|record| record["type"] == kind).collect();
         (of_kind.len() >= count).then_some(of_kind)
@@ -49,7 +51,7 @@ fn decided(log: &Path, count: usize) -> Vec<Value> {
     records(log, "access.request.decide", count)
 }
 
-/// A request of each of the subjects for one resource, in one.
+/// Returns one request that asks for a decision about each subject, all for the same resource.
 fn asks(subjects: &[&str]) -> Value {
     let subject = |id: &&str| {
         json!({"Attribute": [
@@ -80,7 +82,7 @@ fn evaluation(subject: &str) -> Value {
     })
 }
 
-/// A policy that permits, with a duty of each kind.
+/// Returns a policy that permits, with an obligation and an advice.
 fn permits_with_duties() -> String {
     let duty = |kind: &str, id: &str, on: &str| {
         format!("<{kind}Expressions><{kind}Expression {kind}Id=\"{id}\" {on}=\"Permit\"/></{kind}Expressions>")
@@ -108,7 +110,7 @@ fn a_decision_is_recorded_with_who_asked_and_why() {
     ];
     let answer = server.post(&headers, asks(&["alice"]).to_string().as_bytes());
     let id = answer.header("decision-id").expect("an ID");
-    // RFC 9562: version 4, and its variant.
+    // The ID is a random UUID: version 4, with the variant of RFC 9562.
     assert_eq!((id.len(), &id[14..15]), (36, "4"), "{id}");
     assert!(matches!(id.as_bytes()[19], b'8'..=b'b'), "{id}");
     let record = &decided(&log, 1)[0];
@@ -127,7 +129,7 @@ fn a_decision_is_recorded_with_who_asked_and_why() {
     assert!(details.get("index").is_none() && details.get("answer").is_none(), "{record}");
     let revision = details["revision"].as_str().expect("a revision").to_owned();
     assert!(revision.starts_with("sha256:") && revision.len() == 71, "{record}");
-    // Nothing that nobody asked for, and the record says so.
+    // The record leaves out values that the settings don't include, and lists the omissions.
     let left_out = ["/decision/subject", "/decision/action", "/decision/resource", "/decision/input"];
     let withheld = record["withheld"].as_array().expect("a list");
     assert!(withheld.len() == 4 && left_out.iter().all(|place| withheld.contains(&json!(place))), "{record}");
@@ -146,7 +148,7 @@ fn a_decision_is_recorded_with_who_asked_and_why() {
     assert!(!text.contains(TOKEN), "{text}");
 }
 
-/// The revision is that of the contents, and not of the names of the files.
+/// The revision depends on the contents of the policies, not on the names of the files.
 #[test]
 fn a_load_is_recorded_with_the_revision_or_the_kind_of_failure() {
     let folder = folder_with(&permits());
@@ -167,14 +169,15 @@ fn a_load_is_recorded_with_the_revision_or_the_kind_of_failure() {
     let revision = |at: usize| loads[at]["details"]["revision"].as_str().expect("a revision");
     assert_ne!(revision(0), revision(2));
     assert_eq!(revision(0), revision(3));
-    // A decision names the policies that made it.
+    // The record of a decision has the revision of the policies that made it.
     decide(&server, &asks(&["alice"]));
     let record = &decided(&log, 1)[0];
     assert_eq!(record["details"]["revision"], revision(3));
     assert_eq!(record["decision"]["path"], "permits");
 }
 
-/// The ID of a combination would be that of a policy which didn't decide alone.
+/// A configured combination has no policy ID of its own, even with a single root. The audit
+/// record omits the decision path but still lists the policies that contributed.
 #[test]
 fn a_combination_has_no_path_and_authzen_names_its_policies() {
     let folder = folder_with(&permits());
@@ -192,7 +195,7 @@ fn a_combination_has_no_path_and_authzen_names_its_policies() {
     }
 }
 
-/// As in an image that has none.
+/// As in a container image without CA certificates.
 #[test]
 fn a_receiver_needs_certificates_to_trust() {
     let (folder, empty) = (folder_with(&permits()), new_folder());
@@ -243,7 +246,8 @@ fn only_what_the_settings_name_is_written() {
     assert_eq!(decision["input"][0]["values"], json!(["red"]), "{decision}");
 }
 
-/// Of several requests, each record has its own, and a combined one what they share.
+/// With several requests, the record of each result has its own data. The record of a combined
+/// decision has only what the requests share.
 #[test]
 fn each_result_of_a_request_has_a_record() {
     let folder = folder_with(&permits());
@@ -272,7 +276,7 @@ fn each_result_of_a_request_has_a_record() {
     let decision = &combined["decision"];
     assert_eq!(decision["resource"]["id"], "door", "{combined}");
     assert!(decision.get("subject").is_none_or(Value::is_null), "{combined}");
-    // The team is the same for all of them.
+    // The team is the same in all requests.
     assert_eq!(decision["input"].as_array().map(Vec::len), Some(1), "{combined}");
     assert_eq!(decision["input"][0]["id"], "team", "{combined}");
 }
@@ -300,7 +304,7 @@ fn a_batch_of_authzen_has_a_record_for_each_answer() {
         "action": {"name": "open"},
         "resource": {"type": "door", "id": "1"},
         "context": {"network": "public"},
-        // It's unclear what the second asks, and it has an answer of its own all the same.
+        // The second evaluation is invalid, but still gets an answer and a record of its own.
         "evaluations": [item("a"), {"subject": {"type": "user", "id": "b"}, "context": null}, item("c")],
     });
     let answer = post(&server, "/access/v1/evaluations", &[], &batch);
@@ -320,19 +324,20 @@ fn a_batch_of_authzen_has_a_record_for_each_answer() {
         assert_eq!((&decision["effect"], &decision["reasons"]), (&json!("permit"), &json!(["obligations"])));
     }
     assert_eq!(records[1]["decision"]["effect"], "indeterminate", "{}", records[1]);
-    // One answer: the record has its ID.
+    // For a request with a single decision, the record has the ID of the decision.
     let answer = post(&server, "/access/v1/evaluation", &[], &evaluation("a"));
     let record = &decided(&log, 4)[3];
     assert_eq!(record["id"], answer.header("decision-id").expect("an ID"));
     assert!(record["details"].get("index").is_none(), "{record}");
-    // No decision, so no record.
+    // An invalid request gets no decision, so it has no record.
     let wrong = post(&server, "/access/v1/evaluation", &[], &json!({}));
     assert_eq!((wrong.status, wrong.header("decision-id")), (400, None));
     post(&server, "/access/v1/evaluation", &[], &evaluation("b"));
     assert_eq!(decided(&log, 5).len(), 5);
 }
 
-/// A client can cause them at will, so equal ones are counted.
+/// Clients can cause frequent refusals, so the server groups matching refusals into records
+/// that include a count.
 #[test]
 fn refused_callers_are_counted() {
     let folder = folder_with(&permits());
@@ -353,7 +358,7 @@ fn refused_callers_are_counted() {
     assert_eq!(count, 20, "{refused:?}");
 }
 
-/// A SIEM that takes a connection and says nothing, until it's told to go on.
+/// A receiver that accepts connections, but doesn't answer until `go_on` is called.
 struct Receiver {
     address: String,
     listener: Option<TcpListener>,
@@ -406,7 +411,8 @@ impl Receiver {
     }
 }
 
-/// For the log the receiver is up, so `stop` doesn't stop: only the warning and the metric say it.
+/// The receiver answers, so `stop` doesn't stop decisions. Only the warning and the metric report
+/// the refused records.
 #[test]
 fn records_that_a_receiver_refuses_are_told() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
@@ -430,7 +436,8 @@ fn records_that_a_receiver_refuses_are_told() {
     assert_eq!(server.log().matches("the receiver refused").count(), 1);
 }
 
-/// Some large records take the room of many small ones.
+/// A few large records take as much memory as many small ones, so a batch is also limited by
+/// bytes.
 #[test]
 fn a_batch_takes_a_quarter_of_the_bytes() {
     let duties: Vec<String> = (0..30).map(|at| format!("urn:example:{at}:{}", "d".repeat(200))).collect();
@@ -440,7 +447,7 @@ fn a_batch_takes_a_quarter_of_the_bytes() {
     let folder = folder_with(&policy("duties", "Permit", "").replace("</Policy>", &whole));
     let (config, log) = settings(&json!({"queue_bytes": 1 << 20}));
     let server = Server::start(&folder, &["--authzen", "--audit-config", &config]);
-    // 256 KiB of the 1 MiB, and each has more than 6 KB.
+    // A batch may copy 256 KiB of the 1 MiB, and each record has more than 6 KB.
     post(&server, "/access/v1/evaluations", &[], &batch(100));
     let told = &records(&log, "access.records.omit", 1)[0];
     let omitted = told["details"]["records"].as_u64().expect("a number");
@@ -462,7 +469,7 @@ fn batch(count: usize) -> Value {
     })
 }
 
-/// With `stop`, nobody gets a decision that isn't recorded.
+/// With `stop`, the server withholds decisions if the audit log can't accept their records.
 #[test]
 fn without_room_there_is_no_decision_if_the_settings_say_so() {
     let mut receiver = Receiver::new();
@@ -470,7 +477,8 @@ fn without_room_there_is_no_decision_if_the_settings_say_so() {
     let (config, _) = settings(&json!({"destinations": [receiver.destination("stop")]}));
     let server = Server::start(&folder, &["--authzen", "--audit-config", &config]);
     assert_eq!(health(&server).0, 200);
-    // A batch doesn't get past half of the queue, and gives none of its answers.
+    // The server checks the queue before every 32nd record of a batch. If the queue is half full by
+    // then, the batch fails, and returns none of its decisions.
     let many = post(&server, "/access/v1/evaluations", &[], &batch(400));
     assert_eq!((many.status, many.header("retry-after")), (503, Some("1")), "{many:?}");
     assert!(!many.body.contains("decision") && many.header("decision-id").is_none(), "{many:?}");
@@ -479,7 +487,7 @@ fn without_room_there_is_no_decision_if_the_settings_say_so() {
     let several = asks(&subjects.iter().map(String::as_str).collect::<Vec<_>>());
     let answer = decide(&server, &several);
     assert_eq!(answer.status, 503, "{answer:?}");
-    // The other half is for others.
+    // The other half of the queue is left for other requests.
     let one = asks(&["alice"]);
     assert_eq!(decide(&server, &one).status, 200);
     let refused = until("a full log", || {
@@ -491,7 +499,8 @@ fn without_room_there_is_no_decision_if_the_settings_say_so() {
     let single = post(&server, "/access/v1/evaluation", &[], &evaluation("a"));
     assert_eq!(single.status, 503, "{single:?}");
     assert!(!single.body.contains("\"decision\"") && single.body.contains("the audit log"), "{single:?}");
-    // A restart wouldn't bring the receiver back, and would lose the records that wait.
+    // The server is live but not ready. A restart wouldn't bring back the receiver, and would lose
+    // the waiting records.
     let admin = server.admin.to_string();
     for (what, code) in [("live", 0), ("ready", 1)] {
         let check = run(&["--health-check", what, "--admin-listen", &admin], &[]);
@@ -499,7 +508,8 @@ fn without_room_there_is_no_decision_if_the_settings_say_so() {
     }
     let (status, state) = health(&server);
     assert_eq!((status, &state["audit_log"]), (503, &json!("failed")), "{state}");
-    // Nobody has the work of a decision that can't be recorded.
+    // Once the audit log reports that it's full, the server refuses new requests before
+    // evaluating them.
     let permits = || server.metric("xacml_decisions_total{decision=\"Permit\"}");
     let before = permits();
     assert_eq!(decide(&server, &one).status, 503);
@@ -508,10 +518,10 @@ fn without_room_there_is_no_decision_if_the_settings_say_so() {
     assert_eq!((of_decisions.status, of_decisions.body.as_str()), (503, "{\"status\":\"not_ready\"}\n"));
     assert!(server.metric("xacml_unlogged_decisions_total") >= 4);
     assert!(server.metric("xacml_audit_waiting_records{destination=\"http\"}") > 0);
-    // It goes on by itself once there's room.
+    // The server makes decisions again once there's room.
     receiver.go_on();
     until("room again", || (decide(&server, &one).status == 200).then_some(()));
-    // That one can have taken the only place that was free.
+    // The last decision may have taken the only free place, so the server may not be ready yet.
     until("the server is ready again", || (health(&server).0 == 200).then_some(()));
 }
 
@@ -525,7 +535,7 @@ fn a_batch_takes_half_of_the_queue_and_says_what_is_left_out() {
     assert_eq!(answer.body.matches("\"decision\":true").count(), 400, "{answer:?}");
     let omitted = server.metric("xacml_audit_omitted_records_total");
     assert!((200..400).contains(&omitted), "{omitted}");
-    // There's still room for others.
+    // There must still be room for other requests.
     let id = post(&server, "/access/v1/evaluation", &[], &evaluation("bob")).header("decision-id").map(str::to_owned);
     receiver.go_on();
     let text = until("the records", || {
@@ -541,7 +551,8 @@ fn a_batch_takes_half_of_the_queue_and_says_what_is_left_out() {
     assert_eq!(server.metric("xacml_audit_records_total{destination=\"http\",result=\"dropped\"}"), 0);
 }
 
-/// Nothing else would tell of them, as the record that says so has no room either.
+/// Only the operational log can report these records, because an audit record about the loss would
+/// find no room either.
 #[test]
 fn records_that_are_lost_at_the_end_are_in_the_log() {
     let receiver = Receiver::new();
@@ -559,7 +570,7 @@ fn records_that_are_lost_at_the_end_are_in_the_log() {
     server.wait_for_log("audit records were dropped");
 }
 
-/// What a file finds at its start comes before all else.
+/// The record about a changed file must be the first record of the new run.
 #[test]
 fn a_file_that_was_changed_between_two_runs_is_told_first() {
     let folder = folder_with(&permits());
@@ -581,7 +592,7 @@ fn a_file_that_was_changed_between_two_runs_is_told_first() {
     assert_eq!(new["type"], "audit_log.file.recover", "{new}");
 }
 
-/// Or a SIEM that is down would cost the file its records.
+/// Otherwise, a receiver that is down would also cost the file its records.
 #[test]
 fn a_destination_with_room_gets_the_whole_batch() {
     let receiver = Receiver::new();
@@ -613,7 +624,7 @@ fn the_options_write_to_standard_output() {
         (&["--audit-config", "/none"], 1),
         (&["--audit-log", "json"], 1),
     ] {
-        // No server can listen there, so what's right ends too.
+        // The server can't listen on this address, so it also ends if the settings are valid.
         let output = run(&[&["--policies", name, "--listen", "192.0.2.1:1", "--insecure-listen"], more].concat(), &[]);
         assert_eq!(output.status.code(), Some(code), "{more:?}: {}", String::from_utf8_lossy(&output.stderr));
     }
@@ -628,7 +639,7 @@ fn the_options_write_to_standard_output() {
     assert!(text.lines().any(|line| line.contains("policy.set.load")), "{text}");
 }
 
-/// The records of one request don't take the memory for those of others.
+/// The values of one request must not use up the memory for the records of other requests.
 #[test]
 fn values_that_are_too_large_are_left_out_and_named() {
     let folder = folder_with(&permits());

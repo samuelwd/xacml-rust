@@ -5,8 +5,8 @@
 //! policies. You can build requests in Rust, or parse them from XACML/XML or
 //! XACML/JSON.
 //!
-//! - [`Pdp::builder`] loads policies and returns a [`LoadError`] if one is
-//!   invalid.
+//! - [`Pdp::builder`] creates a [`PdpBuilder`], which loads policies and returns a
+//!   [`LoadError`] if one is invalid.
 //! - [`Pdp::decide`] evaluates a [`Request`] and returns an [`Outcome`].
 //! - [`Pdp::respond`] evaluates a request for several decisions, as defined in
 //!   the [Multiple Decision Profile](https://docs.oasis-open.org/xacml/3.0/multiple/v1.0/xacml-3.0-multiple-v1.0.html).
@@ -121,7 +121,7 @@ pub use value::{Value, XPathValue};
 pub use xml::Limits;
 
 /// Compiles and runs the examples of the README and the guide. The guide has
-/// examples of JSON.
+/// examples for JSON, so it's only included with the feature `json`.
 #[cfg(doctest)]
 #[doc = include_str!("../../../README.md")]
 #[cfg_attr(feature = "json", doc = include_str!("../../../docs/guide.md"))]

@@ -1,4 +1,5 @@
-//! The policy decision point: policies loaded once, asked many times.
+//! The policy decision point, which loads its policies once and then evaluates
+//! any number of requests.
 
 use std::cell::OnceCell;
 use std::sync::Arc;
@@ -29,8 +30,8 @@ pub const DEFAULT_BUDGET: u64 = 10_000_000;
 
 /// Builds a [`Pdp`] from policies and settings.
 ///
-/// Create one with [`Pdp::builder`]. At least one [`root`](PdpBuilder::root) is
-/// required.
+/// Create one with [`Pdp::builder`]. At least one root is required, from
+/// [`root`](PdpBuilder::root) or from [`PolicyProvider::roots`].
 ///
 /// # Examples
 ///
@@ -125,9 +126,9 @@ impl PdpBuilder {
     /// - Its [`roots`](PolicyProvider::roots) are evaluated after those added with
     ///   [`root`](PdpBuilder::root).
     /// - It's asked for each policy that a loaded document refers to, unless a
-    ///   document with that ID was added with [`reference`](PdpBuilder::reference).
-    ///   An ID that was added with `reference` never resolves to a policy of the
-    ///   provider, in any version.
+    ///   document of the same kind (`<Policy>` or `<PolicySet>`) with that ID was
+    ///   added with [`reference`](PdpBuilder::reference). Such a reference never
+    ///   resolves to a policy of the provider, in any version.
     #[must_use]
     pub fn policy_provider(mut self, provider: impl PolicyProvider + 'static) -> Self {
         self.policies = Some(Box::new(provider));
@@ -169,8 +170,9 @@ impl PdpBuilder {
     }
 
     /// Sets the minimum number of sibling rules or policies to index, for tests.
-    /// `usize::MAX` disables the index. Results are the same, except
-    /// [`Outcome::steps`].
+    /// `usize::MAX` disables the index. The index only changes
+    /// [`Outcome::steps`], and therefore also whether a call exceeds its
+    /// budget.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn index_from(mut self, children: usize) -> Self {
@@ -273,8 +275,9 @@ impl PdpBuilder {
         self.load()
     }
 
-    /// Builds from the same settings each time, for
-    /// [`ReloadablePdp`](crate::ReloadablePdp).
+    /// Builds a `Pdp` without consuming the builder, so that
+    /// [`ReloadablePdp`](crate::ReloadablePdp) can build again with the same
+    /// settings.
     pub(crate) fn load(&self) -> Result<Pdp, LoadError> {
         let extensions = Arc::new(Extensions::new(&self.types, &self.functions)?);
         let limits = self.limits.within_the_stack();
@@ -284,15 +287,17 @@ impl PdpBuilder {
         ];
         let [mut roots, mut library] =
             [sources(&given[0], PolicyDocument::Root), sources(&given[1], PolicyDocument::Reference)];
-        // Places that stay where they are, so that a document refers to its
-        // text, and the loader to each document, while more come.
+        // These cells don't move while more documents are added. Each document
+        // can therefore borrow its text, and the loader can borrow each
+        // document.
         let count = if self.policies.is_some() { provide::MOST_ASKED } else { 0 };
         let texts: Vec<_> = (0..count).map(|_| OnceCell::new()).collect();
         let documents: Vec<_> = (0..count).map(|_| OnceCell::new()).collect();
         if let Some(provider) = &self.policies {
             provide::gather(&**provider, &limits, (&texts, &documents), &mut roots, &mut library)?;
         }
-        // The set of all roots counts as a document that refers to each.
+        // The policy set that combines the roots counts as a document that
+        // refers to each root.
         let together = 64 * roots.len();
         let documents = roots.iter().chain(&library).map(|source| source.document);
         let lengths = documents.map(|document| document.input_text().len()).chain([together]);
@@ -347,13 +352,14 @@ fn sources<'d>(documents: &'d [Document<'d>], which: fn(usize) -> PolicyDocument
     documents.iter().zip(1..).map(|(document, number)| Source { document, from: which(number) }).collect()
 }
 
-/// Core spec 7.17: the PDP answers as one policy set of all its policies.
+/// Combines several roots into one policy set, as the PDP must answer like a
+/// single policy set (core spec 7.17).
 fn combined_root(combining: Combining, loaded: Vec<Loaded>, indexer: &mut Indexer) -> PolicyNode {
     let name = PolicyName { is_set: true, id: "urn:xacml-rust:roots".into(), version: "1.0".into() };
     let (children, outlooks): (Vec<_>, Vec<_>) = loaded.into_iter().map(|one| (one.node, one.outlook)).unzip();
     let (target, duties) = (Vec::new(), Vec::new());
     let mut set = PolicySet { name: name.into(), target, combining, children, duties, index: None };
-    // It has no text of its own to go by.
+    // This policy set has no text whose length could be a limit.
     indexer.set(&mut set, &outlooks, usize::MAX);
     PolicyNode::Set(set.into())
 }
@@ -395,7 +401,8 @@ impl Pdp {
         PdpBuilder::default()
     }
 
-    /// Another that decides by the same policies, which are not copied.
+    /// Returns another `Pdp` that shares the same policies without copying
+    /// them.
     pub(crate) fn share(&self) -> Pdp {
         Pdp {
             root: self.root.clone(),
@@ -534,9 +541,9 @@ impl Pdp {
     /// Like [`Pdp::respond`], and calls `observe` with each result and what it's
     /// about, such as for an audit log.
     ///
-    /// The arguments of `observe` are an [`Outcome`] of the response, and the request
-    /// that it's the decision for. With [`Request::combined_decision`], the one
-    /// outcome is for all of them, so there can be several.
+    /// The arguments of `observe` are an [`Outcome`] of the response, and the
+    /// individual requests that it's the decision for. That's one request, or
+    /// all of them with [`Request::combined_decision`].
     ///
     /// An [`IndividualRequest`] has the attributes that the request names, and not the
     /// `<Content>` of a category.
@@ -680,8 +687,9 @@ impl Pdp {
         let context = Context::new(&self.table, types, groups, self.provider.as_deref(), now, budget)?;
         let evaluator = Evaluator::new(&context, &self.extensions.functions, request.return_policy_ids);
         let verdict = match context.unknown_type {
-            // As a document with an unknown `DataType`: else a policy that asks
-            // for the attribute by the same identifier would find it missing.
+            // This is the same result as for a document with an unknown
+            // `DataType`. Otherwise, a policy that asks for the attribute with
+            // the same identifier would treat it as missing.
             Some(custom) => {
                 let message = format!("the request has a value of the type {custom:?}, which this PDP doesn't have");
                 Verdict::Indeterminate(Extent::Both, Box::new(Status::processing(message)))
@@ -700,19 +708,20 @@ impl Pdp {
                 advice: duties.advice,
                 attributes: Vec::new(),
                 policies,
-                // The decision is none of "Indeterminate", so an algorithm
-                // covered each one that there was.
+                // The decision isn't "Indeterminate", so a combining algorithm
+                // covered the error, if there was one.
                 covered_error: failed.map(|status| *status),
                 steps: 0,
             },
             Verdict::NotApplicable => {
                 Outcome { decision: Decision::NotApplicable, ..Outcome::indeterminate(Status::ok()) }
             }
-            // Those that applied are listed here too (core spec 5.48).
+            // The policies that applied are also listed for `Indeterminate`
+            // (core spec 5.48).
             Verdict::Indeterminate(_, status) => Outcome { policies, ..Outcome::indeterminate(*status) },
         };
         outcome.steps = budget.used() - before;
-        // A combined result never has them (section 4 of the profile).
+        // A combined result never has attributes (section 4 of the profile).
         if context.includes_some && !request.combined_decision {
             outcome.attributes = multiple::included(groups, &self.table, counted)?;
         }

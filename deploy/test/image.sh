@@ -23,7 +23,7 @@ cp crates/xacml-rust/tests/data/team.xml "$work/policies/"
 chmod -R a+rX "$work"
 sh deploy/compose/keys.sh "$work/server" "$work/client" localhost
 
-# Docker adds the empty files and folders for its mounts.
+# Docker adds empty files and folders for its mounts, which this list leaves out.
 docker create --name "$name" "$image" > /dev/null
 docker export "$name" | tar -tf - | grep -v '/$' \
   | grep -vxE '\.dockerenv|dev/console|etc/(hostname|hosts|mtab|resolv\.conf)' | LC_ALL=C sort > "$work/files"
@@ -72,7 +72,7 @@ ask() {
         \"Value\": \"read\"}]}]}}"
   sed -n 's/.*"Decision": *"\([A-Za-z]*\)".*/\1/p' "$work/answer"
 }
-# arenas <container>: the setting of glibc that the server's process has. The image has no shell to ask.
+# arenas <container>: prints glibc's arena setting of the server process. The image has no shell to ask.
 arenas() {
   docker run --rm --network none --cap-add SYS_PTRACE --pid "container:$1" \
     "$(sed -n 's/.*image: &python //p' deploy/compose/compose.yaml)" \

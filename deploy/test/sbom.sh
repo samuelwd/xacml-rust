@@ -5,7 +5,8 @@ set -eu
 syft=anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-# By ID, as a name with more tags is saved with all of them, and syft refuses that.
+# Saves the image by its ID. By name, an image with several tags is saved with all of them, which
+# syft refuses.
 docker save --output "$work/image.tar" "$(docker image inspect --format '{{.Id}}' "$1")"
 chmod -R a+rX "$work"
 docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 --cap-drop ALL --user 65532:65532 \

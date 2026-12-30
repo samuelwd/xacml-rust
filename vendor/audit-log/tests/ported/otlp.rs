@@ -1,5 +1,6 @@
-//! The example of the log signal, <https://github.com/open-telemetry/opentelemetry-proto>,
-//! commit 0373fe874d44dc914aff4d7e9bc1e064d4a10a50, `examples/logs.json`. Copyright The
+//! The example of the logs signal,
+//! <https://github.com/open-telemetry/opentelemetry-proto>, commit
+//! 0373fe874d44dc914aff4d7e9bc1e064d4a10a50, `examples/logs.json`. Copyright The
 //! OpenTelemetry Authors, Apache License 2.0.
 
 use std::time::Duration;
@@ -12,18 +13,19 @@ use serde_json::Value;
 use crate::common::LONG;
 use crate::server::{Http, ok};
 
-/// Every member of a request stands where the example has one of its kind.
+/// Checks that each member of a request is also in the example, with a value of the same
+/// kind, except for the members that are named below.
 fn compare(path: &str, ours: &Value, example: &Value) {
     match (ours, example) {
         (Value::Object(ours), Value::Object(theirs)) => {
             for (name, value) in ours {
                 let place = format!("{path}/{name}");
                 match (name.as_str(), theirs.get(name)) {
-                    // One of the kinds of a value, wherever a value stands.
+                    // An OTLP value can have any kind, whatever kind the example has here.
                     ("value" | "body", Some(_)) => any(&place, value),
                     (_, Some(theirs)) => compare(&place, value, theirs),
-                    // The example hasn't got these. `LogRecord` in logs.proto has them:
-                    // `fixed32 flags = 8`, and `string event_name = 12`.
+                    // The example doesn't have these members. They're in `LogRecord` in
+                    // logs.proto: `fixed32 flags = 8`, and `string event_name = 12`.
                     ("flags", None) => assert!(value.is_u64()),
                     ("eventName", None) => assert!(value.is_string()),
                     (_, None) => panic!("{place} isn't in the example"),
@@ -34,7 +36,7 @@ fn compare(path: &str, ours: &Value, example: &Value) {
             ours.iter().for_each(|one| compare(path, one, &theirs[0]))
         }
         (Value::String(ours), Value::String(theirs)) => {
-            // A time and an ID have the same number of digits.
+            // A time and an ID must have the same number of digits as in the example.
             let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_hexdigit());
             if digits(theirs) {
                 assert!(digits(ours) && ours.len() == theirs.len(), "{path}: {ours}");
@@ -48,7 +50,7 @@ fn compare(path: &str, ours: &Value, example: &Value) {
     }
 }
 
-/// A value, as the example's six attributes show each kind.
+/// Checks an OTLP value. The six attributes in the example show the form of each kind.
 fn any(path: &str, value: &Value) {
     let members = value.as_object().unwrap();
     let Some((kind, value)) = members.iter().next() else {
@@ -57,7 +59,7 @@ fn any(path: &str, value: &Value) {
     let fits = match kind.as_str() {
         "stringValue" => value.is_string(),
         "boolValue" => value.is_boolean(),
-        // 64 bits are a text.
+        // A 64-bit integer is written as a text.
         "intValue" => value
             .as_str()
             .is_some_and(|text| text.parse::<i64>().is_ok()),
@@ -110,7 +112,7 @@ fn a_request_has_the_form_of_the_example() {
         .detail("int", 10)
         .detail("array", vec!["many", "values"])
         .actor(Party::new("user", "a"));
-    // The IDs of the example.
+    // These are the IDs from the example.
     let trace = "00-5b8efff798038103d269b633813fc60c-eee19b7ec3c1b174-01"
         .parse()
         .ok();

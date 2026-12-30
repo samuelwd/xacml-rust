@@ -11,7 +11,8 @@ use super::value::{Atom, ITEM, Item, Value};
 use crate::error::Failure;
 use crate::value::trim;
 
-/// How the text of two operands compares, or that of two numbers.
+/// Returns whether a comparison is true for operands in this order. The order is
+/// `None` if an operand is NaN, and then only `!=` is true.
 fn holds(operator: Comparison, order: Option<Ordering>) -> bool {
     match operator {
         Comparison::Equal => order == Some(Ordering::Equal),
@@ -23,7 +24,7 @@ fn holds(operator: Comparison, order: Option<Ordering>) -> bool {
     }
 }
 
-/// The comparison with its operands changed over.
+/// Returns the comparison that gives the same result with its operands swapped.
 fn reversed(operator: Comparison) -> Comparison {
     match operator {
         Comparison::Less => Comparison::Greater,
@@ -35,7 +36,7 @@ fn reversed(operator: Comparison) -> Comparison {
 }
 
 impl<'c> Engine<'c> {
-    /// A comparison of XPath 1.0 (3.4).
+    /// Compares two values as XPath 1.0 does (3.4).
     pub fn compare(self, operator: Comparison, first: Value<'c>, second: Value<'c>) -> Result<bool, Failure> {
         let is_equality = matches!(operator, Comparison::Equal | Comparison::NotEqual);
         let boolean = |value: bool| Value::boolean(value);
@@ -44,7 +45,8 @@ impl<'c> Engine<'c> {
                 if is_equality {
                     return self.compare_texts(operator, self.texts(&first)?, self.texts(&second)?);
                 }
-                // Two of them compare so when the two furthest apart do.
+                // The comparison is true for some pair of nodes exactly if it's
+                // true for the two most favorable numbers.
                 let (first, second) = (self.furthest(operator, &first)?, self.furthest(reversed(operator), &second)?);
                 Ok(first.zip(second).is_some_and(|(first, second)| holds(operator, first.partial_cmp(&second))))
             }
@@ -97,15 +99,16 @@ impl<'c> Engine<'c> {
         Ok(nodes.iter().map(|node| self.text_of(*node)).collect::<Result<_, _>>()?)
     }
 
-    /// The number among the nodes that a comparison is most likely to hold for
-    /// when it is the first operand: the least for `<`, the greatest for `>`.
+    /// Returns the number among the nodes that is most favorable as the first
+    /// operand of a comparison: the least for `<`, and the greatest for `>`.
+    /// Returns `None` if no node has a number.
     fn furthest(self, operator: Comparison, nodes: &[usize]) -> Result<Option<f64>, Failure> {
         let mut found: Option<f64> = None;
         for &node in nodes {
             let number = self.number_of(&self.text_of(node)?)?;
             let is_least = matches!(operator, Comparison::Less | Comparison::LessOrEqual);
             let is_further = |a: f64, b: f64| if is_least { a < b } else { a > b };
-            // NaN compares with nothing.
+            // NaN is skipped, because `<`, `<=`, `>`, and `>=` are false for it.
             if !number.is_nan() && found.is_none_or(|found| is_further(number, found)) {
                 found = Some(number);
             }
@@ -113,9 +116,9 @@ impl<'c> Engine<'c> {
         Ok(found)
     }
 
-    /// Whether a comparison holds for a text of the first and one of the second,
-    /// without holding each to each. Texts are ordered by their characters, as
-    /// their bytes are.
+    /// Returns whether a comparison is true for any text of `first` and any text of
+    /// `second`, without comparing every pair. The order of two texts is that of
+    /// their characters, which is also the order of their bytes.
     fn compare_texts(
         self,
         operator: Comparison,
@@ -131,7 +134,7 @@ impl<'c> Engine<'c> {
                 let fewer: HashSet<&str> = fewer.iter().map(AsRef::as_ref).collect();
                 more.iter().any(|text| fewer.contains(&**text))
             }
-            // Unless all are the same.
+            // This is false only if all texts of both operands are the same.
             Comparison::NotEqual => first.iter().any(|text| text != other) || second.iter().any(|text| text != one),
             Comparison::Less | Comparison::LessOrEqual => {
                 holds(operator, first.iter().min().zip(second.iter().max()).map(|(first, second)| first.cmp(second)))
@@ -142,8 +145,9 @@ impl<'c> Engine<'c> {
         })
     }
 
-    /// `=` and the like in XPath 2.0 (3.5.2): whether it holds for any value of
-    /// the first and any of the second.
+    /// Evaluates `=` and the other general comparisons of XPath 2.0 (3.5.2).
+    /// Returns whether the comparison is true for any value of `first` and any
+    /// value of `second`.
     pub fn compare_any(self, operator: Comparison, first: Value<'c>, second: Value<'c>) -> Result<bool, Failure> {
         let (first, second) = (self.atoms(first)?, self.atoms(second)?);
         if first.iter().chain(&second).all(|atom| atom.as_text().is_some()) {
@@ -177,7 +181,8 @@ impl<'c> Engine<'c> {
         Ok(false)
     }
 
-    /// A value with no type as one of the type it is compared with.
+    /// Converts an untyped value for a comparison with `typed`: to a boolean if
+    /// `typed` is a boolean, and otherwise to a double.
     fn cast_like(self, text: &str, typed: &Atom<'_>) -> Result<Atom<'c>, Failure> {
         if !matches!(typed, Atom::Boolean(_)) {
             return self.cast_to_double(text).map(Atom::Double);
@@ -190,7 +195,8 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// How two values of like types compare, `None` when one is NaN.
+    /// Compares two values of similar types. Returns `None` if one is NaN, and an
+    /// error if the types can't be compared.
     pub fn compare_atoms(self, first: &Atom<'c>, second: &Atom<'c>) -> Result<Option<Ordering>, Failure> {
         self.budget.step()?;
         if let (Some(first), Some(second)) = (first.as_text(), second.as_text()) {
@@ -203,7 +209,8 @@ impl<'c> Engine<'c> {
         first.compare_numbers(second).ok_or_else(wrong_type)
     }
 
-    /// `eq` and the like (XPath 2.0, 3.5.1): a value with no type is a string.
+    /// Evaluates `eq` and the other value comparisons (XPath 2.0, 3.5.1). An
+    /// untyped value is compared as a string.
     pub fn compare_values(
         self,
         operator: Comparison,
@@ -216,7 +223,7 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// `is`, `<<` and `>>` (XPath 2.0, 3.5.3).
+    /// Evaluates `is`, `<<`, and `>>` (XPath 2.0, 3.5.3).
     pub fn compare_nodes(self, operator: Operator, first: Value<'c>, second: Value<'c>) -> Result<Value<'c>, Failure> {
         let (Value::Nodes(first), Value::Nodes(second)) = (first, second) else { return Err(wrong_type()) };
         match (&first[..], &second[..]) {
@@ -233,7 +240,8 @@ impl<'c> Engine<'c> {
         }
     }
 
-    /// `intersect` and `except` (XPath 2.0, 3.3.3).
+    /// Evaluates `intersect` if `wanted` is true, and `except` if it's false (XPath
+    /// 2.0, 3.3.3).
     pub fn common(self, first: Value<'c>, second: Value<'c>, wanted: bool) -> Result<Value<'c>, Failure> {
         let (Value::Nodes(mut first), Value::Nodes(second)) = (first, second) else { return Err(wrong_type()) };
         self.budget.steps(first.len() + ITEM * second.len())?;
@@ -243,7 +251,7 @@ impl<'c> Engine<'c> {
         Ok(Value::Nodes(first))
     }
 
-    /// `1 to 3` (XPath 2.0, 3.3.1).
+    /// Evaluates a range such as `1 to 3` (XPath 2.0, 3.3.1).
     pub fn range(self, first: Value<'c>, last: Value<'c>) -> Result<Value<'c>, Failure> {
         let integer = |value| match self.atom(value)? {
             None => Ok(None),
@@ -280,14 +288,16 @@ impl<'c> Engine<'c> {
         }))
     }
 
-    /// XPath 1.0, 3.5, and XPath 2.0, 3.4 with functions 6.2.
+    /// Evaluates an arithmetic operator (XPath 1.0, 3.5; XPath 2.0, 3.4; functions,
+    /// 6.2).
     pub fn arithmetic(self, operator: Operator, first: Value<'c>, second: Value<'c>) -> Result<Value<'c>, Failure> {
         if !self.is_later() {
             let (first, second) = (self.number(first)?, self.number(second)?);
             return Ok(Value::One(Atom::Double(doubles(operator, first, second))));
         }
-        // Of no value comes none, "and the implementation need not evaluate the
-        // other operand or apply the operator" (3.4).
+        // If an operand is empty, the result is empty, "and the implementation need
+        // not evaluate the other operand or apply the operator" (3.4). Here both
+        // operands are converted, so an error in either of them is still returned.
         match (self.cast(first)?, self.cast(second)?) {
             (Some(first), Some(second)) => self.calculate(operator, &first, &second).map(Value::One),
             _ => Ok(Value::NOTHING),
@@ -308,7 +318,8 @@ impl<'c> Engine<'c> {
                 Operator::Subtract => first.checked_sub(*second),
                 Operator::Multiply => first.checked_mul(*second),
                 Operator::WholeDivide => first.checked_div(*second),
-                // What is left of the least integer by -1 is nothing, too.
+                // `checked_rem` fails only for the least integer and -1, whose
+                // remainder is 0.
                 _ => Some(first.checked_rem(*second).unwrap_or(0)),
             };
             return Ok(Atom::Integer(result.ok_or_else(too_large)?));
@@ -337,7 +348,8 @@ impl<'c> Engine<'c> {
             return Err(by_zero());
         }
         let result = (first / second).trunc();
-        // 2 to the power of 63, the first that is too large.
+        // 2 to the power of 63, the smallest positive double that doesn't fit in an
+        // `i64`.
         const LIMIT: f64 = 9_223_372_036_854_775_808.0;
         if !(-LIMIT..LIMIT).contains(&result) {
             return Err(too_large());
@@ -346,7 +358,7 @@ impl<'c> Engine<'c> {
     }
 }
 
-/// Arithmetic of IEEE 754. What is left of a division has the sign of the first
+/// Calculates with doubles as IEEE 754 does. A remainder has the sign of the first
 /// operand, as in Rust.
 fn doubles(operator: Operator, first: f64, second: f64) -> f64 {
     match operator {

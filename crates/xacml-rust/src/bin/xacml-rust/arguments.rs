@@ -1,4 +1,5 @@
-//! Reads the arguments of the program. It opens no file and prints nothing.
+//! Parses the arguments of the program, without opening files or printing
+//! anything.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -6,7 +7,7 @@ use std::path::PathBuf;
 
 use xacml_rust::Combining;
 
-/// What the program is asked to do.
+/// The command to run.
 #[derive(Debug)]
 pub enum Command {
     Help,
@@ -15,7 +16,7 @@ pub enum Command {
     Decide(Options),
 }
 
-/// Says what is wrong with the arguments.
+/// A message that says what is wrong with the arguments.
 #[derive(Debug)]
 pub struct Misuse(pub String);
 
@@ -24,9 +25,11 @@ fn misuse<T>(message: impl fmt::Display) -> Result<T, Misuse> {
 }
 
 impl Command {
-    /// Help and the version end with the code of a Permit, so they are only for
-    /// who asks for nothing else: `decide --request "$file"` must not get them
-    /// from a file of the name `-h`.
+    /// Reads the command and its options.
+    ///
+    /// Help and version exit with the same code as a Permit. Each is accepted
+    /// alone or immediately after `check` or `decide`, with no other arguments.
+    /// Otherwise, `decide --request "$file"` could succeed for a file named `-h`.
     pub fn read(arguments: &[OsString]) -> Result<Self, Misuse> {
         let is_command = |one: &OsString| one == "check" || one == "decide";
         match arguments {
@@ -76,7 +79,7 @@ pub struct Options {
     pub format: Format,
 }
 
-/// What a request is read from and its response written in.
+/// The format of the request and the response.
 #[derive(Debug, Clone, Copy, Default)]
 pub enum Format {
     #[default]
@@ -87,13 +90,13 @@ pub enum Format {
 }
 
 impl Options {
-    /// Reads the options that a command knows. Those that take files take every
+    /// Reads the options that a command knows. An option for files takes every
     /// argument up to the next option. With `takes_policies`, the arguments
     /// before the first option are policies.
     fn read(arguments: &[OsString], known: &[&str], takes_policies: bool) -> Result<Self, Misuse> {
         let mut options = Options::default();
         let mut at = 0;
-        // The arguments up to the next option.
+        // Returns the arguments up to the next option.
         let values = |at: &mut usize| {
             let start = *at;
             while arguments.get(*at).is_some_and(|one| !is_option(one)) {
@@ -137,7 +140,8 @@ impl Options {
     }
 }
 
-/// `-` alone is standard input.
+/// Returns whether an argument is an option: it starts with `-`, and isn't `-`
+/// alone, which `--request` reads as standard input.
 fn is_option(argument: &OsString) -> bool {
     argument.as_encoded_bytes().starts_with(b"-") && argument != "-"
 }

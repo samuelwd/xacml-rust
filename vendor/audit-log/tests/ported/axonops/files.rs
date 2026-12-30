@@ -9,7 +9,7 @@ use audit_log::{AuditLog, Destination, LogFile, Party, Refused, StartError, Sync
 use super::{auditor, builder, markers, numbered, user_create, write};
 use crate::common::{Folder, LONG, records, wait};
 
-/// The smallest size that a file is rotated at.
+/// The smallest size at which a file is rotated.
 const SMALL: u64 = 64 << 10;
 
 fn start(folder: &Folder, change: impl FnOnce(LogFile) -> LogFile) -> AuditLog {
@@ -18,7 +18,7 @@ fn start(folder: &Folder, change: impl FnOnce(LogFile) -> LogFile) -> AuditLog {
     ))))
 }
 
-/// Records of about 1 KiB each, one after the other.
+/// Writes records of about 1 KiB each, one after another.
 fn fill(log: &AuditLog, count: usize) {
     for number in 0..count {
         log.logger()
@@ -38,7 +38,7 @@ fn mode(folder: &Folder, name: &str) -> u32 {
         & 0o777
 }
 
-/// A file with this mode that was there before.
+/// Creates an empty log file with this mode, before the log starts.
 fn existing(folder: &Folder, mode: u32) {
     fs::write(folder.path("audit.log"), "").unwrap();
     fs::set_permissions(folder.path("audit.log"), fs::Permissions::from_mode(mode)).unwrap();
@@ -100,7 +100,8 @@ fn default_file_permissions_are_0600() {
 
 #[test]
 fn existing_audit_log_with_broader_permissions_is_rejected() {
-    // Differs: one that its group can read isn't, as a collector reads it that way.
+    // Differs: a file that its group can read is accepted, because collectors read
+    // it that way.
     for broad in [0o644, 0o604, 0o620, 0o666] {
         let folder = Folder::new();
         existing(&folder, broad);
@@ -158,7 +159,7 @@ fn rotated_backup_has_timestamp_in_filename() {
     log.shutdown(LONG);
     let old = rotated_files(folder.path("audit.log")).remove(0);
     let name = old.file_name().unwrap().to_str().unwrap();
-    // audit.log.20261224T153045Z
+    // The name has the form `audit.log.20261224T153045Z`.
     let time = name.strip_prefix("audit.log.").unwrap();
     assert_eq!(
         (time.len(), &time[8..9], &time[15..]),
@@ -169,7 +170,7 @@ fn rotated_backup_has_timestamp_in_filename() {
 
 #[test]
 fn compression_disabled_preserves_plain_backup() {
-    // Differs: there's no compression, so that `verify` reads every file of a chain.
+    // Differs: there's no compression, so `verify` can read every file of a chain.
     let folder = Folder::new();
     let log = start(&folder, |file| file.rotate_at(SMALL));
     fill(&log, 100);

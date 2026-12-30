@@ -1,5 +1,5 @@
-//! The objects of a request in JSON, with the members that the profile gives
-//! each. Any other member, a member that comes twice and a `null` are refused.
+//! The objects of a request in JSON, with the members that the profile defines
+//! for each. Unknown members, repeated members, and `null` are errors.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -14,14 +14,15 @@ use crate::error::quoted;
 use crate::quick::plain;
 use crate::xml::is_xml;
 
-/// A string of characters that XML can hold, as every string of XACML is one of
-/// XML Schema's. So a request that has any other has no equal in XML.
+/// A string with only characters that XML allows, because every string of XACML
+/// is a string of XML Schema. A request with any other character couldn't be
+/// written in XML.
 pub(super) struct Str<'t>(Cow<'t, str>);
 
 impl<'t> Str<'t> {
-    /// The string at the start of this JSON text, whose bytes stand for
-    /// themselves, and the text after it. `None` for any other string, one with
-    /// an escape too, which `serde_json` reads.
+    /// Reads the string at the start of a JSON text if it needs no conversion,
+    /// and returns it with the rest of the text. Returns `None` for any other
+    /// string, such as one with an escape. `serde_json` then reads that string.
     pub fn plain(json: &'t str) -> Option<(Self, &'t str)> {
         let text = json.strip_prefix('"')?;
         let (text, rest) = text.split_at_checked(plain(text.as_bytes(), [b'"', b'\\', NO_CHARACTER]))?;
@@ -61,8 +62,9 @@ impl<'t> Deserialize<'t> for Str<'t> {
     }
 }
 
-/// The first byte of U+FFFE and U+FFFF in UTF-8. But for the control
-/// characters, no others are characters that XML cannot hold (XML 1.0, 2.2).
+/// The first byte of U+FFFE and U+FFFF in UTF-8. Besides control characters,
+/// these are the only characters of a Rust string that XML doesn't allow (XML
+/// 1.0, 2.2).
 const NO_CHARACTER: u8 = 0xEF;
 
 #[inline]
@@ -76,18 +78,18 @@ fn checked<E: Error>(text: Cow<'_, str>) -> Result<Str<'_>, E> {
     }
 }
 
-/// An object of the profile.
+/// An object that the profile defines.
 pub(super) trait Object<'t>: Default {
-    /// What it is, for a message.
+    /// The name of the object in error messages.
     const WHAT: &'static str;
-    /// Its members, 32 at most.
+    /// The names of the members, at most 32.
     const MEMBERS: &'static [&'static str];
 
-    /// Reads the value of a member, which has this place among them.
+    /// Reads the value of the member with this index in `MEMBERS`.
     fn member<M: MapAccess<'t>>(&mut self, at: usize, members: &mut M) -> Result<(), M::Error>;
 }
 
-/// An object that was read.
+/// Wraps an object to implement `Deserialize` for it.
 #[derive(Default)]
 pub(super) struct Read<T>(pub T);
 
@@ -125,7 +127,7 @@ impl<'t, T: Object<'t>> Deserialize<'t> for Read<T> {
 
 type List<T> = Vec<Read<T>>;
 
-/// 4.2: the document.
+/// The document (4.2).
 #[derive(Default)]
 pub(super) struct DocumentObject<'t> {
     pub request: Option<Read<RequestObject<'t>>>,
@@ -141,21 +143,21 @@ impl<'t> Object<'t> for DocumentObject<'t> {
     }
 }
 
-/// 4.2.1.
+/// A Request object (4.2.1).
 #[derive(Default)]
 pub(super) struct RequestObject<'t> {
     pub return_policy_ids: bool,
     pub combined_decision: bool,
     pub xpath_version: Option<Str<'t>>,
     pub multi_requests: Option<Read<MultiRequestsObject<'t>>>,
-    /// In the order of the document, each with the short name and the
-    /// identifier of its member if that is not `Category`.
+    /// The categories in the order of the document. Each has the short name and
+    /// the identifier of the member that contains it, or `None` for `Category`.
     pub groups: Vec<(Option<ShortName>, Read<CategoryObject<'t>>)>,
 }
 
 impl<'t> Object<'t> for RequestObject<'t> {
     const WHAT: &'static str = "a Request object";
-    /// The last are [`CATEGORIES`].
+    /// The names after the first five are those of [`CATEGORIES`].
     const MEMBERS: &'static [&'static str] = &{
         let mut members = [""; 5 + CATEGORIES.len()];
         let first = ["ReturnPolicyIdList", "CombinedDecision", "XPathVersion", "MultiRequests", "Category"];
@@ -183,7 +185,7 @@ impl<'t> Object<'t> for RequestObject<'t> {
     }
 }
 
-/// 4.2.2.
+/// A Category object (4.2.2).
 #[derive(Default)]
 pub(super) struct CategoryObject<'t> {
     pub id: Option<Str<'t>>,
@@ -207,7 +209,7 @@ impl<'t> Object<'t> for CategoryObject<'t> {
     }
 }
 
-/// 4.2.4.
+/// An Attribute object (4.2.4).
 #[derive(Default)]
 pub(super) struct AttributeObject<'t> {
     pub id: Option<Str<'t>>,
@@ -233,7 +235,7 @@ impl<'t> Object<'t> for AttributeObject<'t> {
     }
 }
 
-/// 4.2.5.
+/// A MultiRequests object (4.2.5).
 #[derive(Default)]
 pub(super) struct MultiRequestsObject<'t> {
     pub references: Option<List<ReferenceObject<'t>>>,
@@ -249,7 +251,7 @@ impl<'t> Object<'t> for MultiRequestsObject<'t> {
     }
 }
 
-/// 4.2.6.
+/// A RequestReference object (4.2.6).
 #[derive(Default)]
 pub(super) struct ReferenceObject<'t> {
     pub names: Option<Vec<Str<'t>>>,
@@ -265,7 +267,7 @@ impl<'t> Object<'t> for ReferenceObject<'t> {
     }
 }
 
-/// 3.3.3, table 2.
+/// An xpathExpression object (3.3.3, table 2).
 #[derive(Default)]
 pub(super) struct XPathObject<'t> {
     pub category: Option<Str<'t>>,
@@ -287,7 +289,7 @@ impl<'t> Object<'t> for XPathObject<'t> {
     }
 }
 
-/// 3.3.3, table 3.
+/// A NamespaceDeclaration object (3.3.3, table 3).
 #[derive(Default)]
 pub(super) struct NamespaceObject<'t> {
     pub prefix: Option<Str<'t>>,

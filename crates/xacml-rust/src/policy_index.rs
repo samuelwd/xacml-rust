@@ -1,19 +1,22 @@
-//! Finding the rules of a policy, or the policies of a set, that a request
-//! can matter to, without a look at each of the others.
+//! Finds the rules of a policy, or the policies of a policy set, that can
+//! affect the decision for a request, without evaluating all of them.
 //!
-//! [`guard`](crate::guard) says when a child may be passed over, and why
-//! that is safe. This keeps, for each slot, which children wait for which
-//! value. A request's values then lead to the children to evaluate, in the
-//! order of the policy, so that every algorithm of appendix C, the ordered
-//! ones too, meets them as it would without the index. Those children are
-//! evaluated in full: the index never gives a result of its own.
+//! [`guard`] defines when a child can be skipped, and why this is
+//! safe. The index stores, for each slot, which children wait for which value.
+//! The values of a request then lead to the children to evaluate. They are
+//! returned in the order of the policy, so every algorithm of appendix C,
+//! including the ordered ones, gets them in the same order as without the
+//! index. These children are evaluated in full: the index never creates a
+//! result itself.
 //!
-//! A child passed over would have been "NotApplicable", which no algorithm
-//! takes notice of; or a decision without obligations. Of these last the
-//! first of each effect is evaluated too, in its place, and speaks for the
-//! rest: a decision either ends the algorithm at the first, or a second one
-//! with nothing to add changes nothing (C.2 to C.8, C.10, C.12). When the
-//! request asks for the list of policies that applied (5.48) they all are.
+//! A skipped child would have been "NotApplicable", which no algorithm takes
+//! into account, or a decision without obligations or advice. Of the skipped
+//! decisions, the index still returns the first one of each effect, in its
+//! place, to represent the others. This is enough, because a decision either
+//! ends the algorithm, or a second decision with the same effect and no
+//! obligations or advice changes nothing (C.2 to C.8, C.10, C.12). If the
+//! request asks for the list of policies that applied (5.48), the index returns
+//! all of these children.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -28,44 +31,51 @@ use crate::places::TextMap;
 use crate::text::Text;
 use crate::value::Value;
 
-/// With fewer children to pass over, looking at each is about as quick: four
-/// rules of one match cost what the index does.
+/// Minimum number of children with a guard for which an index is created. With
+/// fewer children, evaluating each of them is about as fast: four rules with
+/// one match each cost as much as the index.
 pub(crate) const INDEXED_FROM: usize = 6;
-/// The parts of guards that all the indexes of a [`Pdp`](crate::Pdp) may be
-/// made from. Each takes about 50 bytes, so that is 100 MB. A policy counts
-/// wherever it is referred to.
+/// Maximum number of guard parts in all indexes of a [`Pdp`](crate::Pdp). Each
+/// part takes about 50 bytes, so this is 100 MB. A policy counts again for each
+/// policy set that refers to it, but only once for several references in the
+/// same policy set.
 const ROOM: usize = 2_000_000;
-/// The most for all indexes of one document: so many, and more in proportion
-/// to its length. It also has a fair share of the whole room alone, in which
-/// it counts as so many bytes longer than it is. What it leaves goes to the
-/// others, and nothing it does takes from theirs.
+/// Maximum number of guard parts in all indexes of one document:
+/// `DOCUMENT_ROOM`, plus `PARTS_PER_BYTE` for each byte of the document. In
+/// addition, a document only gets a fair share of `ROOM`, in proportion to its
+/// length plus `EACH_DOCUMENT` bytes. Parts that a document doesn't use are
+/// available to the others, and no document can reduce the share of another.
 const DOCUMENT_ROOM: usize = 65_536;
 const PARTS_PER_BYTE: usize = 16;
 const EACH_DOCUMENT: usize = 1024;
-/// The same for the index of one policy or set, which has far less than all
-/// of its document's, so that it leaves enough to those beside it. A short
-/// reference may lead to a policy of many parts.
+/// The same limits for the index of a single policy or policy set. They are
+/// much lower than those of a document, so that one index leaves enough for the
+/// others in the same document. A policy set can be short but refer to policies
+/// with many parts.
 const OWN_ROOM: usize = 4096;
 const OWN_PARTS_PER_BYTE: usize = 4;
-/// How often a long bag is read through for a few values before each value
-/// is looked for in the bag instead.
+/// Once the indexes have read more texts than this many times the length of a
+/// long bag, an index with few texts looks up each of them in the bag, instead
+/// of reading the whole bag.
 const READ_THROUGH: usize = 8;
-/// How often the children are found anew as a provider's answers come in, and
-/// how many slots are watched for them. Without a new look more children are
-/// evaluated than need be, and no fewer.
+/// Maximum number of times that the children are determined again when a
+/// provider returns new values, and maximum number of slots that are watched
+/// for this. Without another update, more children than necessary are
+/// evaluated, but never too few.
 const NEW_LOOKS: usize = 16;
 
-/// Children waiting for one value: a part of [`BySlot::waiting`].
+/// The children that wait for one value, as a range of [`BySlot::waiting`].
 type Waiting = Range<u32>;
 
-/// Says at the cost of a few instructions that most texts are not in a
-/// table. It may say "perhaps" of any text, and never "no" of one that is.
+/// Rules out most texts that aren't in a table, at the cost of a few
+/// instructions. The filter can return `true` for any text, but never returns
+/// `false` for a text in the table.
 #[derive(Debug)]
 struct Filter(Vec<u64>);
 
 impl Filter {
     fn new<'t>(texts: impl ExactSizeIterator<Item = &'t Text>) -> Self {
-        // At least 16 bits for each text.
+        // Reserves at least 16 bits for each text.
         let mut words = vec![0; (texts.len() / 4 + 1).next_power_of_two()];
         for text in texts {
             let (word, bit) = Self::place(text, words.len());
@@ -89,13 +99,14 @@ impl Filter {
 
 #[derive(Debug)]
 enum Values {
-    /// Text or URI. The hash is safe here as it is for the names: the policies
-    /// alone choose what is in the table.
+    /// Strings or URIs. The fast hash of [`TextMap`] is safe here, because only
+    /// policies add entries, and never requests.
     Texts {
         waiting: TextMap<Waiting>,
-        /// The entries of `waiting` in the order of their first children. Their
-        /// own is another one each time, and the steps of a search may depend
-        /// on it. Having them there in this order made looking up slower.
+        /// The indexes of the entries of `waiting`, sorted by their first
+        /// child. The order of `waiting` itself differs between runs, and the
+        /// number of steps of a search can depend on the order. Sorting
+        /// `waiting` itself made lookups slower.
         in_order: Box<[u32]>,
         filter: Filter,
         are_uris: bool,
@@ -108,39 +119,42 @@ struct BySlot {
     slot: usize,
     values: Values,
     waiting: Vec<u32>,
-    /// To evaluate when the bag is empty.
+    /// The children to evaluate if the bag is empty.
     unless_some: Vec<u32>,
-    /// To evaluate when the bag does not hold one value.
+    /// The children to evaluate if the bag doesn't have exactly one value.
     unless_one: Vec<u32>,
-    /// All that rest on this slot: to evaluate when it is not settled.
+    /// All children that depend on this slot. They are evaluated if the slot
+    /// isn't settled.
     all: Vec<u32>,
 }
 
 #[derive(Debug)]
 pub(crate) struct PolicyIndex {
-    /// The children that nothing is known of, in order.
+    /// The children without a guard in this index, in order. The index never
+    /// skips them.
     always: Vec<u32>,
     slots: Vec<BySlot>,
-    /// The children that when passed over would be a Permit, and a Deny.
+    /// The children whose result is a Permit if they are skipped, and those
+    /// whose result is a Deny.
     decided: [Vec<u32>; 2],
-    /// The children that are the same policy as another, by the first of
-    /// them. Only that one is in the slots.
+    /// Children that are references to the same policy, by the first of them.
+    /// Only the first one is in `slots`.
     copies: NameMap<u32, Vec<u32>>,
 }
 
-/// Makes the indexes of one [`Pdp`](crate::Pdp).
+/// Creates the indexes of one [`Pdp`](crate::Pdp).
 pub(crate) struct Indexer {
-    /// The fewest children to pass over that are worth an index.
+    /// Minimum number of children with a guard for which an index is created.
     least: usize,
-    /// The parts that no document has yet, and the weights of the documents
-    /// that are still to come.
+    /// The parts that aren't assigned to a document yet, and the total weight
+    /// of the documents that haven't been loaded yet.
     left: usize,
     to_come: usize,
-    /// Of the document being loaded.
+    /// The share of the document that is being loaded.
     share: Share,
 }
 
-/// What one document has of the room.
+/// The parts that one document can use.
 #[derive(Default)]
 pub(crate) struct Share {
     left: usize,
@@ -150,7 +164,7 @@ pub(crate) struct Share {
 }
 
 impl Share {
-    /// Of a document of this length.
+    /// Creates the share of a document with this length. It has no parts yet.
     fn new(bytes: usize) -> Self {
         let most = DOCUMENT_ROOM.saturating_add(PARTS_PER_BYTE.saturating_mul(bytes));
         Share { left: 0, used: 0, weight: Self::weight(bytes), most }
@@ -162,15 +176,15 @@ impl Share {
 }
 
 impl Indexer {
-    /// For documents of these lengths, each of which it is told of once by
-    /// [`Indexer::enter`].
+    /// `documents` has the lengths of all documents. Call [`Indexer::enter`]
+    /// once for each of them.
     pub fn new(least: usize, documents: impl IntoIterator<Item = usize>) -> Self {
         let to_come = documents.into_iter().map(Share::weight).fold(0, usize::saturating_add);
         Indexer { least, left: ROOM, to_come, share: Share::default() }
     }
 
-    /// Begins with a document of this length, and gives the share of the one
-    /// that it was found in, for [`Indexer::leave`].
+    /// Starts a document of this length. Returns the share of the outer
+    /// document, which the caller passes to [`Indexer::leave`] afterward.
     pub fn enter(&mut self, bytes: usize) -> Share {
         let share = Share::new(bytes);
         self.to_come = self.to_come.saturating_sub(share.weight);
@@ -179,15 +193,17 @@ impl Indexer {
         outer
     }
 
-    /// Ends with the document. What it did not use is for the others.
+    /// Ends the document. The parts that it didn't use become available to the
+    /// others.
     pub fn leave(&mut self, outer: Share) {
         self.left += std::mem::replace(&mut self.share, outer).left;
     }
 
-    /// Gives the document its share of all that is there now, in which what it
-    /// used already counts. That may be more than it was at first, for the
-    /// documents that it refers to have left what they did not need. The parts
-    /// for each byte of the documents to come never become fewer by it.
+    /// Recalculates the share of the current document from all parts that are
+    /// available now, including those that the document already used. The share
+    /// can be larger than before, because documents that this one refers to
+    /// have returned the parts that they didn't need. This never reduces the
+    /// parts per byte for the documents that haven't been loaded yet.
     fn divide(&mut self) {
         let share = &mut self.share;
         let all = self.left + share.left + share.used;
@@ -197,8 +213,8 @@ impl Indexer {
         share.left = fair;
     }
 
-    /// Gives a policy its index, and says what a set can know of it. It is
-    /// so many bytes long.
+    /// Creates the index of a policy, and returns what a policy set can know
+    /// about the policy. `bytes` is the length of the policy.
     pub fn policy(&mut self, policy: &mut Policy, bytes: usize) -> Outlook {
         if self.least == usize::MAX {
             return Outlook::default();
@@ -221,14 +237,16 @@ impl Indexer {
         if children.iter().flatten().count() < self.least {
             return None;
         }
-        // Of several values that would each do, the one that fewest children
-        // wait for passes over the most.
+        // If a guard has several alternatives, the best one is the one whose
+        // values occur least often in all guards. Fewer children then wait for
+        // these values, so the index can skip more.
         self.divide();
         let mut own = OWN_ROOM.saturating_add(OWN_PARTS_PER_BYTE.saturating_mul(bytes));
         let mut shared = Shared::default();
         let mut chosen = Vec::new();
-        // The first child with each guard, which stands for the others: they
-        // are references to one policy.
+        // The first child with each guard. If other children have the same
+        // guard, they are references to the same policy, and the first one
+        // represents them.
         let mut firsts: NameMap<*const Guard, u32> = NameMap::default();
         let mut copies: NameMap<u32, Vec<u32>> = NameMap::default();
         for (child, (guard, quiet)) in children.iter().enumerate().filter_map(|(at, known)| Some((at, known.as_ref()?)))
@@ -272,7 +290,7 @@ impl Indexer {
     }
 }
 
-/// How many leaves name each value.
+/// The number of leaves for each value in a slot.
 type Shared<'g> = NameMap<(usize, &'g Key), usize>;
 
 fn count<'g>(guard: &'g Guard, shared: &mut Shared<'g>) {
@@ -283,7 +301,9 @@ fn count<'g>(guard: &'g Guard, shared: &mut Shared<'g>) {
     }
 }
 
-/// How many children come up with this one, at most, for its best values.
+/// Estimates how many children are evaluated together with this one if the best
+/// alternatives are chosen: the number of leaves that have the same values as
+/// this guard.
 fn cost(guard: &Guard, shared: &Shared<'_>) -> usize {
     match guard {
         Guard::Leaf { slot, key, .. } => shared.get(&(*slot, key)).copied().unwrap_or(usize::MAX),
@@ -293,7 +313,7 @@ fn cost(guard: &Guard, shared: &Shared<'_>) -> usize {
     }
 }
 
-/// One slot's part of an index in the making.
+/// The part of an unfinished index for one slot.
 #[derive(Default)]
 struct Draft<'g> {
     values: NameMap<&'g Key, Vec<u32>>,
@@ -303,7 +323,8 @@ struct Draft<'g> {
 }
 
 fn add<'g>(guard: &'g Guard, child: u32, shared: &Shared<'_>, slots: &mut HashMap<usize, Draft<'g>>) {
-    // Children come in order, so a child already there is the last.
+    // Children are added in order, so if the child is already in the list, it's
+    // the last one.
     let push = |list: &mut Vec<u32>| {
         if list.last() != Some(&child) {
             list.push(child);
@@ -341,7 +362,7 @@ impl Draft<'_> {
             let start = waiting.len() as u32;
             waiting.extend(children);
             let range = start..waiting.len() as u32;
-            // A slot is of one type, so its keys are of one kind.
+            // A slot has one type, so all of its keys have the same variant.
             match key {
                 Key::Text(text) | Key::Uri(text) => {
                     are_uris = matches!(key, Key::Uri(_));
@@ -375,9 +396,9 @@ fn in_order(texts: &TextMap<Waiting>, waiting: &[u32]) -> Box<[u32]> {
 }
 
 impl BySlot {
-    /// Adds the children that wait for a value of this bag. It counts a step
-    /// for each value looked up, and for each child: a bag may hold one value
-    /// very many times.
+    /// Adds the children that wait for a value of this bag. Counts a step for
+    /// each value that is looked up and for each child, because a bag can have
+    /// the same value very many times.
     fn find(
         &self,
         bag: &[Value],
@@ -391,10 +412,12 @@ impl BySlot {
             Ok::<(), Failure>(())
         };
         match &self.values {
-            // The slot has only to be found.
+            // The guards only require that the slot was found, and have no
+            // values to look up.
             Values::Texts { waiting, .. } if waiting.entries().is_empty() => {}
-            // Many small sets under one long bag: each asks for its own few
-            // values, as evaluating their children would.
+            // Many small policy sets can look at the same long bag. Each one
+            // then looks up its own few values in the bag, as evaluating its
+            // children would.
             Values::Texts { waiting, in_order, are_uris, .. }
                 if bag.len() / 4 > waiting.entries().len() && read.get() / READ_THROUGH > bag.len() =>
             {
@@ -413,7 +436,7 @@ impl BySlot {
                 for value in bag {
                     let (Value::String(text) | Value::AnyUri(text)) = value else { continue };
                     let text = text.compared();
-                    // Only a text that could be there is hashed.
+                    // A text is hashed only if the filter doesn't rule it out.
                     if !filter.may_hold(text) {
                         continue;
                     }
@@ -429,7 +452,8 @@ impl BySlot {
                     let number = match value {
                         Value::Integer(number) => match number.to_i64() {
                             Some(number) => number,
-                            // No child waits for one that does not fit.
+                            // An integer that doesn't fit in 64 bits has no key, so no
+                            // child waits for it.
                             None => continue,
                         },
                         Value::Boolean(truth) => (*truth).into(),
@@ -445,9 +469,10 @@ impl BySlot {
     }
 }
 
-/// The children to evaluate, in order.
+/// Iterates over the children to evaluate, in order.
 pub(crate) enum Order<'e, 'r> {
-    /// Each one: the plain way, which the index is held to by the tests.
+    /// All children. This is the plain implementation, which the tests compare
+    /// the index with.
     All(Range<usize>),
     Likely(Likely<'e, 'r>),
 }
@@ -464,19 +489,20 @@ impl Iterator for Order<'_, '_> {
     }
 }
 
-/// The children that an index does not pass over.
+/// Iterates over the children that an index doesn't skip.
 pub(crate) struct Likely<'e, 'r> {
     index: &'e PolicyIndex,
     context: &'e Context<'r>,
-    /// Whether the request asks which policies applied.
+    /// Whether the request asks for the policies that applied.
     list_policies: bool,
-    /// The values read so far in this evaluation, by every index.
+    /// The number of bag values that indexes of strings and URIs have read so
+    /// far in this evaluation.
     read: &'e Cell<usize>,
     children: Vec<u32>,
     at: usize,
-    /// The first child not yet given or passed over.
+    /// The first child that hasn't been returned or skipped yet.
     from: u32,
-    /// Slots that were not settled at the last look.
+    /// The slots that weren't settled when the children were last determined.
     unsettled: Vec<usize>,
     looks: usize,
 }
@@ -488,8 +514,9 @@ impl<'e, 'r> Likely<'e, 'r> {
     }
 
     fn next(&mut self) -> Option<Result<usize, BudgetExceeded>> {
-        // A provider is asked when a child is reached that needs it, as ever,
-        // and not before. What it then says may pass over the rest.
+        // As without the index, a provider is only asked when a child that
+        // needs it is evaluated. Its answer can then allow the index to skip
+        // more of the remaining children.
         let settled = |slot: &usize| self.context.settled(*slot).is_some();
         if self.looks == 0 || (self.looks <= NEW_LOOKS && self.unsettled.iter().any(settled)) {
             self.looks += 1;
@@ -503,8 +530,8 @@ impl<'e, 'r> Likely<'e, 'r> {
         Some(Ok(child as usize))
     }
 
-    /// Finds the children to evaluate, from `from` on.
-    /// Kept out of the evaluator's own code, which grew slower with it there.
+    /// Determines the children to evaluate, starting at `from`. This function
+    /// is never inlined, because inlining it made the evaluator slower.
     #[inline(never)]
     fn gather(&mut self) -> Result<(), BudgetExceeded> {
         let Likely { index, context, children, unsettled, .. } = self;
@@ -512,7 +539,7 @@ impl<'e, 'r> Likely<'e, 'r> {
         unsettled.clear();
         context.budget.steps(index.slots.len())?;
         children.extend_from_slice(&index.always);
-        // Those that are counted where they are found.
+        // The number of children that `find` has already counted.
         let mut found = 0;
         for by_slot in &index.slots {
             let Some(bag) = context.settled(by_slot.slot) else {
@@ -532,8 +559,9 @@ impl<'e, 'r> Likely<'e, 'r> {
             match by_slot.find(bag, context, self.read, children) {
                 Ok(()) => found += children.len() - before,
                 Err(Failure::Stopped(stopped)) => return Err(stopped),
-                // No bag that is settled gives an error. If one did, all that
-                // rest on it are evaluated, and meet it themselves.
+                // The bag of a settled slot never gives an error. If it did,
+                // all children that depend on the slot would be evaluated and
+                // would find the error themselves.
                 Err(Failure::Indeterminate(_)) => children.extend_from_slice(&by_slot.all),
             }
         }
@@ -577,8 +605,9 @@ mod tests {
     use crate::model::{AttributeTable, PolicyNode};
     use crate::xml::Limits;
 
-    /// A rule for each target given: its `<AnyOf>`s, each a list of values
-    /// for the attribute of its own number.
+    /// Loads a policy with one rule for each target. A target is a list of
+    /// `<AnyOf>`s, each of which has a list of values. The position of the
+    /// `<AnyOf>` is the ID of the attribute.
     fn load(rules: &[&[&[&str]]], indexer: Indexer) -> (Option<PolicyIndex>, AttributeTable) {
         let string = "http://www.w3.org/2001/XMLSchema#string";
         let one = |attribute: usize, value: &str| {
@@ -635,8 +664,8 @@ mod tests {
         assert_eq!(load(&rules, Indexer::new(1, [])).0.unwrap().always, [0], "too many values");
     }
 
-    /// A set of short references to large policies leaves room for the sets
-    /// beside it in its document.
+    /// A policy set that refers to large policies must leave enough parts for
+    /// the other policy sets in its document.
     #[test]
     fn one_set_takes_a_part_of_the_room_alone() {
         let large = |policy: usize| {
@@ -657,8 +686,9 @@ mod tests {
         assert_eq!(always(&mut indexer, usize::MAX), 0);
     }
 
-    /// However much some documents ask for, all together stay within the room,
-    /// and each has its share of it. What they leave goes to the others.
+    /// Whatever each document uses, all documents together stay within the
+    /// limit, and each one gets at least its fair share. Parts that a document
+    /// doesn't use are available to the others.
     #[test]
     fn the_documents_of_a_load_share_the_room() {
         let mut random = Random(7);
@@ -666,7 +696,8 @@ mod tests {
             let lengths: Vec<usize> = (0..1 + random.below(300)).map(|_| random.below(100_000)).collect();
             let all: usize = lengths.iter().map(|length| Share::weight(*length)).sum();
             let mut indexer = Indexer::new(1, lengths.iter().copied());
-            // Some are found in others, up to three deep.
+            // Some documents are loaded while another is being loaded, up to
+            // three deep.
             let mut within: Vec<Share> = Vec::new();
             let mut taken = 0;
             for &length in &lengths {
@@ -677,7 +708,8 @@ mod tests {
                 let fair = (ROOM as u128 * Share::weight(length) as u128 / all as u128) as usize;
                 let most = DOCUMENT_ROOM + PARTS_PER_BYTE * length;
                 assert!(indexer.share.left + 1 >= fair.min(most), "{round}: {} of {fair}", indexer.share.left);
-                // It takes nothing, a part, or all it can get in several goes.
+                // The document uses nothing, a part, or all of its share, in
+                // several steps.
                 for _ in 0..random.below(4) {
                     let parts = if random.one_in(2) { indexer.share.left } else { indexer.share.left / 3 };
                     (indexer.share.left, indexer.share.used) = (indexer.share.left - parts, indexer.share.used + parts);
@@ -691,15 +723,16 @@ mod tests {
             }
             assert_eq!(indexer.left + taken, ROOM);
         }
-        // One alone may have all, up to what its length allows.
+        // A single document can use all parts, up to the limit for its length.
         let mut indexer = Indexer::new(1, [1 << 24]);
         indexer.enter(1 << 24);
         assert_eq!(indexer.share.left, ROOM);
     }
 
-    /// A child is passed over because no value of a bag is found among the
-    /// keys, so whatever `equal` calls the same must be found, however it was
-    /// written, and nothing else (core spec A.3.1).
+    /// The index can skip a child if none of its keys is in the bag. So two
+    /// values must have equal keys exactly if the `equal` function of their
+    /// type says that they're equal, however they are written (core spec
+    /// A.3.1). The filter must not rule out an equal text.
     #[test]
     fn keys_and_filters_are_equal_where_the_type_says_so() {
         let mut kinds = 0;
@@ -708,7 +741,7 @@ mod tests {
             let mut random = Random(1);
             values.extend((0..200).map(|_| value(&mut random, data_type, texts)));
             let keys: Vec<Key> = values.iter().filter_map(Key::of).collect();
-            // One that does not fit 64 bits has none.
+            // Integers that don't fit in 64 bits have no key.
             values.retain(|one| data_type != DataType::Integer || Key::of(one).is_some());
             assert!(keys.is_empty() || keys.len() == values.len(), "{data_type:?}");
             kinds += usize::from(!keys.is_empty());

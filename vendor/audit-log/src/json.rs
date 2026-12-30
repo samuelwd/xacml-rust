@@ -1,13 +1,15 @@
-//! JSON text on one line, with nothing in it that a reader of lines, a
-//! terminal, or a syslog receiver could take for the end of a record.
+//! Writes JSON on one line, without characters that a line reader, a terminal, or
+//! a syslog receiver could take for the end of a record.
 
 use std::io::Write as _;
 
 use serde_json::Value;
 
-/// Characters that JSON lets through as they are and that some readers take for
-/// a line break or that change how a line looks: DEL and C1 controls (NEL among
-/// them), LINE and PARAGRAPH SEPARATOR, direction marks, and the byte order mark.
+/// Returns whether a character can mislead a reader although JSON allows it
+/// unescaped. Some readers take these characters for a line break, and others
+/// change how a line looks: DEL and the C1 controls (including NEL), LINE and
+/// PARAGRAPH SEPARATOR, zero-width characters, direction marks, and the byte
+/// order mark.
 pub(crate) fn misleads(c: char) -> bool {
     matches!(c,
         '\u{7f}'..='\u{9f}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
@@ -17,9 +19,9 @@ pub(crate) fn misleads(c: char) -> bool {
 /// How [`write`] treats characters outside ASCII.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Charset {
-    /// As they are, but for the ones that [`misleads`] names.
+    /// Written unchanged, except for the characters that [`misleads`] matches.
     Utf8,
-    /// Each as `\uXXXX`.
+    /// Written as `\uXXXX`, or as two of them for a character above U+FFFF.
     Ascii,
 }
 
@@ -55,7 +57,8 @@ pub(crate) fn string(out: &mut Vec<u8>, text: &str, charset: Charset) {
     out.push(b'"');
 }
 
-/// Appends a value. Its depth is bounded, as every value in a record is.
+/// Appends a value. The recursion is bounded, because every value in a record has
+/// a limited depth.
 pub(crate) fn write(out: &mut Vec<u8>, value: &Value, charset: Charset) {
     match value {
         Value::Null => out.extend_from_slice(b"null"),
@@ -83,7 +86,7 @@ pub(crate) fn write(out: &mut Vec<u8>, value: &Value, charset: Charset) {
     }
 }
 
-/// Appends an object of these members, in this order.
+/// Appends an object with these members, in the given order.
 pub(crate) fn object<'a>(
     out: &mut Vec<u8>,
     members: impl IntoIterator<Item = (&'a str, &'a Value)>,

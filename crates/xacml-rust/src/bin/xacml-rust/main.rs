@@ -1,5 +1,5 @@
-//! The command line: `check` loads policies, and `decide` asks them about one
-//! request. It uses nothing but the public API of the library.
+//! The command line: `check` loads policies, and `decide` evaluates one request
+//! with them. It only uses the public API of the library.
 
 use std::ffi::OsString;
 use std::fmt::{self, Write as _};
@@ -51,10 +51,11 @@ Exit codes:
   2  An error, printed on standard error. Deny access.
 ";
 
-/// The line of [`HELP`] for an option that only a build with JSON has.
+/// The line of [`HELP`] for an option that is only in builds with JSON.
 const JSON_HELP: &str = "  --json                 Read the request and write the response as JSON\n";
 
-/// Also of what decides nothing: `check`, the help and the version.
+/// Also the exit code of commands that make no decision: `check`, help, and
+/// version.
 const PERMITTED: u8 = 0;
 const NOT_PERMITTED: u8 = 1;
 const FAILED: u8 = 2;
@@ -63,14 +64,15 @@ fn main() -> ExitCode {
     match run(std::env::args_os().skip(1)) {
         Ok(code) => ExitCode::from(code),
         Err(Failed(message)) => {
-            // That it cannot be printed changes nothing: the code says it too.
+            // A failure to print the message is ignored, because the exit code
+            // also reports the error.
             let _ = writeln!(io::stderr(), "{message}");
             ExitCode::from(FAILED)
         }
     }
 }
 
-/// What is told on standard error. The exit code is then 2.
+/// A message for standard error. The exit code is then 2.
 struct Failed(String);
 
 impl Failed {
@@ -91,7 +93,7 @@ fn run(arguments: impl Iterator<Item = OsString>) -> Result<u8, Failed> {
 }
 
 impl Options {
-    /// With these documents, and those of the folder.
+    /// Returns a builder with these documents and those of the folder.
     fn builder(&self, roots: &Documents<'_>, references: &Documents<'_>) -> PdpBuilder {
         let builder = references.as_references(roots.as_roots(Pdp::builder()));
         match &self.folder {
@@ -106,7 +108,8 @@ fn check(options: &Options) -> Result<u8, Failed> {
         return Err(Failed::usage("check needs a policy"));
     }
     let mut errors: Vec<String> = Vec::new();
-    // An error in a reference comes up again with each policy.
+    // Checking policies separately can produce the same reference error
+    // several times. Keep each distinct message only once.
     let mut note = |error: String| {
         if !errors.contains(&error) {
             errors.push(error);
@@ -120,8 +123,9 @@ fn check(options: &Options) -> Result<u8, Failed> {
                 Err(Failed(error)) => note(error),
             }
         }
-        // `None` when one is missing: which file an error is in goes by its
-        // number, and what is said of a reference by all of them.
+        // Returns `None` if a file couldn't be read. The file of an error is
+        // found by its number, and errors about references depend on all of
+        // them.
         (documents.texts.len() == files.len()).then_some(documents)
     };
     let references = read_all(&options.references);
@@ -130,9 +134,11 @@ fn check(options: &Options) -> Result<u8, Failed> {
         policies.push(Documents { files: &[], texts: Vec::new() });
     }
     if let Some(references) = &references {
-        // Each by itself, so that one error does not hide the others.
+        // Checks each policy separately, so that one error doesn't hide the
+        // others.
         for policy in &policies {
-            // The folder can have more. How they combine changes no error.
+            // The folder can add more policies. The combining algorithm doesn't
+            // affect the errors.
             let builder = options.builder(policy, references).combine_roots(Combining::DenyOverrides);
             if let Err(error) = builder.build() {
                 note(described(&error, policy, references));
@@ -168,8 +174,8 @@ fn decide(options: &Options) -> Result<u8, Failed> {
     Ok(if permitted { PERMITTED } else { NOT_PERMITTED })
 }
 
-/// Reads the request, decides, and writes the response, or only the word of
-/// each decision.
+/// Reads the request, evaluates it, and returns the response with its text.
+/// With `quiet`, the text has only the name of each decision.
 fn answer(pdp: &Pdp, request: &str, format: Format, quiet: bool) -> Result<(Response, String), String> {
     let request = match format {
         Format::Xml => Request::from_xml(request, pdp.request_limits()),
@@ -190,7 +196,7 @@ fn answer(pdp: &Pdp, request: &str, format: Format, quiet: bool) -> Result<(Resp
     Ok((response, written))
 }
 
-/// Policy documents and the files that they are from, in the same order.
+/// Policy documents and their files, in the same order.
 struct Documents<'a> {
     files: &'a [PathBuf],
     texts: Vec<String>,
@@ -212,7 +218,7 @@ impl<'a> Documents<'a> {
     }
 }
 
-/// An error with its file and line, as a compiler writes it.
+/// Formats an error with its file and line, like a compiler.
 fn described(error: &LoadError, roots: &Documents<'_>, references: &Documents<'_>) -> String {
     let file = match &error.document {
         Some(PolicyDocument::Root(number)) => roots.files.get(number - 1).map(PathBuf::as_path),
@@ -234,7 +240,8 @@ fn read_file(file: &Path, format: Format, limits: &Limits) -> Result<String, Fai
     read(name, open, format, limits)
 }
 
-/// Reads a document, and no more of one that is over the limit than shows it.
+/// Reads a document. Stops one byte after the limit, which is enough to detect
+/// that the document is too large.
 fn read(name: impl fmt::Display, from: impl Read, format: Format, limits: &Limits) -> Result<String, Failed> {
     let limit = limits.document_bytes;
     let mut bytes = Vec::new();
@@ -255,8 +262,8 @@ fn read(name: impl fmt::Display, from: impl Read, format: Format, limits: &Limit
     })
 }
 
-/// Writes to standard output. A script must not take an answer that it got a
-/// part of for the whole, so a failure is an error.
+/// Writes to standard output. A failure is an error, because a script must not
+/// mistake part of an answer for the whole answer.
 fn print(text: &str) -> Result<(), Failed> {
     let mut out = io::stdout().lock();
     let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());

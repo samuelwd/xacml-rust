@@ -1,6 +1,6 @@
-//! `CombinedDecision`: one result for all decisions of a request (Multiple
-//! Decision Profile, section 4). The expected answers are written out of the
-//! four rules of that section, and of core spec 5.48 for the list of policies.
+//! Tests `CombinedDecision`, which returns one result for all decisions of a
+//! request (Multiple Decision Profile, section 4). The expected results follow the
+//! four rules of that section, and core spec 5.48 for the list of policies.
 
 use xacml_rust::{Attribute, Attributes, Decision, Outcome, Pdp, Request, Response, StatusCode, category};
 
@@ -10,7 +10,8 @@ use Decision::{Deny, Indeterminate, NotApplicable, Permit};
 
 const ALL: [Decision; 4] = [Permit, Deny, Indeterminate, NotApplicable];
 
-/// A policy that applies to a team of its own name, with one rule.
+/// Returns a policy with one rule, which applies only to the team whose name is the
+/// policy's ID. `more` is added after the rule.
 fn named(name: &str, effect: &str, more: &str) -> String {
     let condition = apply("string-is-in", &[&string(name), &subject("team", false)]);
     policy(name, "deny-overrides", &(rule(effect, &condition) + more))
@@ -27,8 +28,9 @@ fn duty(kind: &str, effect: &str) -> String {
     }
 }
 
-/// Decides by the subject's team, which has the name of the decision. The team
-/// `Indeterminate` has no `level`, which is an error.
+/// Returns a PDP whose decision for a team is the one that the team's name says.
+/// For the team `Indeterminate`, the policy needs the attribute `level`, which is
+/// missing.
 fn by_team() -> Pdp {
     let level = apply("string-is-in", &[&string("x"), &subject("level", true)]);
     let is = apply("string-is-in", &[&string("Indeterminate"), &subject("team", false)]);
@@ -45,7 +47,8 @@ fn by_team() -> Pdp {
     Pdp::builder().root(set("all", "deny-overrides", &policies.concat())).build().unwrap()
 }
 
-/// A request for one decision about each team, with all to be sent back.
+/// Returns a request for one decision about each team, with every attribute
+/// included in the result.
 fn about(teams: &[&str]) -> Request {
     let mut request = Request::new();
     request.return_policy_ids = true;
@@ -64,7 +67,8 @@ fn combined(mut request: Request) -> Request {
     request
 }
 
-/// What is true of every combined result.
+/// Returns the single combined result after checking its status and the absence
+/// of attributes, obligations, advice, and missing-attribute details.
 fn one(response: Response) -> Outcome {
     let outcome = response.single().expect("a single <Result>");
     assert!(outcome.attributes.is_empty() && outcome.obligations.is_empty() && outcome.advice.is_empty());
@@ -75,7 +79,7 @@ fn one(response: Response) -> Outcome {
     outcome
 }
 
-/// Rules 3 and 4, for every list of up to four decisions, in every order.
+/// Tests rules 3 and 4 with every list of up to four decisions, in every order.
 #[test]
 fn it_is_the_decision_that_all_have() {
     let pdp = by_team();
@@ -99,8 +103,9 @@ fn it_is_the_decision_that_all_have() {
     assert_eq!(permits, 4, "only the lists of nothing but Permit");
 }
 
-/// Rule 2, which goes before the others: also for one decision, and when all
-/// of them have the same decision and the same duties.
+/// Tests rule 2, which takes precedence over rules 3 and 4. It also applies to a
+/// single decision, and to several with the same decision and the same obligations
+/// or advice.
 #[test]
 fn it_has_no_obligations_or_advice() {
     let pdp = by_team();
@@ -135,7 +140,8 @@ fn it_lists_the_policies_of_every_decision_once() {
     assert_eq!(list(&["NotApplicable", "Indeterminate"], true), [""; 0]);
 }
 
-/// Section 5: the errors of the splitting are results to combine as well.
+/// Section 5: an error from splitting the request is a result too, and is combined
+/// with the others.
 #[test]
 fn a_wrong_part_counts_as_a_decision() {
     let pdp = by_team();
@@ -157,7 +163,8 @@ fn a_wrong_part_counts_as_a_decision() {
     assert_eq!(one(pdp.respond(&combined(about(&["Permit"; 1000]))).unwrap()).decision, Permit);
 }
 
-/// `decide` makes one decision, whatever becomes of it.
+/// `decide` returns one decision. If the request is for several, the result is
+/// "Indeterminate", even with `CombinedDecision`.
 #[test]
 fn decide_combines_only_one() {
     let pdp = by_team();
@@ -173,7 +180,7 @@ fn decide_combines_only_one() {
     assert_eq!(decide(&["Permit", "Permit"]).decision, Indeterminate);
 }
 
-/// That the steps ran out is no decision to combine.
+/// If the budget ends, the whole call fails, and no combined result is returned.
 #[test]
 fn a_stopped_call_gives_no_combined_decision() {
     let xml = named("Permit", "Permit", "");
@@ -218,7 +225,7 @@ fn it_is_one_result_in_xml() {
     }
 }
 
-/// An ordinary request that also has the flag, as many clients send.
+/// Many clients set `CombinedDecision` on an ordinary request for one decision.
 #[test]
 fn a_request_for_one_decision_keeps_it() {
     let xml = policy(

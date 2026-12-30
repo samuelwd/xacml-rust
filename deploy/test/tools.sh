@@ -1,5 +1,5 @@
 #!/bin/sh
-# Downloads the tools of kubernetes.sh for x86_64 Linux into a folder, and checks their SHA-256.
+# Downloads the tools for kubernetes.sh for x86_64 Linux into a folder, and checks their SHA-256.
 #   sh deploy/test/tools.sh <folder>
 set -eu
 mkdir -p "$1"

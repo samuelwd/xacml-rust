@@ -1,4 +1,4 @@
-//! What gets into a record, and what doesn't.
+//! The privacy settings, and how they're applied to the values of a record.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -15,16 +15,16 @@ use crate::primitives::{self, MacKey, Unready};
 use crate::secrets::{self, SECRET};
 
 const MASKED: &str = "[masked]";
-/// In place of a value whose hash can't be made, as the FIPS module can't be used.
-/// This is final: the value is nowhere, so its hash can't be made later.
+/// Replaces a value that can't be hashed because the FIPS module can't be used. The value
+/// isn't stored anywhere, so it can't be hashed later.
 const UNHASHED: &str = "[unhashed]";
-/// The longest file that a key is read from.
+/// The maximum length of a key file, in bytes.
 const LONGEST_KEY: usize = 1 << 20;
 
-/// A key for the keyed hashes (HMAC-SHA-256) that stand in place of values.
+/// A key for the keyed hashes (HMAC-SHA-256) that replace values.
 ///
-/// A hash without a key hides little: whoever has the log can hash every user
-/// name and compare. Keep the key away from the readers of the log.
+/// A hash without a key hides little: whoever has the log could hash every user name and
+/// compare the results. Keep the key away from people who read the log.
 #[derive(Clone)]
 pub struct HashKey {
     mac: MacKey,
@@ -32,32 +32,33 @@ pub struct HashKey {
 }
 
 impl HashKey {
-    /// Reads a key from a file. Spaces and line breaks at the end aren't part of
-    /// it. Make one with `openssl rand -hex 32`.
+    /// Reads a key from a file. ASCII white space at the end isn't part of the key. To create a
+    /// key, use `openssl rand -hex 32`.
     ///
     /// # Errors
     ///
-    /// The file can't be read or is longer than 1 MiB, or as
-    /// [`from_bytes`](Self::from_bytes).
+    /// Returns an error if the file can't be read or is longer than 1 MiB. Also returns the
+    /// errors of [`from_bytes`](Self::from_bytes).
     pub fn from_file(path: impl AsRef<FilePath>) -> io::Result<Self> {
         primitives::ready()?;
         let key = read_key(std::fs::File::open(path)?)?;
         Self::from_bytes(key.trim_ascii_end())
     }
 
-    /// A key of at least 32 bytes. `None` if there are fewer, or if
-    /// [`from_bytes`](Self::from_bytes) has another error.
+    /// Creates a key from at least 32 bytes. Returns `None` where
+    /// [`from_bytes`](Self::from_bytes) returns an error.
     #[must_use]
     pub fn new(key: &[u8]) -> Option<Self> {
         Self::from_bytes(key).ok()
     }
 
-    /// The same key as [`new`](Self::new), or why there's none.
+    /// Creates a key from at least 32 bytes. Unlike [`new`](Self::new), it returns the reason
+    /// for a failure.
     ///
     /// # Errors
     ///
-    /// The key has less than 32 bytes. With the feature `fips`, also if the OpenSSL FIPS
-    /// module can't be used.
+    /// Returns an error if the key has less than 32 bytes. With the feature `fips`, also
+    /// returns an error if the OpenSSL FIPS module can't be used.
     pub fn from_bytes(key: &[u8]) -> io::Result<Self> {
         let short = || {
             io::Error::new(
@@ -74,8 +75,8 @@ impl HashKey {
         Ok(HashKey { mac, name })
     }
 
-    /// `hmac-sha256:<key name>:<hash>`. The hash of a text is that of its UTF-8
-    /// bytes, and of any other value that of its JSON.
+    /// Returns `hmac-sha256:<key name>:<hash>`. A text is hashed as its UTF-8 bytes, and any
+    /// other value as its JSON.
     fn hash(&self, value: &Value) -> Result<String, Unready> {
         let mac = if let Value::String(text) = value {
             self.mac.mac(text.as_bytes())?
@@ -88,8 +89,8 @@ impl HashKey {
     }
 }
 
-/// Reads all of a key into a buffer that is cleared when it goes. It never grows, as the
-/// memory that it left would keep a part of the key.
+/// Reads a key file into a buffer that is overwritten on drop. The buffer has its full size
+/// from the start, because growing would leave a copy of the key in the old memory.
 fn read_key(mut file: impl Read) -> io::Result<Zeroizing<Vec<u8>>> {
     let mut key = Zeroizing::new(vec![0; LONGEST_KEY + 1]);
     let mut length = 0;
@@ -119,11 +120,11 @@ impl fmt::Debug for HashKey {
     }
 }
 
-/// Which values a record may have, and in what form.
+/// Which values a record contains, and in what form.
 ///
 /// Without any setting, a decision's record has no subject, action, resource,
-/// input, or result, only that they were left out. The paths are those of the
-/// record's own JSON form ([`Path`] has the grammar):
+/// input, or result, and only lists them in `withheld`. The paths are those of the
+/// record's JSON form. See [`Path`] for the grammar.
 ///
 /// ```
 /// use audit_log::{HashKey, Privacy};
@@ -139,16 +140,16 @@ impl fmt::Debug for HashKey {
 /// # Ok::<(), audit_log::PathError>(())
 /// ```
 ///
-/// If several lists name a value, the strictest one counts: a mask, then a hash,
-/// then an allowed path. A value under the name of a password, token, or key, or in
-/// the form of one, isn't written, whatever the lists say. A secret with neither gets
-/// in: allow only what you know.
+/// If several settings apply to a value, the strictest one is used: a mask, then a hash,
+/// then an allowed path. If a value has the name of a password, token, or key, or looks
+/// like one, it's never written, whatever the settings say. A secret without such a name
+/// or form is written if its path is allowed, so only allow values that you know.
 ///
-/// The paths begin with `/actor`, `/address`, `/targets`, `/reason`, `/request_id`,
-/// `/details`, or `/decision`. The rest is always written: the time, type, outcome,
-/// severity, service, trace, and count, and a decision's `effect`, `duration_ns`, and
-/// `steps`. [`Builder::start`](crate::Builder::start) refuses a path that names one
-/// of them, or nothing.
+/// A path begins with `/actor`, `/address`, `/targets`, `/reason`, `/request_id`, `/details`,
+/// `/decision`, or a wildcard. The settings don't change the other members: the time, type,
+/// outcome, severity, service, trace, and count, and a decision's `effect`, `duration_ns`, and
+/// `steps`. [`Builder::start`](crate::Builder::start) returns an error for a path that matches
+/// nothing that the settings can change.
 #[derive(Debug, Clone, Default)]
 pub struct Privacy {
     allow: Vec<Path>,
@@ -158,7 +159,7 @@ pub struct Privacy {
 }
 
 impl Privacy {
-    /// Nothing listed.
+    /// Returns the default settings, without any path.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -168,35 +169,35 @@ impl Privacy {
     ///
     /// # Errors
     ///
-    /// The text isn't a [`Path`].
+    /// Returns an error if the text isn't a [`Path`].
     pub fn allow(mut self, path: &str) -> Result<Self, PathError> {
         self.allow.push(path.parse()?);
         Ok(self)
     }
 
-    /// Writes a keyed hash in place of the value at a path, so that the records
-    /// about one person can be joined without naming them. It takes a
-    /// [`hash_key`](Self::hash_key). An object or an array gets one hash as a whole.
+    /// Writes a keyed hash instead of the value at a path, so that the records about one
+    /// person can be found without naming the person. This needs a
+    /// [`hash_key`](Self::hash_key). An object or an array gets a single hash.
     ///
     /// # Errors
     ///
-    /// The text isn't a [`Path`].
+    /// Returns an error if the text isn't a [`Path`].
     pub fn hash(mut self, path: &str) -> Result<Self, PathError> {
         self.hash.push(path.parse()?);
         Ok(self)
     }
 
-    /// Writes `[masked]` in place of the value at a path.
+    /// Writes `[masked]` instead of the value at a path.
     ///
     /// # Errors
     ///
-    /// The text isn't a [`Path`].
+    /// Returns an error if the text isn't a [`Path`].
     pub fn mask(mut self, path: &str) -> Result<Self, PathError> {
         self.mask.push(path.parse()?);
         Ok(self)
     }
 
-    /// Sets the key of the hashes.
+    /// Sets the key for the hashes.
     #[must_use]
     pub fn hash_key(mut self, key: HashKey) -> Self {
         self.key = Some(key);
@@ -207,7 +208,7 @@ impl Privacy {
         self.key.is_none() && !self.hash.is_empty()
     }
 
-    /// A path that names nothing that the settings can change.
+    /// Returns the first path that names nothing that the settings can change.
     pub(crate) fn unknown(&self, catalog: &Catalog) -> Option<String> {
         [&self.allow, &self.hash, &self.mask]
             .into_iter()
@@ -216,7 +217,7 @@ impl Privacy {
             .map(Path::to_string)
     }
 
-    /// Whether anything at or below a private place can get into a record.
+    /// Returns whether anything at or below a private place can be written to a record.
     pub(crate) fn wants(&self, place: &[&str]) -> bool {
         [&self.allow, &self.hash, &self.mask]
             .iter()
@@ -305,25 +306,26 @@ fn best(paths: &[Path], place: &[&str]) -> Relation {
     found
 }
 
-/// The most that a record takes of what it's given.
+/// The limits on the values that a record takes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
-    /// Bytes of a text in a document.
+    /// The longest text in a document, in bytes.
     pub text: usize,
-    /// Members of an object or elements of an array.
+    /// The most members of an object, or elements of an array.
     pub items: usize,
     pub depth: usize,
-    /// Values in one document.
+    /// The most values that a record takes from an event, counting nested values.
     pub values: usize,
 }
 
-/// Bytes past a text's limit that are still searched for a secret, so that one
-/// that the cut would split is found.
+/// How many bytes after a text's limit are also searched for a secret. Without them, a secret
+/// that the cut splits wouldn't be recognized.
 const LOOK_PAST: usize = 8192;
 const LONGEST_NAME: usize = 256;
 const MOST_NOTES: usize = 32;
 
-/// Takes values into a record by the rules, and notes what it did.
+/// Applies the privacy settings and limits to the values of a record, and notes what was
+/// changed.
 pub(crate) struct Intake<'r> {
     rules: &'r Privacy,
     limits: Limits,
@@ -332,11 +334,11 @@ pub(crate) struct Intake<'r> {
     pub withheld: Notes,
     pub masked: Notes,
     pub cut: Notes,
-    /// Whether a value stands there without its hash, as none could be made.
+    /// The error of the FIPS module, if a value was replaced with [`UNHASHED`] because of it.
     pub unhashed: Option<Unready>,
 }
 
-/// Places, at most [`MOST_NOTES`] of them by name.
+/// A list of places. At most [`MOST_NOTES`] are named, and the others are only counted.
 #[derive(Default)]
 pub(crate) struct Notes {
     places: Vec<String>,
@@ -370,7 +372,7 @@ impl Notes {
     }
 }
 
-/// The names of the elements of an array.
+/// Returns the names of an array's elements: `0`, `1`, and so on.
 pub(crate) fn indexes(limits: Limits) -> Vec<String> {
     (0..limits.items).map(|index| index.to_string()).collect()
 }
@@ -390,9 +392,11 @@ impl<'r> Intake<'r> {
         }
     }
 
-    /// Notes what the application took out of a document itself, or replaced. A place is named
-    /// if a value there would be written. Otherwise its name could be what nobody may see, and
-    /// only the document is named. `more` are those that there was no room for.
+    /// Notes the places that the application itself removed from a document or replaced. A place is
+    /// only named if its value would be written unchanged. Otherwise, its name could itself be
+    /// private, so only the document is named. Paths outside the documents, and paths with a name
+    /// that is too long or looks like a secret, are only counted. `more` is the number of places
+    /// that the decision had no room for.
     #[cfg(feature = "decision")]
     pub fn note_removed(&mut self, places: &[crate::Text], more: usize, is_masked: bool) {
         let mut unnamed = more;
@@ -429,8 +433,9 @@ impl<'r> Intake<'r> {
         notes.more += unnamed;
     }
 
-    /// Takes a value at a place, or leaves it out. `private` says that it's
-    /// written only if a list names it, and `longest` bounds its texts.
+    /// Returns the value to write for a place, or `None` if it's left out. If `private` is set, a
+    /// value is only written if a path in the settings covers it, or covers something inside it.
+    /// `longest` is the most bytes of a text that are kept.
     pub fn take<'v>(
         &mut self,
         place: &mut Vec<&'v str>,
@@ -493,7 +498,8 @@ impl<'r> Intake<'r> {
         }
         if hashed == Relation::Covers {
             self.masked.add(pointer(place));
-            // Without a key the builder refuses the settings. A mask is what is left.
+            // The builder refuses settings that hash without a key, so this isn't reached in
+            // practice. It masks the value to be safe.
             let Some(key) = &self.rules.key else {
                 return Some(MASKED.into());
             };
@@ -573,7 +579,8 @@ impl<'r> Intake<'r> {
 
 const VALUES: &[&str] = &["attributevalue", "content", "val", "value", "values"];
 
-/// `{"name": "password", "value": "x"}`, as lists of attributes are often written.
+/// Returns whether an object is an attribute whose name is a secret's, such as `{"name":
+/// "password", "value": "x"}`. Lists of attributes often have this form.
 fn labels_a_secret(members: &Map<String, Value>) -> bool {
     members.iter().any(|(name, value)| {
         matches!(
@@ -583,12 +590,13 @@ fn labels_a_secret(members: &Map<String, Value>) -> bool {
     })
 }
 
-/// `["x-api-key", "x"]`, as lists of headers are often written.
+/// Returns whether an array is a pair whose name is a secret's, such as `["x-api-key", "x"]`.
+/// Lists of headers often have this form.
 fn names_a_secret(items: &[Value]) -> bool {
     matches!(items, [Value::String(name), _] if secrets::name(name))
 }
 
-/// The first bytes of a text, up to a character's end.
+/// Returns at most the first `bytes` bytes of a text, and never splits a character.
 pub(crate) fn up_to(text: &str, bytes: usize) -> &str {
     &text[..text.floor_char_boundary(bytes)]
 }
@@ -629,7 +637,7 @@ mod tests {
         HashKey::new(&[7; 32]).unwrap()
     }
 
-    /// Gives a key in pieces, as a pipe does.
+    /// A reader that returns at most 7,000 bytes for each `read`, as a pipe can.
     struct Pieces<'k>(&'k [u8]);
 
     impl Read for Pieces<'_> {
@@ -647,7 +655,7 @@ mod tests {
         for length in [0, 32, 7_000, 100_000, LONGEST_KEY] {
             let key = read_key(Pieces(&most[..length])).unwrap();
             assert!(*key == most[..length], "{length} bytes");
-            // Another capacity would mean another place in memory before.
+            // An unchanged capacity shows that the buffer never had to grow.
             assert_eq!(key.capacity(), LONGEST_KEY + 1);
         }
         let error = read_key(Pieces(&most)).unwrap_err();
@@ -702,7 +710,7 @@ mod tests {
             Some(json!({"user": {"id": 7}, "roles": [{"name": "a"}]}))
         );
         assert_eq!(taken.withheld, Some(json!(["/input"])));
-        // A path to a member of something that isn't an object shows nothing.
+        // A path to a member of something that isn't an object matches nothing.
         assert_eq!(take(&rules, &json!({"user": "alice"}), true).value, None);
     }
 
@@ -730,7 +738,7 @@ mod tests {
 
     #[test]
     fn hashes_are_hmac_sha_256() {
-        // RFC 4231, test case 6, has a longer key: 131 times 0xaa.
+        // RFC 4231, test case 6, which uses a key that is longer than a block: 131 times 0xaa.
         let key = HashKey::new(&[0xaa; 131]).unwrap();
         let hash = key.hash(&json!(
             "Test Using Larger Than Block-Size Key - Hash Key First"
@@ -774,7 +782,7 @@ mod tests {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
         assert!(taken.masked.unwrap().as_array().unwrap().len() >= 6);
-        // With only the path below a secret name listed, too.
+        // A value below a secret name isn't written either if only its own path is listed.
         let rules = Privacy::new().allow("/input/credentials/kind").unwrap();
         let taken = take(&rules, &json!({"credentials": {"kind": "basic"}}), true);
         assert_eq!(taken.value, Some(json!({"credentials": SECRET})));
@@ -785,7 +793,7 @@ mod tests {
         let rules = Privacy::new().allow("/input").unwrap();
         let input = json!({
             "headers": [["x-api-key", "k-1"], ["cookie", ["a", "b"]], ["accept", "text"]],
-            // Not a pair of a name and its value.
+            // Two values, not a name and its value.
             "amr": ["pwd", "otp"],
         });
         let taken = take(&rules, &input, true);

@@ -1,4 +1,4 @@
-//! What an operator watches.
+//! The state of the log and its destinations, for operators.
 
 use std::fmt;
 use std::io;
@@ -11,49 +11,51 @@ use crate::chain::Checkpoint;
 use crate::primitives::{Unready, unready};
 use crate::{Destination, Item, OnFull, Refused};
 
-/// Why a destination didn't take records, as a fixed code: never a text of the
+/// Why a destination didn't take records, as a fixed code. It never contains a text of the
 /// receiver, a URL, or a credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Trouble {
-    /// The file, the standard output, or the spool can't be written: a full disk, a
-    /// folder that is gone, a closed pipe. Or the thread of the destination or of the
-    /// log ended by a panic.
+    /// The file, the standard output, or the spool can't be written, for example because of a
+    /// full disk, a missing folder, or a closed pipe. Also set if the thread of the
+    /// destination or of the log panicked.
     Write,
     /// The spool is full.
     SpoolFull,
-    /// Part of the spool was damaged on the disk, and is lost.
+    /// Part of the spool was damaged on the disk, and its records are lost.
     SpoolDamaged,
-    /// The spool can't be read now. Nothing of it is given up.
+    /// The spool can't be read at the moment. None of its records are given up.
     SpoolUnreadable,
     /// The receiver can't be reached, or the connection broke.
     Connect,
     /// The receiver took too long.
     Timeout,
-    /// TLS failed: the certificate isn't trusted, is for another name, or ran out.
+    /// TLS failed: the certificate isn't trusted, has another name, or has expired.
     Tls,
-    /// A credential, certificate, or key file can't be read, or the system's CA
-    /// certificates can't.
+    /// A credential, certificate, or key file can't be read, or the system's CA certificates
+    /// can't be loaded.
     Credential,
     /// The receiver refused the credentials.
     Unauthorized,
     /// The receiver answered with a redirect, which is never followed.
     Redirect,
-    /// The receiver is busy or down: HTTP 408, 425, 429, or 5xx.
+    /// The receiver is busy or down: HTTP 408, 425, 429, or 5xx. Without `Retry-After`, 501, 505,
+    /// and 506 count as [`Trouble::Settings`] instead.
     Busy,
-    /// The receiver doesn't take records at this address or with these settings, or
-    /// its name leads to an address that can't be a receiver's: a link-local one, as
-    /// the metadata services of cloud providers have, a multicast one, or none.
+    /// The receiver doesn't take records at this address or with these settings. Also set if its
+    /// name only has addresses that aren't allowed: link-local addresses, such as those of the
+    /// metadata services of cloud providers, and multicast and unspecified addresses.
     Settings,
-    /// The receiver refused records for what is in them.
+    /// The receiver refused records because of their content.
     Refused,
     /// The receiver didn't confirm in time that it has the records.
     Unconfirmed,
-    /// The answer of the receiver can't be read.
+    /// The receiver's answer can't be read.
     Answer,
-    /// The OpenSSL FIPS module can't be used, so that no hash can be made. A file with a
-    /// chain and a spool take no record until it can, and a value to hash is written as
-    /// `[unhashed]`. Only a build with the feature `fips` has it.
+    /// The OpenSSL FIPS module can't be used, so nothing can be hashed. Until it works
+    /// again, no record is written to a file with a hash chain or to a spool, and a value
+    /// that the privacy settings hash is written as `[unhashed]`. Only a build with the
+    /// feature `fips` returns this.
     Fips,
 }
 
@@ -82,13 +84,13 @@ impl fmt::Display for Trouble {
     }
 }
 
-/// What went wrong last at a destination.
+/// The last problem at a destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LastTrouble {
-    /// What it was.
+    /// The kind of problem.
     pub kind: Trouble,
-    /// When it was.
+    /// When the problem occurred.
     pub time: SystemTime,
 }
 
@@ -96,31 +98,32 @@ pub struct LastTrouble {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct DestinationStatus {
-    /// The name that it was given.
+    /// The destination's name.
     pub name: String,
-    /// Records that it took.
+    /// Records that the destination took.
     pub sent: u64,
-    /// Records that wait for it, in memory or in the spool.
+    /// Records that wait for the destination, in memory or in the spool.
     pub waiting: u64,
-    /// Records that were dropped because too many waited, or lost in a damaged spool.
+    /// Records that were dropped because too many waited, that were lost in a damaged spool, or
+    /// that the transport gave up.
     pub dropped: u64,
-    /// Records that the receiver will never take. They're in the file of refused
-    /// records, if there is one and it has room.
+    /// Records that the receiver refused for good. They're in the file of refused records, if there
+    /// is one and they could be written to it.
     pub refused: u64,
-    /// Events that its format has no form for, such as those that aren't decisions
-    /// for OPA's format.
+    /// Events that the destination's format has no form for. For example, OPA's format only
+    /// has decisions.
     pub skipped: u64,
     /// The age of the oldest record that waits.
     pub oldest: Option<Duration>,
-    /// Whether the last attempt failed, its thread ended by a panic, or values that the
-    /// privacy settings hash are written as `[unhashed]`, for [`Trouble::Fips`].
+    /// Whether the last attempt failed, the destination's thread panicked, or values that the
+    /// privacy settings hash are written as `[unhashed]` because of [`Trouble::Fips`].
     pub failing: bool,
-    /// The last trouble.
+    /// The last problem.
     pub trouble: Option<LastTrouble>,
-    /// The text of the last [`Trouble::Fips`], which says what check of the OpenSSL FIPS
-    /// module failed. It stays when the module works again.
+    /// The text of the last [`Trouble::Fips`], with the check of the OpenSSL FIPS module that
+    /// failed. The text stays after the module works again.
     pub fips_error: Option<String>,
-    /// The last line of a chained file.
+    /// The last line of a file with a hash chain.
     pub chain: Option<Checkpoint>,
 }
 
@@ -128,26 +131,26 @@ pub struct DestinationStatus {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Status {
-    /// Events that were taken.
+    /// Events that were accepted.
     pub accepted: u64,
-    /// Events that were dropped before any destination because too many waited.
+    /// Events that were dropped before they reached a destination because too many waited.
     pub dropped: u64,
-    /// Events that were refused, so that the application could stop.
+    /// Events that were refused because of [`OnFull::Stop`].
     pub refused: u64,
     /// Events that wait to be made into records.
     pub waiting: u64,
-    /// Each destination.
+    /// The state of each destination.
     pub destinations: Vec<DestinationStatus>,
 }
 
-/// Takes a lock, also of a thread that panicked: every state behind one is whole
-/// between two statements.
+/// Locks a mutex, even if a thread panicked while it held the lock. That's safe here, because
+/// the data behind every mutex is consistent after each statement.
 pub(crate) fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Says that the thread of a destination has ended, and that it's dead if that was by a
-/// panic in code of the application: a writer or a transport.
+/// Marks the thread of a destination as ended when it's dropped. If the thread panicked, for
+/// example in a writer or transport of the application, also marks the destination as dead.
 pub(crate) struct Guard<'s>(pub &'s State);
 
 impl Drop for Guard<'_> {
@@ -159,55 +162,62 @@ impl Drop for Guard<'_> {
     }
 }
 
-/// The counters of a destination.
+/// The counters and flags of a destination.
 pub(crate) struct State {
     pub name: String,
-    /// Whether the application stops when this destination can't keep up.
+    /// Whether the destination has [`OnFull::Stop`].
     pub stops: bool,
-    /// Whether [`record_and_wait`](crate::Logger::record_and_wait) waits for it.
+    /// Whether [`record_and_wait`](crate::Logger::record_and_wait) waits for this
+    /// destination.
     pub confirms: bool,
-    /// How many records, and how many bytes, can wait.
+    /// How many records and how many bytes can wait.
     pub capacity: (usize, usize),
-    /// Records promised to a destination that stops, and not safe yet.
+    /// Places reserved for records of a destination with [`OnFull::Stop`], until each record
+    /// is settled.
     pub promised: AtomicUsize,
-    /// The bytes of those that are made.
+    /// The bytes of the records with a reserved place that are already in the destination's
+    /// format.
     pub promised_bytes: AtomicUsize,
-    /// Records can't be kept safe: a destination that stops takes no more.
+    /// Whether records can't be kept safe. A destination with [`OnFull::Stop`] then refuses
+    /// events.
     blocked: AtomicBool,
-    /// The receiver doesn't take records.
+    /// Whether the receiver doesn't take records.
     unreachable: AtomicBool,
-    /// Its thread ended by a panic. Nothing brings it back.
+    /// Whether a thread that the destination needs has panicked. It stays set.
     dead: AtomicBool,
-    /// Values can't be hashed, and records go out without them.
+    /// Whether records are written with `[unhashed]` because the FIPS module can't be used.
     unhashed: AtomicBool,
     pub sent: AtomicU64,
     pub dropped: AtomicU64,
-    /// Of the dropped, those that no record tells of yet.
+    /// Lost records that no `audit_log.records.drop` record reports yet.
     pub untold: AtomicU64,
-    /// Whether its format has a form for the record that tells of them.
+    /// Whether the destination's format has a form for `audit_log.records.drop`.
     pub tells_itself: bool,
-    /// Those that it lost by itself, of which the other destinations are told.
+    /// Records that only this destination lost, which are reported to the other destinations.
+    /// Records that the log's own queue dropped count here only if this destination's format
+    /// can't report them.
     pub missed: AtomicU64,
-    /// Those that a record tells of which isn't safe yet.
+    /// Lost records that are named in a queued `audit_log.records.drop` record that isn't
+    /// settled.
     pub telling: AtomicU64,
     pub refused: AtomicU64,
     pub skipped: AtomicU64,
     /// Records in the spool that aren't settled.
     pub spooled: AtomicU64,
-    /// Settled ones that a restart would send again.
+    /// Settled records that a restart would send again.
     pub doubled: AtomicU64,
-    /// Held while a record in the spool goes from one count to another.
+    /// Held while a record in the spool moves from one counter to another.
     counting: Mutex<()>,
     trouble: Mutex<Option<LastTrouble>>,
     fips_error: Mutex<Option<String>>,
     chain: Mutex<Option<Checkpoint>>,
-    /// Whether it's a file with a hash chain.
+    /// Whether the destination is a file with a hash chain.
     pub chained: bool,
-    /// The number of the last line that the other destinations were told of.
+    /// The number of the last line whose checkpoint was sent to the other destinations.
     pub told_chain: AtomicU64,
-    /// Its thread has ended.
+    /// Whether the destination's thread has ended.
     pub ended: AtomicBool,
-    /// The time of the oldest record that was taken from the queue.
+    /// The time of the oldest record that was taken from the queue and isn't settled.
     oldest: Mutex<Option<SystemTime>>,
 }
 
@@ -245,31 +255,32 @@ impl State {
         }
     }
 
-    /// Records can't be kept safe. As below, the reason is there first.
+    /// Records that nothing can be kept safe. The trouble is stored first, as in
+    /// [`hashes`](Self::hashes), so that whoever sees the flag also finds the reason.
     pub fn failed(&self, trouble: Trouble) {
         self.noted(trouble);
         self.blocked.store(true, Ordering::SeqCst);
     }
 
-    /// The same for an operation on a file or spool.
+    /// Calls [`failed`](Self::failed) for the error of an operation on a file or spool.
     pub fn failed_by(&self, error: &io::Error) {
         let trouble = self.trouble_of(error, Trouble::Write);
         self.failed(trouble);
     }
 
-    /// The FIPS module can't be used, and why. The trouble to tell of.
+    /// Stores the reason why the FIPS module can't be used, and returns [`Trouble::Fips`].
     pub fn unready(&self, why: &Unready) -> Trouble {
         *hold(&self.fips_error) = Some(why.to_string());
         Trouble::Fips
     }
 
-    /// The trouble behind an error: the FIPS module's, or else this one.
+    /// Returns [`Trouble::Fips`] if the FIPS module caused the error, and `other` otherwise.
     pub fn trouble_of(&self, error: &io::Error, other: Trouble) -> Trouble {
         unready(error).map_or(other, |why| self.unready(&why))
     }
 
-    /// The receiver doesn't take records, which a spool may keep safe. If the spool
-    /// can't be written, that's the trouble to tell of.
+    /// Records that the receiver doesn't take records, which a spool may still keep safe. If
+    /// the spool can't be written either, that trouble is kept instead.
     pub fn unreachable(&self, trouble: Trouble) {
         if !self.blocked.load(Ordering::SeqCst) {
             self.noted(trouble);
@@ -277,7 +288,8 @@ impl State {
         self.unreachable.store(true, Ordering::SeqCst);
     }
 
-    /// Counts what is in the spool, and what became of a record that was there.
+    /// Sets the counts of the spool, and calls `count` under the same lock to count what
+    /// happened to a record from the spool.
     pub fn count_spool(&self, waiting: u64, doubled: u64, count: impl FnOnce()) {
         let _counting = hold(&self.counting);
         self.spooled.store(waiting, Ordering::Relaxed);
@@ -285,7 +297,7 @@ impl State {
         count();
     }
 
-    /// Trouble that is over already, or that only some records had.
+    /// Stores the last problem and its time, without marking the destination as failing.
     pub fn noted(&self, trouble: Trouble) {
         *hold(&self.trouble) = Some(LastTrouble {
             kind: trouble,
@@ -293,12 +305,12 @@ impl State {
         });
     }
 
-    /// Records can be kept safe again.
+    /// Records that records can be kept safe again.
     pub fn unblocked(&self) {
         self.blocked.store(false, Ordering::SeqCst);
     }
 
-    /// The receiver takes records again.
+    /// Records that the receiver takes records again.
     pub fn reached(&self) {
         self.unreachable.store(false, Ordering::SeqCst);
     }
@@ -308,7 +320,8 @@ impl State {
         self.reached();
     }
 
-    /// Why a destination that stops takes no record now, if so.
+    /// Returns why a destination with [`OnFull::Stop`] can't take a record now, or `None` if
+    /// it can.
     pub fn refuses(&self) -> Option<Refused> {
         let is = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
         if is(&self.blocked) || is(&self.dead) || is(&self.unhashed) {
@@ -327,8 +340,9 @@ impl State {
         flags.iter().any(|flag| flag.load(Ordering::SeqCst))
     }
 
-    /// Whether values are hashed, or records go out without them: a destination that stops
-    /// takes no more then.
+    /// Records whether values can be hashed: `None` if they can, or the error of the FIPS module.
+    /// After an error, a destination with `OnFull::Stop` accepts no more records until this is
+    /// called with `None`.
     pub fn hashes(&self, unready: Option<&Unready>) {
         if let Some(why) = unready {
             self.noted(self.unready(why));
@@ -336,25 +350,26 @@ impl State {
         self.unhashed.store(unready.is_some(), Ordering::SeqCst);
     }
 
-    /// A thread that it needs ended by a panic.
+    /// Records that a thread that this destination needs has panicked.
     pub fn died(&self) {
         self.noted(Trouble::Write);
         self.dead.store(true, Ordering::SeqCst);
     }
 
-    /// Counts records that are lost, for a record that says how many.
+    /// Counts lost records, so that an `audit_log.records.drop` record reports them.
     pub fn lost(&self, records: u64) {
         self.dropped.fetch_add(records, Ordering::Relaxed);
         self.missed(records);
         self.untold.fetch_add(records, Ordering::Relaxed);
     }
 
-    /// Has the other destinations told that this one will never have so many records.
+    /// Counts records that this destination will never have, so that the other destinations
+    /// are told.
     pub fn missed(&self, records: u64) {
         self.missed.fetch_add(records, Ordering::Relaxed);
     }
 
-    /// Counts a record that found no place, and what it had to tell.
+    /// Counts a record that found no room, and the lost records that it would have reported.
     pub fn drop_one(&self, item: &Item) {
         self.dropped.fetch_add(1, Ordering::Relaxed);
         self.missed(u64::from(item.kind() != own::DROPPED));
@@ -377,7 +392,7 @@ impl State {
         hold(&self.chain).clone()
     }
 
-    /// What it knows itself: the queue isn't among what waits.
+    /// Returns the state without the records in the queue, which the caller adds.
     pub fn status(&self) -> DestinationStatus {
         let load = |count: &AtomicU64| count.load(Ordering::Relaxed);
         let _counting = hold(&self.counting);

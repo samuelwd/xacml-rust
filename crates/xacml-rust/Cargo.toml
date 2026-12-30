@@ -1,6 +1,6 @@
 [package]
 name = "xacml-rust"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 license = "Apache-2.0"
 repository = "https://github.com/samuelwd/xacml-rust"
@@ -17,12 +17,13 @@ workspace = true
 features = ["json"]
 
 [features]
-# Requests and responses as the JSON Profile of XACML 3.0 writes them.
+# Requests and responses in the format of the JSON Profile of XACML 3.0.
 json = ["dep:serde_core", "dep:serde_json"]
 # The program `xacml-rust`.
 cli = []
-# The plain ways that the tests of this repository hold the quick ones to. No
-# part of the API: anything under it may change or go in any release.
+# Simple versions of the optimized code, which this repository's tests compare with
+# it. They aren't part of the API: anything in this feature may change or be
+# removed in any release.
 testing = []
 
 [dependencies]
@@ -32,12 +33,14 @@ num-traits = { workspace = true }
 regex-automata = { workspace = true }
 roxmltree = { workspace = true }
 serde_core = { workspace = true, optional = true }
-# With the text of a number as it was written, whatever other features a build has.
+# `raw_value` gives the original text of a number, regardless of the other features
+# in a build.
 serde_json = { workspace = true, optional = true, features = ["raw_value"] }
 unicode-normalization = { workspace = true }
 
-# For the numbers of two flags, which differ between systems: a policy file is
-# opened without following a link, and without waiting for the writer of a pipe.
+# For the values of two flags, which differ between systems. With these flags, a
+# policy file is opened without following a link, and without waiting for the
+# writer of a pipe.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
@@ -48,7 +51,8 @@ xacml-rust = { path = ".", features = ["cli", "testing"] }
 name = "xacml-rust"
 path = "src/bin/xacml-rust/main.rs"
 required-features = ["cli"]
-# It has the name of the library, whose pages these are.
+# The library has the same name, and its documentation would be written to the same
+# pages.
 doc = false
 test = false
 

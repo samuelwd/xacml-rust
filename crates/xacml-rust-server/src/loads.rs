@@ -1,5 +1,6 @@
-//! How the loads of each part go. Each part is loaded by itself and in a time:
-//! one that is wrong, or whose storage doesn't answer, holds up no other.
+//! Runs the loads of each part. Every part is loaded separately and with a time limit,
+//! so a part with an error, or on storage that doesn't answer, doesn't delay the
+//! others.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -10,23 +11,23 @@ use crate::auth::seconds;
 use crate::config::Config;
 use crate::load::{Failure, FailureKind, Loaded, Part};
 
-/// After this a load counts as failed. It goes on, as nothing can end it, and
-/// what it finds is taken when it ends.
+/// The time after which a load counts as failed. The load itself can't be stopped. It
+/// continues, and its result is used when it ends.
 pub(crate) const LONGEST: Duration = Duration::from_secs(60);
 
-/// The loads of a part.
+/// The loads of one part.
 pub(crate) struct Loads {
     pub part: Part,
-    /// Held by a load, so there's one at a time.
+    /// Locked by a running load, so that only one runs at a time.
     running: Arc<tokio::sync::Mutex<()>>,
     history: Mutex<History>,
 }
 
-/// When a part was loaded, in seconds since 1970.
+/// The times of the last loads of a part, in seconds since 1970.
 #[derive(Clone, Copy)]
 pub(crate) struct History {
     pub loaded_at: u64,
-    /// The last load, if it failed.
+    /// The time of the last load, if it failed.
     pub failed_at: Option<u64>,
 }
 
@@ -35,15 +36,18 @@ fn now() -> u64 {
 }
 
 impl Loads {
-    /// Those of the parts that the settings have, which have just been loaded.
+    /// Returns the loads for the parts that the settings configure. The parts have
+    /// just been loaded.
     pub fn of(config: &Config) -> Vec<Arc<Self>> {
         let history = History { loaded_at: now(), failed_at: None };
         let of_part = |part| Arc::new(Loads { part, running: Arc::default(), history: Mutex::new(history) });
         Part::of(config).map(of_part).collect()
     }
 
-    /// Runs a load, and calls `report` with what came of it. That is called twice
-    /// if the load takes too long and ends after all.
+    /// Runs a load, and calls `report` with its result. If the load takes too long,
+    /// `report` is called with the timeout, and again when the load ends. If an earlier
+    /// load takes too long to end, `report` is called only with the timeout, and this
+    /// load doesn't run.
     pub async fn run(
         self: Arc<Self>,
         load: impl FnOnce() -> Result<Loaded, Failure> + Send + 'static,
@@ -58,7 +62,7 @@ impl Loads {
         let report = Arc::new(report);
         let (loads, at_the_end) = (Arc::clone(&self), Arc::clone(&report));
         let mut running = tokio::spawn(async move {
-            // The first error is a panic.
+            // `spawn_blocking` returns an error if the load panicked.
             let result = tokio::task::spawn_blocking(load).await.unwrap_or_else(|_| Err(Failure::internal()));
             loads.record(result.is_ok());
             at_the_end(&result);
@@ -91,7 +95,7 @@ impl Loads {
         *self.lock()
     }
 
-    /// As if a load ran, until what this gives is dropped.
+    /// Blocks loads, as if one were running, until the returned guard is dropped.
     #[cfg(test)]
     pub async fn hold(&self) -> tokio::sync::OwnedMutexGuard<()> {
         Arc::clone(&self.running).lock_owned().await
@@ -125,7 +129,8 @@ mod tests {
         }
     }
 
-    /// The load ends when the channel does.
+    /// Runs a load that ends when the channel `wait` closes, or at once without a
+    /// channel.
     async fn load(loads: &Arc<Loads>, wait: Option<Receiver<()>>, reports: &Arc<Mutex<Vec<String>>>) -> String {
         let reports = Arc::clone(reports);
         let work = move || {
@@ -136,7 +141,8 @@ mod tests {
         text(&Arc::clone(loads).run(work, report).await)
     }
 
-    /// Moves the clock until a load has its result. It stands still while a load runs.
+    /// Advances the clock until a load has its result. The clock doesn't advance by
+    /// itself while a load runs.
     async fn in_time(load: impl Future<Output = String>) -> String {
         let mut load = pin!(load);
         loop {
@@ -154,7 +160,7 @@ mod tests {
         let (end, wait) = channel();
         let hangs = in_time(load(&loads, Some(wait), &reports)).await;
         assert!(hangs.contains("hasn't ended after") && loads.history().failed_at.is_some(), "{hangs}");
-        // The next one doesn't run beside it, and doesn't wait for ever.
+        // The next load doesn't run in parallel, and doesn't wait forever.
         assert_eq!(in_time(load(&loads, None, &reports)).await, "an earlier load hasn't ended");
         assert_eq!(loads.history().loaded_at, 0);
         drop(end);

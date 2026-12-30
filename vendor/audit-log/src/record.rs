@@ -1,4 +1,4 @@
-//! A record: an event that has been through the privacy settings and limits.
+//! A record: an event after the privacy settings and limits were applied.
 
 use std::collections::BTreeMap;
 #[cfg(feature = "decision")]
@@ -32,19 +32,20 @@ pub struct Service {
 }
 
 impl Service {
-    /// The name.
+    /// Returns the name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The host name.
+    /// Returns the host name.
     #[must_use]
     pub fn hostname(&self) -> &str {
         &self.host
     }
 
-    /// A service with its name and version. The host name is the system's.
+    /// Creates a service with its name and version. The host name is the system's or, if that can't
+    /// be read, the value of `HOSTNAME`. Without either, it's empty.
     pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
         let host = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
         let host = host
@@ -61,7 +62,7 @@ impl Service {
         }
     }
 
-    /// Sets the ID of this instance among those that run the same service, for
+    /// Sets the ID that distinguishes this instance from others that run the same service, for
     /// example the name of a pod.
     #[must_use]
     pub fn instance(mut self, instance: impl Into<String>) -> Self {
@@ -69,8 +70,8 @@ impl Service {
         self
     }
 
-    /// Sets the vendor that CEF, LEEF, and OCSF name beside the product. Without
-    /// it, that's the name of the service.
+    /// Sets the vendor that CEF, LEEF, and OCSF name beside the product. The default is the name
+    /// of the service.
     #[must_use]
     pub fn vendor(mut self, vendor: impl Into<String>) -> Self {
         self.vendor = bounded(vendor);
@@ -84,7 +85,8 @@ impl Service {
         self
     }
 
-    /// Adds a label to every record. The first 16 count.
+    /// Adds a label to every record. A service has at most 16 labels, and further ones are
+    /// ignored.
     #[must_use]
     pub fn label(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         if self.labels.len() < 16 {
@@ -100,12 +102,12 @@ fn bounded(text: impl Into<String>) -> String {
     text
 }
 
-/// Bytes of an ID, a name, a code.
+/// The longest ID, name, or code, in bytes.
 const LONGEST_ID: usize = 256;
 const LONGEST_REASON: usize = 512;
 
-/// A record, ready to be written in some format. Everything in it has been
-/// through the privacy settings: a [`Format`](crate::Format) sees nothing else.
+/// The content of an event, after the privacy settings and limits were applied to it. A
+/// [`Format`](crate::Format) gets only this and the [`Service`].
 #[derive(Debug, Clone)]
 pub struct Record {
     pub(crate) id: RecordId,
@@ -115,12 +117,12 @@ pub struct Record {
     pub(crate) category: Category,
     pub(crate) severity: Severity,
     pub(crate) trace: Option<Trace>,
-    /// In the order in which they are written.
+    /// The record's members, in the order in which they're written.
     pub(crate) fields: Vec<(&'static str, Value)>,
 }
 
 impl Record {
-    /// A member of the record's own JSON form, by its path: `["actor", "id"]`.
+    /// Returns a member of the record's JSON form by its path, for example `["actor", "id"]`.
     pub(crate) fn get(&self, path: &[&str]) -> Option<&Value> {
         let (first, rest) = path.split_first()?;
         let top = self
@@ -135,7 +137,7 @@ impl Record {
         self.get(path)?.as_str()
     }
 
-    /// The own JSON form, without a line break.
+    /// Appends the record in the crate's JSON format, without a line break.
     pub(crate) fn write_json(&self, out: &mut Vec<u8>, charset: Charset) {
         json::object(
             out,
@@ -145,7 +147,7 @@ impl Record {
     }
 }
 
-/// Makes records of events.
+/// Makes records from events.
 pub(crate) struct Recorder {
     pub service: Service,
     service_value: Value,
@@ -154,7 +156,7 @@ pub(crate) struct Recorder {
     limits: Limits,
     indexes: Vec<String>,
     longest: usize,
-    /// Whether a record that it made lacks a hash, as none could be made.
+    /// The error of the FIPS module, if a value in a record couldn't be hashed because of it.
     pub unhashed: Option<Unready>,
     scratch: Vec<u8>,
     #[cfg(feature = "decision")]
@@ -163,7 +165,7 @@ pub(crate) struct Recorder {
     wants_result: bool,
 }
 
-/// Members of an object, without those that have no value.
+/// Creates an object from members, and leaves out those without a value.
 fn members<const N: usize>(list: [(&str, Option<Value>); N]) -> Value {
     Value::Object(
         list.into_iter()
@@ -224,15 +226,16 @@ impl Recorder {
         }
     }
 
-    /// The record of an event. One of a type that isn't in the catalog gives a
-    /// record that says so, without its content.
+    /// Returns the record of an event. For an event whose type isn't in the catalog, returns a
+    /// record of the type `audit_log.type.refuse`, without the event's content.
     pub fn record(&mut self, event: &Event, id: RecordId, time: SystemTime) -> Record {
         if let Some(kind) = self.catalog.get(event.kind.as_str()).cloned() {
             return self.build(event, &kind, id, time);
         }
         let name = up_to(event.kind.as_str(), 64);
         let told = Event::new(own::UNDECLARED).detail("undeclared_type", name);
-        // The crate's own types are always there.
+        // The catalog always contains the crate's own types, so the fallback isn't used in
+        // practice.
         let kind = self.catalog.get(own::UNDECLARED).cloned();
         let kind = kind.unwrap_or_else(|| {
             let kind = EventType::new(own::UNDECLARED, "Audit event of an undeclared type");
@@ -335,9 +338,9 @@ impl Recorder {
 }
 
 impl Record {
-    /// Takes the largest parts out until its length, as somebody measures it, is within the
-    /// limit. Of the details, flags and integers stay as long as they can: they're short, and
-    /// `answer` says whether access was given.
+    /// Removes members, in the order of `steps`, until `length` returns at most `longest` or no
+    /// step is left, and names the removed members in `cut`. Flags and integers in `details` are
+    /// removed last. They're short, and the detail `answer` says whether access was given.
     pub(crate) fn shorten(&mut self, longest: usize, mut length: impl FnMut(&Record) -> usize) {
         let steps: [&[&str]; 24] = [
             &["decision", "input"],
@@ -404,16 +407,18 @@ impl Record {
             removed.push(place);
             match self.fields.iter_mut().find(|(name, _)| *name == "cut") {
                 Some((_, Value::Array(places))) => places.extend(removed.last().cloned()),
-                // The list itself was removed: what was taken out before is named again.
+                // There's no `cut` list, or a step has just removed it. In both cases, writes all
+                // places that were removed so far.
                 _ => self.fields.push(("cut", Value::Array(removed.clone()))),
             }
         }
-        // As it is now.
+        // Calls `length` for the final state, because it also renders the record into the
+        // caller's buffer.
         length(self);
     }
 }
 
-/// In [`Record::shorten`], the texts and lists in an object.
+/// The step in [`Record::shorten`] that removes the texts and lists of an object.
 const TEXTS: &str = "*";
 
 fn details(
@@ -519,7 +524,8 @@ fn decision_value(
     let mut failed = Vec::new();
     for (name, document, wanted) in documents {
         match document {
-            // It's the application's code: a panic in it isn't the end of the log.
+            // `to_json` is the application's code. If it panics, only this document is left out,
+            // and the log goes on.
             Some(document) if wanted => {
                 match catch_unwind(AssertUnwindSafe(|| document.to_json())) {
                     Ok(document) => add(name, &document, longest),

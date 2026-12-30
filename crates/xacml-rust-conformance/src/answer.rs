@@ -1,5 +1,5 @@
-//! A `<Response>` as something to compare: every part in a canonical text,
-//! with what has no order in XACML sorted.
+//! A `<Response>` in a form that can be compared: every part is canonical text,
+//! and lists that have no order in XACML are sorted.
 
 use std::fmt::Write;
 
@@ -43,7 +43,8 @@ impl Answer {
     ///
     /// # Errors
     ///
-    /// Returns a message if the document isn't a valid response.
+    /// Returns a message if the text isn't an XML `<Response>`, or if a result
+    /// can't be read. This doesn't validate the response against the schema.
     pub fn read(xml: &str) -> Result<Self, String> {
         let document = Document::parse(xml).map_err(|error| format!("the response is not XML: {error}"))?;
         let root = document.root_element();
@@ -72,8 +73,8 @@ impl Answer {
         self.results.iter().map(part).collect::<Vec<_>>().join(" / ")
     }
 
-    /// Returns the names of the parts that differ. Several results are sorted
-    /// first, and then compared in pairs.
+    /// Returns the names of the parts that differ, or only `decision` if the
+    /// numbers of results differ. The order of the results makes no difference.
     pub fn differences(&self, other: &Self) -> Vec<&'static str> {
         if self.results.len() != other.results.len() {
             return vec!["decision"];
@@ -101,13 +102,14 @@ fn named<'a, 'i>(node: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item =
     node.children().filter(move |child| is_xacml(*child, name))
 }
 
-/// Whether this is an element of XACML's with this name.
+/// Returns whether a node is an element of the XACML namespace with this name.
 #[expect(clippy::disallowed_methods, reason = "it names the namespace")]
 pub(crate) fn is_xacml(node: Node<'_, '_>, name: &str) -> bool {
     node.has_tag_name((XACML, name))
 }
 
-/// The attribute of this name that is in no namespace, as XACML's all are.
+/// Returns the attribute with this name and no namespace. XACML's own
+/// attributes have no namespace.
 #[expect(clippy::disallowed_methods, reason = "it looks at the namespace")]
 pub(crate) fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes().find(|one| one.namespace().is_none() && one.name() == name).map(|one| one.value())
@@ -117,8 +119,9 @@ fn text(node: Node<'_, '_>) -> String {
     node.children().filter_map(|child| child.text()).collect()
 }
 
-/// A value as its type and canonical text, so that `5` and `+5` are equal.
-/// An XPath has no canonical text here, and is compared as it is written.
+/// Returns the type and canonical text, so the integers `5` and `+5` compare
+/// equal. For XPath, returns the category and the expression with surrounding
+/// whitespace removed.
 fn value(node: Node<'_, '_>) -> Result<String, String> {
     let uri = attribute(node, "DataType").ok_or("a value with no DataType")?;
     let data_type = DataType::from_uri(uri).ok_or_else(|| format!("the data type {uri}"))?;
@@ -127,8 +130,8 @@ fn value(node: Node<'_, '_>) -> Result<String, String> {
         let category = attribute(node, "XPathCategory").unwrap_or_default();
         return Ok(format!("xpath({category}):{}", text.trim()));
     }
-    // The suite expects back a few values that their type does not allow
-    // (IIA023's time zones): those are compared as they are written.
+    // Some expected values are invalid for their type, such as the time zones
+    // in IIA023. If parsing fails, compare the text after trimming whitespace.
     let canonical = Value::parse(data_type, &text).map_or_else(|_| text.trim().to_owned(), |value| value.to_string());
     Ok(format!("{data_type:?}:{canonical}"))
 }

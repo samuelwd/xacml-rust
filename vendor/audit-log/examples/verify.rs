@@ -5,7 +5,8 @@
 //! ```
 //!
 //! A checkpoint file has `<sequence>:<hash>` on each line. The exit code is 0 if the
-//! chain is right, 1 if it isn't, and 2 for a wrong command.
+//! chain is valid, 1 if `verify` returns an error, and 2 if the arguments or a
+//! checkpoint file are invalid or there's nothing to verify.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

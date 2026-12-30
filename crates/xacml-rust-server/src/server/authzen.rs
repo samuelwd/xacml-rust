@@ -1,9 +1,9 @@
-//! The OpenID AuthZEN Authorization API 1.0, for the policies of `/pdp`.
+//! The OpenID AuthZEN Authorization API 1.0, answered with the same policies as `/pdp`.
 //!
-//! The crate `authzen-rust` has the routes, and reads and writes the messages.
-//! Who may ask, how large a request can be, and whose turn it is are the same
-//! as for `/pdp`: [`Server::answer_authzen`] sees to that first, and the service
-//! learns the result from an extension of the request.
+//! The crate `authzen-rust` provides the routes, and reads and writes the messages.
+//! Authentication, the size limit, and the turns are the same as for `/pdp`.
+//! [`Server::answer_authzen`] handles them first, and passes the result to the service in
+//! an extension of the request.
 
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -31,19 +31,20 @@ use crate::mapping::{self, Obligations};
 use crate::turns;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
-/// As many as [`xacml_rust::Pdp::respond`] makes for one request.
+/// The maximum evaluations of a request. [`xacml_rust::Pdp::respond`] has the same limit
+/// for one request.
 const MOST_EVALUATIONS: usize = 1000;
 
 pub(crate) struct Authzen {
     service: PdpService<Policies>,
-    /// The paths for decisions.
+    /// The paths that return decisions.
     routes: Vec<String>,
     /// The path of the metadata, if there is an identifier.
     metadata: Option<String>,
 }
 
 impl Authzen {
-    /// `None` if the settings don't turn it on.
+    /// Returns `None` if the settings don't turn the API on.
     pub fn new(config: &Config) -> Result<Option<Self>, String> {
         let Some(settings) = &config.authzen else { return Ok(None) };
         let mut limits = Limits::default();
@@ -51,8 +52,9 @@ impl Authzen {
         limits.max_depth = config.request_limits.depth;
         limits.max_values = config.request_limits.nodes as usize;
         limits.max_evaluations = MOST_EVALUATIONS;
-        // Its other limits are for work that this server has bounded already: a request
-        // has a place and a thread before it gets there, and `budget` ends an evaluation.
+        // The service's other limits aren't needed, because this server already bounds that
+        // work: a request has a place and a thread before it reaches the service, and
+        // `budget` ends an evaluation.
         limits.max_concurrent_requests = config.connections + config.threads + config.queue;
         limits.evaluation_timeout = Duration::MAX;
         limits.evaluations_timeout = Duration::MAX;
@@ -69,19 +71,20 @@ impl Authzen {
         Ok(Some(Authzen { service, routes: routes.into(), metadata }))
     }
 
-    /// Whether a path is one of its own.
+    /// Returns whether a path belongs to this API.
     pub fn has(&self, path: &str) -> bool {
         self.metadata.as_deref() == Some(path) || self.routes.iter().any(|route| route == path)
     }
 }
 
-/// Reads the setting. An `http` URL is for a server on this machine alone.
+/// Reads the setting `authzen-identifier`. An `http` URL is only allowed for a server on
+/// this machine.
 pub(crate) fn identifier(url: &str) -> Result<PdpIdentifier, String> {
     PdpIdentifier::new(url, Scheme::HttpOnLoopback).map_err(|error| format!("authzen-identifier: {error}"))
 }
 
-/// Gives a response the `X-Request-ID` of its request, if it has none yet
-/// (section 10.1.3).
+/// Copies the `X-Request-ID` of a request to its response, unless the response already has
+/// one (section 10.1.3).
 pub(super) fn return_ids(ids: Vec<HeaderValue>, answer: &mut Answer) {
     if !answer.headers().contains_key(REQUEST_ID) {
         for id in ids {
@@ -94,28 +97,28 @@ pub(super) fn ids(headers: &HeaderMap) -> Vec<HeaderValue> {
     headers.get_all(REQUEST_ID).iter().cloned().collect()
 }
 
-/// What the service calls for its decisions.
+/// The decision point that the service calls.
 struct Policies {
     obligations: Obligations,
 }
 
-/// A request that has its turn.
+/// A request that has its turn, with the state that its evaluations share.
 struct Turn {
     server: Arc<Server>,
-    /// One for all evaluations, so a reload can't split a batch.
+    /// All evaluations use the same policies, so that a reload can't split a batch.
     policies: Arc<InUse>,
     asker: Asker,
     id: RecordId,
-    /// For the audit log, and the room for what they hold.
+    /// The records for the audit log, and the bytes that are left for their attributes.
     records: Mutex<(Vec<Record>, Room)>,
-    /// What is left of `budget` and of `response-bytes`.
+    /// The rest of `budget` and of `response-bytes`.
     steps_left: AtomicU64,
     bytes_left: AtomicUsize,
-    /// Until the last evaluation has ended, also if the client hangs up before.
+    /// Held until the last evaluation has ended, even if the client disconnects before.
     _turn: turns::Turn<Who>,
 }
 
-/// [`Turn`] as the caller, whom the service knows by who the client is.
+/// The caller as the service sees it. The hash covers only the client.
 #[derive(Clone)]
 struct Caller(Arc<Turn>);
 
@@ -145,7 +148,7 @@ impl Pdp for Policies {
 impl Turn {
     fn evaluate(&self, request: &EvaluationRequest, obligations: Obligations) -> Result<Decision, Error> {
         let start = Instant::now();
-        // With nothing left, there's no work for the mapping either.
+        // If no steps are left, the mapping is skipped too.
         let mapped = self.has_steps().then(|| {
             let mut steps = 0;
             let mapped = mapping::request(request, &mut steps);
@@ -159,7 +162,7 @@ impl Turn {
         }
         let mut outcome = match mapped {
             Some(Ok(request)) if self.has_steps() => self.decide(request)?,
-            // The request is right for AuthZEN, so it gets a decision, and no error.
+            // The request is valid AuthZEN, so the answer is a decision and not an error.
             Some(Err(error)) => indeterminate(XacmlCode::ProcessingError, error.to_string())?,
             _ => {
                 let message = "the evaluations of the request took more steps than the limit";
@@ -194,8 +197,8 @@ impl Turn {
         self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The records of all evaluations in their order. Those that failed are among them: the
-    /// client got `false` for each.
+    /// Returns the records of all evaluations in their order. Includes the evaluations that
+    /// failed, because the client got `false` for each of them.
     fn all_records(&self, errors: Option<&EvaluationErrors>) -> Vec<Record> {
         let mut made = std::mem::take(&mut self.records().0).into_iter();
         let mut errors = errors.into_iter().flat_map(EvaluationErrors::iter).peekable();
@@ -240,18 +243,21 @@ impl Turn {
         }
     }
 
-    /// Whether the request may do more work. The last evaluation can take up to `budget`
-    /// by itself, so a request has twice that at most, and one mapping.
+    /// Returns whether the request may do more work. The last evaluation can still take up
+    /// to `budget` by itself, so a request takes at most twice the budget and one mapping.
     fn has_steps(&self) -> bool {
         self.steps_left.load(Relaxed) > 0
     }
 
-    /// Takes steps from what is left. The evaluations run one after the other.
+    /// Subtracts steps from the rest. No update is lost, because the evaluations run one
+    /// after the other.
     fn spend(&self, steps: u64) {
         self.steps_left.store(self.steps_left.load(Relaxed).saturating_sub(steps), Relaxed);
     }
 
-    /// Whether there's room in the response. A decision without a context always has.
+    /// Returns whether a decision fits in the rest of the response, and subtracts its size. A
+    /// decision without a context always fits, and isn't counted. A decision that can't be
+    /// serialized doesn't fit.
     fn fits(&self, decision: &Decision) -> bool {
         if decision.context.is_none() {
             return true;
@@ -269,7 +275,7 @@ fn indeterminate(code: XacmlCode, message: impl Into<Text>) -> Result<Outcome, E
 
 const UNLOGGED: &str = "the audit log can't take a record";
 
-/// The answer of the service if the audit log can't take the records.
+/// Returns the error of the service if the audit log can't take the records.
 fn unlogged() -> Answer {
     let error = json!({"code": ErrorCode::Unavailable.as_str(), "error": UNLOGGED});
     let mut answer = super::json(StatusCode::SERVICE_UNAVAILABLE, error.to_string());
@@ -277,7 +283,7 @@ fn unlogged() -> Answer {
     answer
 }
 
-/// The error of the service for an answer that a check of `/pdp` gives.
+/// Converts an answer of the checks that `/pdp` shares into an error of the service.
 fn refusal(answer: &Answer) -> Error {
     let (code, message) = match answer.status() {
         StatusCode::UNAUTHORIZED => return Error::unauthorized(),
@@ -294,7 +300,7 @@ fn refusal(answer: &Answer) -> Error {
 }
 
 impl Server {
-    /// Answers a request for one of the paths of `authzen`.
+    /// Answers a request to one of the paths of `authzen`.
     pub(super) async fn answer_authzen(
         self: Arc<Self>,
         authzen: &Authzen,
@@ -321,14 +327,15 @@ impl Server {
         }
         let mut service = authzen.service.clone();
         let Ok(answer) = service.call(Request::from_parts(parts, Full::new(bytes))).await;
-        // In one piece, so that hyper has it all and the service's own hold on it ends.
+        // Copies the body into one piece, so that hyper gets it all at once and the service
+        // releases its hold on the body.
         let mut answer = answer.map(|body| Full::new(body.to_bytes()));
         if let Some(turn) = accepted_turn {
             let records = turn.all_records(answer.extensions().get::<EvaluationErrors>());
             if self.events.hand_over(turn.id, &turn.asker, records).is_err() {
                 return unlogged();
             }
-            // An error for the whole request has no decision.
+            // An error for the whole request isn't a decision, so it gets no decision ID.
             if answer.status() == StatusCode::OK
                 && let Ok(id) = HeaderValue::from_str(&turn.id.to_string())
             {
@@ -336,14 +343,15 @@ impl Server {
             }
         }
         let headers = answer.headers_mut();
-        // As for the paths that ask nobody who they are.
+        // As on the paths of this server that don't authenticate clients.
         if closes {
             headers.insert(CONNECTION, HeaderValue::from_static("close"));
         }
         answer
     }
 
-    /// The steps of `/pdp` before a decision. The error is the answer of `/pdp`.
+    /// Runs the steps that `/pdp` takes before a decision. The error is the answer that
+    /// `/pdp` would give.
     async fn accept(
         self: Arc<Self>,
         peer: &Peer,

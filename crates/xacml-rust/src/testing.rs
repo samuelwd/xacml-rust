@@ -1,4 +1,5 @@
-//! What this repository's tests and fuzz targets share. No part of the API.
+//! Functions that this repository's tests and fuzz targets share. They aren't
+//! part of the API.
 
 use crate::xml::XACML;
 
@@ -9,7 +10,7 @@ pub(crate) use json::compare_requests;
 #[cfg(feature = "json")]
 pub use json::{compare_with_json, request_as_json};
 
-/// The names that XACML gives its own attributes.
+/// The names of XML attributes that XACML defines.
 const NAMES: [&str; 26] = [
     "AdviceId",
     "AppliesTo",
@@ -39,7 +40,7 @@ const NAMES: [&str; 26] = [
     "XPathCategory",
 ];
 
-/// Values that some of them may have.
+/// Values that are valid for some of these attributes.
 const VALUES: [&str; 12] = [
     "Permit",
     "Deny",
@@ -55,12 +56,17 @@ const VALUES: [&str; 12] = [
     "urn:oasis:names:tc:xacml:3.0:policy-combining-algorithm:permit-overrides",
 ];
 
-/// The document with one attribute more, before the others of one start tag:
-/// it has a name of XACML's, and a namespace. So the document must be refused
-/// or mean the same as before, or the namespace was passed over. `choice`
-/// chooses the tag, the name, the value and the namespace. Gives the name of
-/// the element too, and `None` for what this cannot change safely, such as a
-/// document with content, where any attribute has a meaning.
+/// Returns the local name of an element, and the document with one more
+/// attribute on that element. The new attribute has a name that XACML defines,
+/// but with a namespace prefix, and comes before the other attributes of the
+/// start tag.
+///
+/// A reader must refuse the changed document, or read it with the same meaning
+/// as before. Otherwise, the reader ignored the namespace.
+///
+/// `choice` selects the tag, the name, the value, and the namespace. Returns
+/// `None` if the document can't be changed safely, for example if it has
+/// content, where any attribute has a meaning.
 pub fn with_foreign_attribute(xml: &str, choice: u64) -> Option<(&str, String)> {
     let start = if xml.starts_with("<?xml ") { xml.find("?>")? + 2 } else { 0 };
     let mut tags = Vec::new();

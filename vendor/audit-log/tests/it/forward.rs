@@ -1,4 +1,5 @@
-//! Batches, attempts, refusals, and the spool, with a receiver in this process.
+//! Tests of batches, retries, refusals, and the spool, with a receiver in the same
+//! process.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -13,7 +14,7 @@ use serde_json::Value;
 
 use crate::common::{Folder, LONG, builder, event, records, wait};
 
-/// A receiver, and what it does with a batch.
+/// A receiver whose answers a test sets.
 #[derive(Clone)]
 pub struct Receiver(pub Arc<Mutex<State>>);
 
@@ -21,7 +22,8 @@ type Answer = Box<dyn FnMut(&[i64]) -> Delivery + Send>;
 
 pub struct State {
     answer: Answer,
-    /// The numbers of the events that it took, and the sizes of the batches.
+    /// The numbers of the events that the receiver took. `batches` has the size of each
+    /// request.
     taken: Vec<i64>,
     pub others: Vec<Value>,
     pub batches: Vec<usize>,
@@ -200,7 +202,7 @@ fn a_record_that_the_transport_forgets_is_sent_again() {
     let mut attempts = 0;
     let receiver = Receiver::new(move |numbers| {
         attempts += 1;
-        // It says nothing of the last two.
+        // The answer has no fate for the last two records.
         let of = |count: usize| Delivery::Each(vec![Fate::Taken; count]);
         if attempts == 1 {
             of(numbers.len() - 2)
@@ -227,7 +229,7 @@ fn what_is_sent_again_goes_before_the_rest() {
         let mut list = list.lock().unwrap();
         list.push(numbers.to_vec());
         match list.len() {
-            // The next request has half of them.
+            // The next request has half of the records.
             1 => Delivery::Refused,
             2 => {
                 let mut fates = vec![Fate::Taken; numbers.len()];
@@ -285,7 +287,7 @@ fn a_spool_keeps_records_through_an_outage_and_a_restart() {
     };
     let log = start(destination().on_full(OnFull::Stop));
     let logger = log.logger();
-    // A dead receiver stops nothing, as the records are safe.
+    // A dead receiver doesn't stop the application, because the records are safe.
     for number in 0..50 {
         logger.record_and_wait(event(number), LONG).unwrap();
     }
@@ -317,7 +319,7 @@ fn a_spool_keeps_records_through_an_outage_and_a_restart() {
         );
     }
 
-    // The second run takes 25 of them, and stops again.
+    // The second run delivers three batches, and then the receiver fails again.
     let mut left = 3;
     receiver.answers(move |_| {
         left -= 1;
@@ -338,7 +340,7 @@ fn a_spool_keeps_records_through_an_outage_and_a_restart() {
     let log = start(destination());
     assert_eq!(log.shutdown(LONG).spooled, 0);
     assert_eq!(receiver.taken(), all(0..60));
-    // Nothing is left but the last, empty segment.
+    // Only the last segment is left, and it's empty.
     let log = start(destination());
     wait("nothing", || log.status().destinations[0].waiting == 0);
     log.shutdown(LONG);
@@ -353,7 +355,8 @@ fn what_a_full_spool_drops_is_counted_once() {
     let log = start(receiver.destination().spool(spool));
     let count = 8000;
     give(&log, 0..count);
-    // At any moment an event is in one place. The records about the drops are a few more.
+    // At any moment, each event is in exactly one place. The drop reports are a few more
+    // records.
     let most = count as u64 + 5;
     let start = Instant::now();
     loop {
@@ -367,7 +370,7 @@ fn what_a_full_spool_drops_is_counted_once() {
         assert!(start.elapsed() < LONG, "{status:?}");
         std::thread::yield_now();
     }
-    // The record that tells of them is longer than what they leave free.
+    // The drop report is longer than the room that the dropped records leave.
     let left = log.shutdown(LONG);
     assert_eq!(left.records, 0);
     let sum = left.spooled + left.untold;
@@ -390,7 +393,8 @@ fn a_full_spool() {
     wait("drops", || log.status().destinations[0].dropped > 200);
     assert!(log.status().destinations[0].trouble.is_some());
     receiver.answers(|_| Delivery::Taken);
-    // At a shutdown a spool is left as it is while the receiver fails.
+    // A shutdown leaves the records in the spool while the receiver fails, so the test
+    // waits first.
     wait("the rest", || log.status().destinations[0].waiting == 0);
     let left = log.shutdown(LONG);
     assert_eq!((left.records, left.spooled, left.untold), (0, 0, 0));
@@ -415,7 +419,8 @@ fn a_full_spool() {
     );
     let logger = log.logger();
     let mut taken = 0;
-    // One that is late was taken. Once the spool is full, none is.
+    // An event for which `Late` is returned was accepted. Once the spool is full, no
+    // event is accepted.
     loop {
         let event = event(taken).detail("note", long());
         match logger.record_and_wait(event, Duration::from_millis(500)) {
@@ -456,20 +461,21 @@ fn damage_in_a_spool() {
         names.remove(at)
     };
     let lost = |log: &AuditLog| log.status().destinations[0].dropped;
-    // A crash in the middle of the last frame.
+    // A crash has cut the last frame.
     let bytes = fs::read(segment(0)).unwrap();
     fs::write(segment(0), &bytes[..bytes.len() - 20]).unwrap();
     let log = start(destination());
     assert_eq!(lost(&log), 1);
-    // The nine, and a record that says that one is lost.
+    // Nine records are left, and one reports the lost record.
     wait("the report", || log.status().destinations[0].waiting == 10);
     log.shutdown(LONG);
-    // It's told once.
+    // The loss is only reported once.
     let log = start(destination());
     assert_eq!((lost(&log), log.status().destinations[0].waiting), (0, 10));
     log.shutdown(LONG);
-    // A bit that changed in the fifth frame, in its text or in its length, which then
-    // leads past the end of the file. The ones after it are whole.
+    // A bit changed in the fifth frame, either in its text or in its length. The changed
+    // length leads past the end of the file, or is wrong by one byte. The frames after it
+    // are complete.
     let bytes = fs::read(segment(0)).unwrap();
     let starts: Vec<usize> = {
         let mut starts = vec![bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1];
@@ -514,7 +520,7 @@ fn damage_in_a_spool() {
     log.shutdown(LONG);
     receiver.0.lock().unwrap().taken.clear();
 
-    // Another format, another user of the folder, and a folder that others can write.
+    // A spool that is already in use, or that has another format, can't be opened.
     let log = start(destination());
     receiver.answers(|_| Delivery::Again(Trouble::Connect, None));
     assert!(matches!(
@@ -548,7 +554,7 @@ fn without_a_spool_a_dead_receiver_stops_the_application_if_wanted() {
     wait("the state", || logger.ready() == Err(Refused::Unwritable));
     receiver.answers(|_| Delivery::Refused);
     wait("the refusal", || logger.ready().is_ok());
-    // One that the receiver will never take isn't safe.
+    // A record that the receiver will never take isn't safe.
     assert_eq!(
         logger.record_and_wait(event(1), LONG),
         Err(Refused::Unwritable)
@@ -557,7 +563,7 @@ fn without_a_spool_a_dead_receiver_stops_the_application_if_wanted() {
     logger.record_and_wait(event(2), LONG).unwrap();
     log.shutdown(LONG);
     assert_eq!(receiver.taken(), [2]);
-    // Two were refused, and no file has them: the log says so itself.
+    // Two records were refused and aren't in any file, so the log reports them as lost.
     let state = receiver.0.lock().unwrap();
     let told = state
         .others
@@ -584,7 +590,7 @@ fn a_position_that_is_not_whole_loses_nothing() {
         receiver
             .destination()
             .batch(2, 1 << 20)
-            // So that each batch has two, however slowly they come.
+            // Each batch waits up to 30 seconds for its second record.
             .linger(LONG)
             .spool(Spool::new(&path))
     };
@@ -593,7 +599,7 @@ fn a_position_that_is_not_whole_loses_nothing() {
     wait("the first four", || receiver.taken().len() == 4);
     wait("the failure", || log.status().destinations[0].failing);
     assert_eq!(log.shutdown(LONG).spooled, 6);
-    // A power failure can leave a part of the file, or a digit that is another one.
+    // A power failure can leave a file that is incomplete or has a wrong digit.
     let position = fs::read_to_string(path.join("position")).unwrap();
     let digits = position.split(':').nth(1).unwrap().len();
     let at = position.find(':').unwrap() + digits;

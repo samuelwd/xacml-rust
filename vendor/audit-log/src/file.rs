@@ -1,4 +1,4 @@
-//! A log in a file: rotated, recovered after a crash, and chained if wanted.
+//! A log in a file: rotation, recovery after a crash, and the optional hash chain.
 
 use std::fs;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
@@ -19,13 +19,16 @@ use crate::{Event, time};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Sync {
-    /// Whenever the operating system wants to. A crash of the process loses
-    /// nothing that was written, a power failure up to about half a minute.
+    /// Only when the file is rotated or opened again after a problem, or the log shuts down.
+    /// Otherwise, the operating system decides when the data reaches the disk. A crash of the
+    /// process loses nothing that was written, but a power failure can lose about the last half
+    /// minute, or more on some systems.
     Never,
-    /// This long after a write, and up to 250 ms later.
+    /// This long after the first unsynced write. The time is checked after each batch, and every
+    /// 250 ms while no records arrive.
     Every(Duration),
     /// After each write, before [`Logger::record_and_wait`](crate::Logger::record_and_wait)
-    /// returns. Records that wait at the same time share one.
+    /// returns. Records that wait at the same time share one call.
     Always,
 }
 
@@ -56,8 +59,8 @@ pub struct LogFile {
 }
 
 impl LogFile {
-    /// A file at this path. Its folder must be there. The file is created with
-    /// mode 600, and so are the ones after a rotation.
+    /// Creates the settings for a file at this path. Its folder must exist. On Unix, the files that
+    /// the log creates get mode 600, and an existing file keeps its mode.
     pub fn new(path: impl Into<PathBuf>) -> Self {
         LogFile {
             path: path.into(),
@@ -71,49 +74,50 @@ impl LogFile {
         }
     }
 
-    /// Sets the bytes at which the file is rotated (100 MiB without it, at least
-    /// 64 KiB): it's renamed to `<path>.<UTC time>`, and a new one is begun. If the
-    /// clock was set back, the name has the time of the last rotated file, and a
-    /// number.
+    /// Sets the size in bytes at which the file is rotated (100 MiB by default, at least 64
+    /// KiB). The file is renamed to `<path>.<UTC time>`, and a new file is created. If the
+    /// clock was set back, the name has the time of the newest rotated file and a number.
     pub fn rotate_at(mut self, bytes: u64) -> Self {
         self.size = bytes.max(64 << 10);
         self
     }
 
-    /// Rotates the file at this age too, which goes on over a restart. An empty file isn't
+    /// Also rotates the file at this age. A restart doesn't reset the age. An empty file isn't
     /// rotated.
     pub fn rotate_after(mut self, age: Duration) -> Self {
         self.age = Some(age.max(Duration::from_secs(1)));
         self
     }
 
-    /// Deletes the oldest rotated files when there are more than this. Without it, none is
-    /// deleted. Whoever can cause many records can push older ones out of the kept files:
-    /// send the records elsewhere too, or collect the files before they go.
+    /// Deletes the oldest rotated files when there are more than this. By default, none is
+    /// deleted. A client that can cause many records can also cause older files to be deleted.
+    /// To prevent the loss, send the records to another destination too, or collect the files
+    /// before they're deleted.
     pub fn keep(mut self, files: usize) -> Self {
         self.keep = Some(files);
         self
     }
 
-    /// Sets when the disk is told to keep what was written (within a second
-    /// without it).
+    /// Sets when `fdatasync` is called ([`Sync::Every`] with one second by default).
     pub fn sync(mut self, sync: Sync) -> Self {
         self.sync = sync;
         self
     }
 
-    /// Adds a hash chain: each line has its number, the hash of the line before it,
-    /// and its own, so that [`verify`](crate::verify) finds a line that was changed,
-    /// removed, or added. It takes [`Format::Json`](crate::Format::Json).
+    /// Adds a hash chain: each line has its number, the hash of the line before it, and its own
+    /// hash, so that [`verify`](crate::verify) finds a line that was changed, removed, or
+    /// added. This needs [`Format::Json`](crate::Format::Json).
     pub fn chain(mut self) -> Self {
         self.chain = true;
         self
     }
 
-    /// Sets how often the checkpoint of a chained file is written as an event to every other
-    /// destination, so that the ones elsewhere keep it: after this many lines (10,000
-    /// without it), or this long after the last if there are new lines (ten minutes without
-    /// it). One is written at the start and at the shutdown too, whatever is set here.
+    /// Sets how often a checkpoint of the chained file is sent as an event to every other
+    /// destination, so that a copy of the checkpoint is kept elsewhere. A checkpoint is due
+    /// after this many lines (10,000 by default), or this long after the last checkpoint if
+    /// there's more than one new line (ten minutes by default). Whatever is set here, a checkpoint
+    /// is also sent at the start if the chain has lines, and at the shutdown if there are lines
+    /// after the last checkpoint.
     pub fn checkpoints(mut self, lines: u64, every: Duration) -> Self {
         self.checkpoint_lines = lines.max(1);
         self.checkpoint_every = every;
@@ -129,21 +133,20 @@ impl LogFile {
     }
 }
 
-/// What went wrong with a file, to be told in a record.
+/// What was found wrong with a file, for an `audit_log.file.recover` record.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Recovery {
-    /// Bytes of an unfinished last line, moved to a file of their own.
+    /// Bytes of an unfinished last line, which were moved to a separate file.
     pub cut: u64,
-    /// Lines that the chain had and that aren't there.
+    /// Lines that the chain had, according to `.head`, and that are missing in the file.
     pub missing: u64,
-    /// Bytes that somebody removed from the file, or with it.
+    /// Bytes that were removed from the file, or were in a file that was deleted.
     pub removed: u64,
-    /// Bytes of a file that somebody moved away.
+    /// Bytes of a file that was moved away.
     pub moved: u64,
-    /// The last line isn't the one that was written last, although it has its number.
+    /// Whether the last line has the number in `.head` but a different hash.
     pub changed: bool,
-    /// Lines that are in the file, but that the disk failed to keep: a power failure
-    /// may lose them.
+    /// Lines that are in the file although `fdatasync` failed. A power failure can lose them.
     pub unsynced: u64,
 }
 
@@ -162,33 +165,35 @@ impl Recovery {
 
 pub(crate) struct FileSink {
     settings: LogFile,
-    /// `None` after an error, until it can be opened again.
+    /// The open file. `None` after an error, until the file can be opened again.
     file: Option<DiskFile>,
     head: Option<DiskFile>,
     _lock: disk::Lock,
-    /// Where the last whole line ends.
+    /// The length of the file up to the end of the last whole line.
     len: u64,
-    /// Bytes after it: the beginning of the next line, from a write that was cut short
-    /// and couldn't be taken back. The next write goes on after them.
+    /// Bytes after `len`: the start of the next line, from a write that was cut short and
+    /// couldn't be undone. The next write continues after them.
     begun: usize,
     opened: Instant,
     age: Duration,
-    /// The state of the chain after the last whole line.
+    /// The state of the hash chain after the last whole line.
     chain: Checkpoint,
     recovery: Recovery,
     checked: Instant,
-    /// Lines that the disk wasn't told to keep yet, and since when there are some.
+    /// The time of the first write since the last `fdatasync`, and the number of lines written
+    /// since then. The number is 0 if a failed `fdatasync` has already counted them as unsafe.
     unsynced: Option<(Instant, u64)>,
     rotation_failed: Option<Instant>,
-    /// The line of the last checkpoint, and when it was made. `None` before the first one,
-    /// and once the file was moved, so that the others soon have what was in it.
+    /// The number of the line of the last checkpoint, and when the checkpoint was made. `None`
+    /// before the first checkpoint, and after the file was moved away, so that a new checkpoint
+    /// is sent soon.
     checkpointed: Option<(u64, Instant)>,
     buffer: Vec<u8>,
-    /// Where each line in the buffer ends.
+    /// The end of each line in the buffer.
     ends: Vec<usize>,
 }
 
-/// How long the name of the file is taken for right before it's looked at again.
+/// How long a check that the path still names the open file stays valid.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 const WRITE_AT_ONCE: usize = 256 << 10;
 
@@ -227,8 +232,8 @@ impl FileSink {
         Ok(sink)
     }
 
-    /// Where the chain goes on: after the last line, or after the one in `.head` if
-    /// lines are missing at the end.
+    /// Returns the line after which the hash chain continues: the last line, or the one in
+    /// `.head` if lines are missing at the end.
     fn last_link(&mut self, file: &mut DiskFile) -> io::Result<Checkpoint> {
         let head = self.read_head();
         let broken = |problem: Problem| {
@@ -237,8 +242,9 @@ impl FileSink {
         };
         let tail = match last_line(file, self.len)? {
             Some(line) => Some(Checkpoint::from(chain::read(&line)?.map_err(broken)?)),
-            // Nothing was written since the rotation, and `.head` may be older than the
-            // last line before it if the power failed.
+            // The file is empty, for example after a rotation, so the last line is in the
+            // newest rotated file. `.head` alone isn't enough, because it can be older than
+            // that line after a power failure.
             None => match last_rotated(&self.settings.path)? {
                 Some(Ok(link)) => Some(link.into()),
                 Some(Err(Problem::NoChain)) | None => None,
@@ -266,7 +272,7 @@ impl FileSink {
         Ok(last)
     }
 
-    /// Opens the file, and moves an unfinished last line out of it.
+    /// Opens the file, and moves an unfinished last line to a separate file.
     fn open_file(&mut self) -> io::Result<DiskFile> {
         let path = &self.settings.path;
         let mut file = disk::open(path, true)?;
@@ -282,7 +288,8 @@ impl FileSink {
                 .and_then(|_| kept.sync())
                 .and_then(|()| file.cut_to(good));
             if let Err(error) = moved {
-                // It's still in the file, and would be copied at each attempt.
+                // The unfinished line is still in the file. Without the removal, each attempt
+                // would leave another copy.
                 let _ = fs::remove_file(name);
                 return Err(error);
             }
@@ -299,7 +306,8 @@ impl FileSink {
         Ok(file)
     }
 
-    /// The checkpoint beside the file: a line of a fixed length, written in place.
+    /// Reads the checkpoint in `.head`. It's a single line of fixed length that is overwritten
+    /// in place.
     fn read_head(&mut self) -> Option<Checkpoint> {
         let head = self.head.as_mut()?;
         let mut text = String::new();
@@ -311,15 +319,17 @@ impl FileSink {
     fn write_head(&mut self) {
         if let Some(head) = &mut self.head {
             let line = format!("{:020}:{}\n", self.chain.sequence, self.chain.hash);
-            // Without it, only lines that are missing at the next start go unseen.
+            // Errors are ignored. An old `.head` only means that missing lines or a changed last
+            // line may not be detected at the next start.
             let _ = head
                 .seek(SeekFrom::Start(0))
                 .and_then(|_| head.write_all(line.as_bytes()));
         }
     }
 
-    /// Makes sure that the file is the one that was written last, and opens it again
-    /// if it was lost, moved, removed, or changed by somebody else.
+    /// Checks that the file has the expected length and, at most once a second, that the path still
+    /// names the file. If the file was moved, removed, or changed in length, opens the path again,
+    /// and notes moved and lost bytes in `recovery`.
     fn look(&mut self) -> io::Result<()> {
         if let Some(file) = &self.file {
             let look = self.checked.elapsed() >= LOOK_AGAIN;
@@ -350,8 +360,8 @@ impl FileSink {
         Ok(())
     }
 
-    /// Has the disk keep what was written. If it can't, that's told once, and tried
-    /// again.
+    /// Calls `fdatasync` for the written lines. If it fails, counts them once in
+    /// `recovery.unsynced`, and the next call tries again.
     fn sync_now(&mut self) -> io::Result<()> {
         if let (Some((_, lines)), Some(file)) = (&mut self.unsynced, &self.file) {
             file.sync()
@@ -361,9 +371,9 @@ impl FileSink {
         Ok(())
     }
 
-    /// Whether the file is rotated before `more` bytes are written to it. `begun` says
-    /// that some of them already belong to this file. One that couldn't be moved is left
-    /// alone for a minute.
+    /// Returns whether the file must be rotated before `more` bytes are written to it. `begun`
+    /// says that some of those bytes already belong to this file. After a failed rotation,
+    /// waits a minute before the next attempt.
     fn is_due(&self, begun: bool, more: u64) -> bool {
         let old = || {
             self.settings
@@ -380,14 +390,15 @@ impl FileSink {
             && !failed()
     }
 
-    /// Rotates the file. If that fails, the log goes on in the same file.
+    /// Rotates the file. If the file can't be renamed, the log continues in it.
     fn rotate(&mut self) -> io::Result<()> {
         if self.sync_now().is_err() {
-            // Told already. No later attempt can bring it back.
+            // `sync_now` has already counted these lines. A later `fdatasync` can't save them.
             self.unsynced = None;
         }
         let head = self.head.as_ref().map_or(Ok(()), DiskFile::sync);
-        // The name is taken first: a rename would replace a file that has it.
+        // Reserves the name by creating an empty file, because a rename would silently replace
+        // an existing file.
         let moved = head
             .and_then(|()| take_name(&self.settings.path))
             .and_then(|name| {
@@ -417,7 +428,7 @@ impl FileSink {
         }
     }
 
-    /// Writes the first of these records, as many as go into this file at once.
+    /// Writes the first of these records, as many as fit into the current file and one write.
     fn write_some(&mut self, items: &[Item], done: &mut Done) -> io::Result<()> {
         self.look()?;
         self.buffer.clear();
@@ -429,8 +440,8 @@ impl FileSink {
             if self.settings.chain {
                 hashed = chain::append(&mut self.buffer, &item.bytes, &mut chain);
                 if hashed.is_err() {
-                    // No line goes out without its hash. This one comes again, and the ones
-                    // before it are written.
+                    // No line is written without its hash. The lines before this record are
+                    // still written, and the caller retries from this record.
                     break;
                 }
             } else {
@@ -439,11 +450,11 @@ impl FileSink {
             }
             if self.is_due(start > 0, self.buffer.len() as u64) {
                 if start > 0 {
-                    // This line goes into the next file, whole.
+                    // The current line goes into the next file as a whole.
                     self.buffer.truncate(start);
                     break;
                 }
-                // The log goes on in the old file if it can't be moved.
+                // If the file can't be moved, the log continues in it.
                 let _ = self.rotate();
                 if self.file.is_none() {
                     self.look()?;
@@ -468,13 +479,14 @@ impl FileSink {
         written.and_then(|()| Ok(hashed?))
     }
 
-    /// How many lines were written since then.
+    /// Returns how many lines of the buffer were written since `before`.
     fn unsettled(&self, before: &(u64, Checkpoint)) -> usize {
         self.ends
             .partition_point(|end| before.0 + *end as u64 <= self.len)
     }
 
-    /// Writes the lines in the buffer. After an error the whole ones stay, and count.
+    /// Writes the lines in the buffer. After an error, the lines that were written completely
+    /// stay and count as written.
     fn write_buffer(&mut self) -> io::Result<()> {
         let Some(file) = &mut self.file else {
             return Err(io::ErrorKind::NotFound.into());
@@ -484,8 +496,9 @@ impl FileSink {
         let written = begun + written;
         let whole = self.ends.partition_point(|end| *end <= written);
         let end = whole.checked_sub(1).map_or(0, |last| self.ends[last]);
-        // Takes a part of a line back, so that nobody reads one. On a full disk this works
-        // too. Where it doesn't, as in a file that can only grow, the rest follows later.
+        // Removes the written part of a line, so that nobody reads an incomplete line. This
+        // also works on a full disk. If it fails, for example in an append-only file, the next
+        // write adds the rest of the line.
         if written > end && file.cut_to(self.len + end as u64).is_err() {
             self.begun = written - end;
         }
@@ -495,7 +508,8 @@ impl FileSink {
         self.len += end as u64;
         if self.settings.chain {
             let start = whole.checked_sub(2).map_or(0, |last| self.ends[last]);
-            // Its hash isn't made again: the line is in the file, whatever comes.
+            // `appended` reads the hash from the line and computes nothing. The line is already
+            // in the file, so a failing FIPS module must not cause an error here.
             let last = chain::appended(self.buffer[start..end].trim_ascii_end());
             self.chain = last.ok_or(io::ErrorKind::InvalidData)?.into();
             self.write_head();
@@ -504,9 +518,10 @@ impl FileSink {
         result
     }
 
-    /// With [`Sync::Always`], lines are safe once the disk has them. If it fails to
-    /// keep them, they're taken back to be written again: another `fdatasync` could
-    /// succeed without them.
+    /// Calls `fdatasync` for [`Sync::Always`], and counts the lines as safe if it succeeds. If it
+    /// fails, removes the lines from the file so that the caller writes them again. A second
+    /// `fdatasync` could succeed without having written them. Lines that can't be removed count as
+    /// unsafe.
     fn keep(&mut self, before: (u64, Checkpoint), lines: usize, done: &mut Done) -> io::Result<()> {
         let Some(file) = &self.file else {
             return Err(io::ErrorKind::NotFound.into());
@@ -521,7 +536,8 @@ impl FileSink {
             self.write_head();
             self.unsynced = None;
         } else {
-            // They have to stay. Nobody is told that they are safe.
+            // The lines can't be removed, so they stay in the file and are reported as not
+            // safe.
             self.recovery.unsynced += lines as u64;
             self.unsynced = Some((Instant::now(), 0));
             done.unsafe_ += lines;
@@ -530,9 +546,9 @@ impl FileSink {
     }
 }
 
-/// Creates the file that the log is moved over. Its name comes after those of the
-/// other rotated files, also if the clock was set back since: then it has the time
-/// of the last one, and a number.
+/// Creates an empty file under the name that the log is renamed to. The name sorts after those
+/// of the other rotated files. If the clock was set back since the last rotation, the name has
+/// the time of the newest rotated file and a number.
 fn take_name(path: &Path) -> io::Result<PathBuf> {
     let (mut stamp, mut number) = (time::compact(SystemTime::now()), 0);
     if let Some(((last, last_number), _)) = rotated(path).pop()
@@ -554,7 +570,8 @@ fn take_name(path: &Path) -> io::Result<PathBuf> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-/// The last line of the rotated files that has something to say.
+/// Returns the `chain` member of the last line in the newest rotated file that can be read and
+/// has a line, or the problem with that line.
 fn last_rotated(path: &Path) -> Result<Option<Result<chain::Link, Problem>>, Unready> {
     let last = rotated(path).iter().rev().find_map(|(_, path)| {
         let mut file = disk::open_to_read(path).ok()?;
@@ -565,7 +582,7 @@ fn last_rotated(path: &Path) -> Result<Option<Result<chain::Link, Problem>>, Unr
     last.transpose()
 }
 
-/// The files that a log was rotated into, the oldest first.
+/// Returns the files that a log was rotated into, the oldest first.
 ///
 /// ```no_run
 /// # use audit_log::{rotated_files, verify};
@@ -582,7 +599,7 @@ pub fn rotated_files(path: impl AsRef<Path>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The time and the number in the name of each, and its path.
+/// The time and the number in the name of a rotated file, and its path.
 type Rotated = ((String, u32), PathBuf);
 
 fn rotated(path: &Path) -> Vec<Rotated> {
@@ -662,8 +679,9 @@ impl Sink for FileSink {
         let due = match self.checkpointed {
             Some((since, at)) => {
                 new(since) >= self.settings.checkpoint_lines
-                    // One line isn't worth another checkpoint: it may be that of a checkpoint
-                    // of another file, which gets this one's.
+                    // The time alone doesn't cause a checkpoint for a single new line. That line
+                    // can be the checkpoint of another chained file, and two such files would
+                    // otherwise send each other checkpoints forever.
                     || (new(since) > 1 && at.elapsed() >= self.settings.checkpoint_every)
             }
             None if self.chain.sequence > 0 => true,
@@ -688,7 +706,7 @@ impl Sink for FileSink {
     }
 }
 
-/// Where the last line break ends. What follows it was cut short.
+/// Returns the position after the last line break. The bytes after it are an unfinished line.
 fn end_of_lines(file: &mut DiskFile, len: u64) -> io::Result<u64> {
     let mut block = [0; 4096];
     let mut end = len;
@@ -711,7 +729,7 @@ fn end_of_lines(file: &mut DiskFile, len: u64) -> io::Result<u64> {
     Ok(0)
 }
 
-/// The last line, without its break.
+/// Returns the last line without its line break, or `None` if the file is empty.
 fn last_line(file: &mut DiskFile, len: u64) -> io::Result<Option<Vec<u8>>> {
     if len == 0 {
         return Ok(None);
@@ -730,8 +748,8 @@ fn last_line(file: &mut DiskFile, len: u64) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(line))
 }
 
-/// The time of the first record, from which the age is counted after a restart. Other
-/// formats than JSON don't show it at a known place.
+/// Returns the time of the first record, from which the file's age is computed after a restart.
+/// Returns `None` if the first 512 bytes have no JSON member `time`, as in most other formats.
 fn began(file: &mut DiskFile) -> Option<SystemTime> {
     const BEFORE: &str = "\"time\":\"";
     let mut start = [0; 512];

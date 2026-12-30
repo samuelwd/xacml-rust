@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 
 use crate::common::{Gate, LONG};
 
-/// Lines of every kind of event, with everything in them.
+/// Returns the lines of a decision, of an event of the test's own type, and of several
+/// events of a decision server, with most of the data that an event can have. The last
+/// line is a start event without such data.
 fn lines() -> Vec<String> {
     let made = EventType::new("test.thing.make", "Thing made")
         .category(Category::Create)
@@ -102,7 +104,8 @@ fn the_specification_of_ecs_loggers() {
                 "{name} is nested"
             );
             if let Some(index) = field["index"].as_u64() {
-                // The order of the fields, for people who read the line.
+                // The specification sets the order of these fields, so that people can
+                // read the line.
                 let place = |name: &str| line.find(&format!("\"{name}\":")).unwrap();
                 let before = ["@timestamp", "log.level", "message"][..index as usize].iter();
                 assert!(
@@ -132,7 +135,7 @@ fn the_specification_of_ecs_loggers() {
     }
 }
 
-/// Walks to the fields of a document, and gives each to a function.
+/// Calls a function with the name and the value of each field in a document.
 fn each(prefix: &str, value: &Value, known: &Value, check: &mut impl FnMut(&str, &Value)) {
     let Some(members) = value
         .as_object()
@@ -158,7 +161,7 @@ fn every_field_is_one_of_ecs_with_its_type() {
     for line in lines() {
         let record = serde_json::from_str(&line).unwrap();
         each("", &record, &known, &mut |name, value| {
-            // Under a name of this crate's own, as ECS wants it for what it doesn't have.
+            // Data without an ECS field is under a custom name, as ECS recommends.
             if name.starts_with("audit_log.") {
                 return;
             }

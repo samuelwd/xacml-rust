@@ -1,10 +1,10 @@
 #!/bin/bash
 # Starts real receivers in containers, runs a command with their addresses in
-# variables, and removes them again:
+# environment variables, and removes the containers again:
 #
 #     bash tests/live/run.sh cargo test --features cef,decision,ecs,elasticsearch,leef,ocsf,otlp,splunk,syslog-tls --test live -- --ignored
 #
-# Every container listens on this machine alone. Needs Docker, curl, and openssl.
+# The containers can only be reached from this machine. Needs Docker, curl, and openssl.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 name=audit-log-live-$$
@@ -20,7 +20,8 @@ finish() {
 }
 trap finish EXIT
 
-# start <name> <port> <memory> <arguments of docker run>...: prints nothing, sets `port`.
+# start <name> <port> <memory> <docker run arguments>...: starts a container, prints nothing, and
+# sets `port` to the port on this machine.
 start() {
   local one=$name-$1 inside=$2 memory=$3
   shift 3
@@ -54,7 +55,8 @@ openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" \
 openssl x509 -req -days 2 -in "$folder/server.csr" -CA "$folder/ca.pem" -CAkey "$folder/ca.key" -CAcreateserial \
   -extfile <(printf 'subjectAltName=DNS:localhost') -out "$folder/server.pem" 2> /dev/null
 cp "$here/rsyslog.conf" "$here/syslog-ng.conf" "$here/collector.yaml" "$folder"
-# The receivers run as other users, and the keys are made for this run alone.
+# The receivers run as other users, and must be able to read these files. The keys are only used for
+# this run.
 chmod 777 "$folder"
 chmod 644 "$folder"/*
 
@@ -73,7 +75,8 @@ export AUDIT_LOG_SYSLOG_NG=localhost:$port
 export AUDIT_LOG_FOLDER=$folder
 
 ready Elasticsearch curl -fsS "$AUDIT_LOG_ELASTICSEARCH/_cluster/health?wait_for_status=yellow"
-# It installs its own templates after its start, and without them an address is a text.
+# Elasticsearch installs its own templates after it starts. Without them, an address is indexed as
+# text.
 ready "Elasticsearch's template for logs" curl -fsS "$AUDIT_LOG_ELASTICSEARCH/_index_template/logs"
 ready "the OCSF server" curl -fsS "$AUDIT_LOG_OCSF/api/version"
 ready "the Collector" curl -sS "$AUDIT_LOG_COLLECTOR/"

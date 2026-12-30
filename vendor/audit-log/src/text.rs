@@ -1,10 +1,11 @@
-//! Text that a record holds without copying it where it needn't.
+//! Text in a record, without a copy where none is needed.
 
 use std::fmt;
 use std::sync::Arc;
 
 /// A string in a record: a `&'static str`, an [`Arc<str>`] that many records
-/// share, or an owned `Box<str>`. Only the last allocates for each record.
+/// share, or an owned `Box<str>`. Only the owned form allocates memory for each
+/// record.
 #[derive(Clone)]
 pub struct Text(Kind);
 
@@ -33,7 +34,8 @@ impl Text {
         Text(Kind::Owned(String::from_utf8_lossy(bytes).into()))
     }
 
-    /// The same, so that a copy of it needs no memory of its own.
+    /// Converts an owned text to a shared one, so that a clone allocates no
+    /// memory.
     pub(crate) fn shared(self) -> Self {
         match self.0 {
             Kind::Owned(text) => Text(Kind::Shared(text.into())),
@@ -79,7 +81,8 @@ impl PartialEq for Text {
 impl Eq for Text {}
 
 impl fmt::Debug for Text {
-    /// The length alone: the text hasn't been through the privacy settings.
+    /// Shows only the length, because the privacy settings haven't been applied
+    /// to the text.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Text({} bytes)", self.len())
     }

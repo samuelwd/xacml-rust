@@ -6,7 +6,7 @@ use audit_log::{AuditLog, Checkpoint, Destination, LogFile, Problem, VerifyError
 
 use crate::common::{Folder, LONG, builder, chained, event, records, wait};
 
-/// A file with ten lines, the lines, and the checkpoint after the last.
+/// Returns a file with ten lines, the lines, and the checkpoint after the last line.
 fn ten() -> (Folder, PathBuf, Vec<String>, Checkpoint) {
     let folder = Folder::new();
     let path = folder.path("audit.log");
@@ -23,7 +23,8 @@ fn ten() -> (Folder, PathBuf, Vec<String>, Checkpoint) {
     (folder, path, lines, kept)
 }
 
-/// The line and the problem that a changed file has.
+/// Writes changed lines to the file, and returns the line and the problem that `verify`
+/// finds.
 fn broken(path: &PathBuf, lines: &[String]) -> (u64, Problem) {
     fs::write(
         path,
@@ -47,7 +48,8 @@ fn broken(path: &PathBuf, lines: &[String]) -> (u64, Problem) {
     }
 }
 
-/// Makes the chain anew from a line on, as a forger can who has the whole file.
+/// Computes the chain again from a line on, as a forger with access to the whole file
+/// could.
 fn forge(lines: &mut [String], from: usize) {
     use sha2::Digest as _;
     let mut previous = (from > 0).then(|| hash(&lines[from - 1]));
@@ -124,7 +126,7 @@ fn every_change_is_found_at_its_line() {
     empty.insert(4, String::new());
     assert_eq!(broken(&path, &empty), (5, Problem::NoChain));
 
-    // One line with a hash made anew: the next one gives it away.
+    // The hash of one line was computed again, so the next line no longer fits.
     let mut forged = lines.clone();
     forged[4] = forged[4].replace("\"number\":5", "\"number\":6");
     let after = forged.split_off(5);
@@ -211,7 +213,8 @@ fn what_only_a_checkpoint_shows() {
         "{error}"
     );
 
-    // A checkpoint in the middle, and one from before the first file.
+    // The file starts at line 6. Its first line can confirm the checkpoint for line 5,
+    // but the checkpoint for line 2 is too early.
     write(&lines[5..]);
     let after = |line: usize| {
         format!("{line}:{}", hash(&lines[line - 1]))
@@ -266,7 +269,7 @@ fn a_tail_that_was_cut_is_told_at_the_next_start() {
     assert_eq!(last["type"], "audit_log.file.recover");
     assert_eq!(last["details"]["missing_records"], 3);
     assert_eq!(last["chain"]["seq"], 11);
-    // And the gap stays to be seen.
+    // The gap in the chain can still be found.
     assert!(matches!(
         verify(&[&path], &[]),
         Err(VerifyError::Broken { line: 8, .. })
@@ -332,7 +335,8 @@ fn only_its_own_format_is_chained() {
     ));
 }
 
-/// A chained file and another destination that keeps its checkpoints.
+/// Starts a log with a chained file and another destination, which gets the file's
+/// checkpoints.
 fn witnessed(path: &Path, other: &Path, file: impl Fn(LogFile) -> LogFile) -> AuditLog {
     builder()
         .to(Destination::file(file(LogFile::new(path).chain())))
@@ -341,7 +345,7 @@ fn witnessed(path: &Path, other: &Path, file: impl Fn(LogFile) -> LogFile) -> Au
         .unwrap()
 }
 
-/// The checkpoints that a destination was told of.
+/// Returns the checkpoints in the records of a file.
 fn told(path: &Path) -> Vec<Checkpoint> {
     let checkpoint = |record: &serde_json::Value| {
         let details = &record["details"];
@@ -369,14 +373,15 @@ fn a_short_run_leaves_checkpoints_too() {
     let first = run();
     assert_eq!(told(&other), std::slice::from_ref(&first));
     let second = run();
-    // One of what was found, and one of what was left.
+    // The second run records the end of the chain that it found, and the end that it
+    // left.
     let kept = told(&other);
     assert_eq!(kept, [first.clone(), first, second]);
-    // The file itself has none of its own.
+    // The file doesn't contain its own checkpoints.
     assert_eq!(told(&path), []);
     assert_eq!(verify(&[&path], &kept).unwrap().unwrap().checkpoints, 3);
 
-    // The end is removed, and what is beside it made to fit.
+    // The end of the file is removed, and `.head` is changed to match.
     let text = fs::read_to_string(&path).unwrap();
     let lines: Vec<_> = text.lines().take(70).collect();
     fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
@@ -418,7 +423,7 @@ fn two_chained_files_do_not_tell_each_other_for_ever() {
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(sent(&log), before);
     let left = log.shutdown(LONG).checkpoints;
-    // The first one ends first, and the second one has its end.
+    // The first file is closed first, so the second one gets its last checkpoint.
     let first = told(&folder.path("b")).pop().unwrap();
     assert_eq!(first, left[0].checkpoint);
     assert!(!told(&folder.path("a")).is_empty());
@@ -430,7 +435,7 @@ fn a_file_that_cannot_be_written_leaves_time_to_the_receivers() {
     use crate::forward::{Receiver, give};
     let folder = Folder::new();
     let receiver = Receiver::new(|_| audit_log::Delivery::Taken);
-    // The batch waits for more until the log ends.
+    // The batch isn't full, so it's only sent when the log ends.
     let log = builder()
         .to(Destination::file(
             LogFile::new(folder.path("audit.log")).chain(),
@@ -440,13 +445,13 @@ fn a_file_that_cannot_be_written_leaves_time_to_the_receivers() {
         .unwrap();
     give(&log, 1..2);
     wait("the line", || log.status().destinations[0].sent == 1);
-    // The folder is gone, and so is every attempt to write.
+    // Without the folder, every attempt to write fails.
     drop(folder);
     std::thread::sleep(Duration::from_millis(1100));
     give(&log, 2..3);
     wait("the failure", || log.status().destinations[0].failing);
     let left = log.shutdown(Duration::from_millis(600));
-    // They're lost in the file alone.
+    // The records are only lost in the file.
     assert_eq!(receiver.taken(), [1, 2]);
     assert!(left.records >= 1, "{left:?}");
 }
@@ -482,7 +487,8 @@ fn the_highest_number_ends_a_chain() {
     };
     assert_eq!(broken(&path, &lines[..3]), (2, problem));
 
-    // The writer doesn't go on after it, whether the file or what is beside it has it.
+    // The writer refuses to continue after the highest number, whether the file or
+    // `.head` has it.
     let start = || {
         let log = builder().to(Destination::file(LogFile::new(&path).chain()));
         log.start().unwrap_err().to_string()
@@ -512,7 +518,7 @@ fn a_pipe_does_not_hold_up_a_verification() {
         matches!(&error, VerifyError::Io(file, _) if *file == pipe),
         "{error}"
     );
-    // A symbolic link that the reader names is their own.
+    // A symbolic link is followed if the caller names it.
     std::os::unix::fs::symlink(&path, folder.path("link")).unwrap();
     assert!(verify(&[folder.path("link")], &[]).is_ok());
 }
@@ -560,8 +566,8 @@ fn a_file_moved_just_before_the_shutdown_is_told_or_counted() {
         fs::rename(&path, folder.path("elsewhere")).unwrap();
         log.logger().record(event(3)).unwrap();
         let left = log.shutdown(LONG);
-        // It either wrote to the file that was moved, or told of a new one, or counts the
-        // record that would have told of it.
+        // The log wrote to the moved file, or reported that it began a new one, or counts
+        // the report as lost.
         let Ok(text) = fs::read_to_string(&path) else {
             return true;
         };

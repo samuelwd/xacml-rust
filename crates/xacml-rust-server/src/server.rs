@@ -1,5 +1,5 @@
-//! What the listeners share: the policies in use, the threads for decisions,
-//! and the answer to each HTTP request.
+//! The state that the listeners share, and the answer to each HTTP request. The state includes
+//! the policies in use and the turns for the decision threads.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -30,17 +30,18 @@ pub(crate) mod authzen;
 
 use authzen::Authzen;
 
-/// Which of the two listeners a connection is from.
+/// The listener that a connection belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
     Decisions,
     Admin,
 }
 
-/// The other end of a connection.
+/// The client of a connection.
 pub(crate) struct Peer {
     pub side: Side,
-    /// What its certificate says, if it has shown one.
+    /// The client's identity, certificate validity period, and CA version from the TLS handshake,
+    /// if the client supplied a certificate.
     pub certificate: Option<Certified>,
     /// `None` for a Unix socket.
     pub address: Option<SocketAddr>,
@@ -52,34 +53,35 @@ pub(crate) struct Server {
     pub events: Events,
     pub is_stopping: AtomicBool,
     pub files: Files,
-    /// Of each part that the settings have.
+    /// The loads of each part that the settings configure.
     pub loads: Vec<Arc<Loads>>,
     hosts: [Hosts; 2],
-    /// Held by a request to reload, so there's one at a time.
+    /// Locked by a request to reload, so that only one runs at a time.
     reloading: Arc<tokio::sync::Mutex<()>>,
-    /// The requests that are evaluated or wait for a thread.
+    /// The requests that are being evaluated or wait for a thread.
     turns: Arc<Turns<Who>>,
-    /// At most so many of these for a client that is authenticated.
+    /// The maximum number of these requests for one authenticated client.
     most_of_client: usize,
     /// The AuthZEN API, if the settings turn it on.
     authzen: Option<Authzen>,
 }
 
-/// What came of a reload.
+/// The result of a reload.
 pub(crate) struct Reloaded {
     pub is_complete: bool,
-    /// A line for each part.
+    /// One line for each part.
     pub text: String,
 }
 
-/// Clients have the threads in turn: those without a name by their address.
+/// The key by which clients take turns: the authenticated client, or the address if there is
+/// none.
 type Who = (Option<Client>, Option<IpAddr>);
 
 fn who(client: Option<&Client>, address: Option<IpAddr>) -> Who {
     (client.cloned(), address.filter(|_| client.is_none()))
 }
 
-/// Names a decision to the client and in the log.
+/// The header with the ID of the decision, which also appears in the logs.
 const DECISION_ID: HeaderName = HeaderName::from_static("decision-id");
 
 type Answer = Response<Full<Bytes>>;
@@ -88,34 +90,36 @@ fn answer(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>
     let mut answer = Response::new(Full::new(body.into()));
     *answer.status_mut() = status;
     answer.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-    // REST Profile, section 2.2.2. A decision holds for its moment alone.
+    // Required by the REST Profile, section 2.2.2. A decision is only valid at the moment it's
+    // made.
     answer.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     answer
 }
 
-/// An answer without a decision.
+/// Returns an answer without a decision.
 fn error(status: StatusCode, text: &'static str) -> Answer {
     answer(status, "text/plain; charset=utf-8", text)
 }
 
-/// An answer to a request whose body isn't read, which ends the connection.
+/// Returns an answer to a request whose body isn't read. The connection must therefore close.
 fn refused(status: StatusCode, text: &'static str) -> Answer {
     let mut answer = error(status, text);
     answer.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
     answer
 }
 
-/// An answer to a request that may well be sent again.
+/// Returns an answer that tells the client to try again.
 fn unavailable(text: &'static str) -> Answer {
     let mut answer = error(StatusCode::SERVICE_UNAVAILABLE, text);
     answer.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("1"));
     answer
 }
 
-/// The settings want no decision without a record.
+/// Returns the answer if the audit log can't take a record and the settings require one for every
+/// decision.
 fn unlogged(why: Unlogged) -> Answer {
     let mut answer = unavailable("The audit log can't take a record. No decision was made.\n");
-    // For AuthZEN, which has errors of its own.
+    // Lets the AuthZEN API recognize this case and return its own error.
     answer.extensions_mut().insert(why);
     answer
 }
@@ -131,14 +135,14 @@ fn wrong_method(allowed: &'static str) -> Answer {
 }
 
 impl Asker {
-    /// Before it's known who it is.
+    /// The data of a request before its client is authenticated.
     fn of(headers: &HeaderMap, peer: &Peer) -> Self {
         Asker { client: None, address: peer.address, trace: Trace::of(headers) }
     }
 }
 
 impl Server {
-    /// The error is of the settings.
+    /// Returns an error if the settings are invalid.
     pub fn new(config: Config, files: Files, audit: Option<Audit>) -> Result<Self, String> {
         Ok(Server {
             authzen: Authzen::new(&config)?,
@@ -154,7 +158,7 @@ impl Server {
         })
     }
 
-    /// Loads everything again, all parts at once. What fails stays as it was.
+    /// Loads all parts again, in parallel. A part that fails keeps its previous content.
     pub async fn reload(self: Arc<Self>) -> Reloaded {
         let all: Vec<_> =
             self.loads.iter().map(|loads| tokio::spawn(Arc::clone(&self).load(Arc::clone(loads)))).collect();
@@ -171,7 +175,7 @@ impl Server {
         reloaded
     }
 
-    /// Loads one part again, and reports how that went.
+    /// Loads one part again, and reports the result.
     pub async fn load(self: Arc<Self>, loads: Arc<Loads>) -> Result<Loaded, Failure> {
         let (part, server) = (loads.part, Arc::clone(&self));
         let load = move || server.files.reload(part, &server.config);
@@ -184,7 +188,7 @@ impl Server {
         loads.run(load, report).await
     }
 
-    /// Answers a request of either listener.
+    /// Answers a request to either listener.
     pub async fn answer(self: Arc<Self>, peer: Arc<Peer>, request: Request<Incoming>) -> Answer {
         let is_authzen = peer.side == Side::Decisions
             && self.authzen.as_ref().is_some_and(|authzen| authzen.has(request.uri().path()));
@@ -195,7 +199,8 @@ impl Server {
             (Ok(()), _) => Arc::clone(&self).route(&peer, request).await,
         };
         authzen::return_ids(ids, &mut answer);
-        // The client's next request goes to another server, and doesn't meet the end of this one.
+        // Asks the client to open a new connection for its next request, so a load balancer
+        // can direct that request to another server before this server stops.
         if peer.side == Side::Decisions && self.is_stopping.load(Relaxed) {
             answer.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
         }
@@ -203,30 +208,33 @@ impl Server {
         answer
     }
 
-    /// What holds for every path. The error is the answer.
+    /// Checks the rules that apply to every path. The error is the answer.
     fn check(&self, peer: &Peer, request: &Request<Incoming>) -> Result<(), Answer> {
         let hosts = &self.hosts[peer.side as usize];
         hosts.check(request.headers(), request.uri()).map_err(|status| match status {
             StatusCode::MISDIRECTED_REQUEST => refused(status, "This server doesn't have the name in Host.\n"),
             _ => refused(status, "The request must have one Host header.\n"),
         })?;
-        // A browser sends one of these for a page: `Origin` with each `POST`, and
-        // `Sec-Fetch-Site` with a plain `GET` too, such as for an image. No page is a
-        // client of this server.
+        // Browsers send one of these headers with a request from a web page: `Origin` with each
+        // `POST`, and `Sec-Fetch-Site` also with a plain `GET`, such as for an image. No web page
+        // is a client of this server.
         let is_of_page = |site: &HeaderValue| !matches!(site.as_bytes(), b"none" | b"same-origin");
         if request.headers().contains_key(ORIGIN) || request.headers().get_all("sec-fetch-site").iter().any(is_of_page)
         {
             return Err(refused(StatusCode::FORBIDDEN, "A web page can't use this server.\n"));
         }
-        // Of `gzip, chunked` hyper undoes the last one alone (RFC 9112, section 6.1).
+        // Hyper decodes only the last of several codings, such as in `gzip, chunked` (RFC 9112,
+        // section 6.1).
         let is_chunked = |coding: &HeaderValue| coding.as_bytes().eq_ignore_ascii_case(b"chunked");
         let mut codings = request.headers().get_all(TRANSFER_ENCODING).iter();
-        // On two lines it's applied twice, which the same section forbids.
+        // Rejects multiple header lines, including two applications of `chunked`, which the
+        // same section forbids.
         if !codings.next().is_none_or(is_chunked) || codings.next().is_some() {
             let text = "The only transfer encoding here is chunked. No decision was made.\n";
             return Err(refused(StatusCode::NOT_IMPLEMENTED, text));
         }
-        // The handshake may have been long ago.
+        // The certificate may have expired since the handshake, or the client CA may have
+        // changed.
         if let Some(certificate) = &peer.certificate
             && !certificate.holds(self.files.access().authority)
         {
@@ -268,8 +276,8 @@ impl Server {
             (Side::Decisions, "/pdp") | (Side::Admin, "/reload") => wrong_method("POST"),
             _ => error(StatusCode::NOT_FOUND, "There's nothing at this path.\n"),
         };
-        // Whoever asks for these hasn't said who they are, or has the admin listener,
-        // which has few connections. They could keep one for as long as they like.
+        // Clients of these paths aren't authenticated, or use the admin listener, which has few
+        // connections. Closing the connection prevents them from keeping it open indefinitely.
         answer.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
         answer
     }
@@ -278,8 +286,8 @@ impl Server {
         self.events.audit.as_deref()
     }
 
-    /// The state of each part is for the admin listener alone: that a load failed
-    /// says that a new `Deny` may not hold yet.
+    /// Returns whether the server is ready. Only the admin listener returns the state of each
+    /// part, because a failed load reveals that a new `Deny` may not be in effect yet.
     fn readiness(&self, side: Side) -> Answer {
         let (status, state) = if self.is_stopping.load(Relaxed) {
             (StatusCode::SERVICE_UNAVAILABLE, "stopping")
@@ -310,9 +318,10 @@ impl Server {
         let Ok(turn) = Arc::clone(&self.reloading).try_lock_owned() else {
             return error(StatusCode::CONFLICT, "A reload is running. Try again when it's done.\n");
         };
-        // Only one runs, so this takes one place at most.
+        // Only one HTTP reload request can hold the lock, so at most one connection gets
+        // protection from displacement for a running reload.
         peer.place.recognize(None);
-        // The turn goes with the work, which goes on if the client hangs up.
+        // The task owns the lock, because the reload continues if the client disconnects.
         let work = tokio::spawn(async move {
             let _turn = turn;
             self.reload().await
@@ -322,9 +331,9 @@ impl Server {
         answer(status, "text/plain; charset=utf-8", reloaded.text)
     }
 
-    /// The client of a request, if there's a way to know it. The error is the
-    /// answer to one that must say who it is and doesn't (REST Profile, section
-    /// 2.2.2; RFC 6750, section 3).
+    /// Returns the asker of a request, with the client if it's known. If authentication is
+    /// required and fails, the error is the answer to the client (REST Profile, section 2.2.2;
+    /// RFC 6750, section 3).
     fn authenticate(&self, headers: &HeaderMap, peer: &Peer) -> Result<Asker, Answer> {
         let mut asker = Asker::of(headers, peer);
         let certificate = peer.certificate.as_ref().map(|certificate| &certificate.client);
@@ -343,7 +352,7 @@ impl Server {
         Err(answer)
     }
 
-    /// The PDP resource (REST Profile, section 2.2.2).
+    /// Answers a request to the PDP resource (REST Profile, section 2.2.2).
     async fn decide(self: Arc<Self>, asker: Asker, address: Option<IpAddr>, request: Request<Incoming>) -> Answer {
         let Some(format) = media::of_request(request.headers()) else {
             return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, media::UNSUPPORTED);
@@ -361,14 +370,14 @@ impl Server {
         };
         let server = Arc::clone(&self);
         let work = tokio::task::spawn_blocking(move || {
-            // It goes with the work, which goes on if the client hangs up.
+            // The task owns the turn, because the evaluation continues if the client disconnects.
             let _turn = turn;
             let start = Instant::now();
             let in_use = server.files.policies();
             let mut decided = decide(&in_use.pdp, &body, format, server.events.wants_policies(), server.audit());
             let text = decide::body(&mut decided, wanted, server.config.response_bytes).ok()?;
             let id = events::new_id()?;
-            // The one place that has all of a decision, before it's sent.
+            // Collects all the data of the decision in one place, before the answer is sent.
             let decision = Decision {
                 id,
                 asker: &asker,
@@ -387,17 +396,19 @@ impl Server {
             answer.headers_mut().insert(DECISION_ID, HeaderValue::from_str(&id.to_string()).ok()?);
             Some(answer)
         });
-        // The first is a panic, the second a response that can't be written.
+        // The task fails if it panicked, and returns `None` if the response can't be written or
+        // no ID can be made.
         work.await.ok().flatten().unwrap_or_else(internal_error)
     }
 
-    /// Waits until a request can be evaluated. A client asks for this after its body
-    /// has come, so a slow one holds no place. The error is the answer.
+    /// Waits until a request can be evaluated. Callers read the body first, so that a slow client
+    /// doesn't occupy a place. The error is the answer.
     async fn wait_for_turn(&self, client: Option<&Client>, address: Option<IpAddr>) -> Result<Turn<Who>, Answer> {
         if let Some(audit) = self.audit() {
             audit.ready().map_err(unlogged)?;
         }
-        // Those without a name can't be told apart but by their address, which may be a proxy's.
+        // Unauthenticated clients can only be told apart by address, and that may be the address
+        // of a proxy, so they have no limit for each client.
         let most = if client.is_some() { self.most_of_client } else { usize::MAX };
         self.turns.take(who(client, address), most).await.map_err(|busy| {
             self.events.report(&Event::Refused(match (busy, client) {
@@ -408,13 +419,14 @@ impl Server {
         })
     }
 
-    /// Reads a body into one piece of memory. Hyper's pieces would each keep the
-    /// 8 KB or more that they were read into, for one byte too.
+    /// Copies the body into a contiguous buffer that can grow if the length is unknown.
+    /// Keeping each piece from hyper would retain its whole buffer of 8 KB or more, even for
+    /// a single byte.
     async fn read_body(&self, mut body: Incoming) -> Result<Vec<u8>, Answer> {
         let most = self.config.request_limits.document_bytes;
         let too_large =
             || refused(StatusCode::PAYLOAD_TOO_LARGE, "The request is over the size limit. No decision was made.\n");
-        // `Content-Length`, or 0 without one.
+        // The value of `Content-Length`, or 0 if there is none.
         let length = usize::try_from(body.size_hint().lower()).ok().filter(|length| *length <= most);
         let mut whole = Vec::with_capacity(length.ok_or_else(too_large)?);
         let read = async {
@@ -439,8 +451,8 @@ fn json(status: StatusCode, text: String) -> Answer {
     answer(status, "application/json", text)
 }
 
-/// The home document (REST Profile, sections 2.2.1 and 2.3.2), in the XML of the
-/// profile's example or as JSON.
+/// Returns the home document (REST Profile, sections 2.2.1 and 2.3.2), in the XML of the
+/// profile's example or in JSON.
 fn entry_point(headers: &HeaderMap) -> Answer {
     const XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
         <resources xmlns=\"urn:ietf:params:xml:ns:homedoc\">\n  \

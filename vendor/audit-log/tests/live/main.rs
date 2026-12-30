@@ -1,6 +1,6 @@
-//! Real receivers, which `run.sh` starts in containers: Elasticsearch, the
-//! OpenTelemetry Collector, rsyslog, syslog-ng, and the OCSF project's own server,
-//! which validates events.
+//! Tests with real receivers, which `run.sh` starts in containers: Elasticsearch, the
+//! OpenTelemetry Collector, rsyslog, syslog-ng, and the OCSF project's own server, which
+//! validates events.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,7 @@ use audit_log::{
 use serde_json::{Value, json};
 
 const LONG: Duration = Duration::from_secs(60);
-/// Texts that a receiver could trip over.
+/// A text with characters that a receiver could misinterpret.
 const HOSTILE: &str =
     "a\r\n17 <2>1 - - - - - - |=\\\"]\u{0}\u{2028}\u{202e}é 日本 💥 %msg% ${MSG} {{x}}";
 
@@ -52,7 +52,8 @@ fn builder() -> audit_log::Builder {
         .privacy(rules)
 }
 
-/// Every kind of event, bare and with everything in it.
+/// Returns the events to send. Each one comes twice: with an actor, a target, a request
+/// ID, and a trace, and with an address that isn't valid.
 fn events() -> Vec<Event> {
     let mut events = Vec::new();
     for effect in [
@@ -151,8 +152,8 @@ impl Lines {
     }
 }
 
-/// Gives every event to a destination, and returns the records in the own form.
-/// One of the events has a type that the catalog doesn't have.
+/// Records an event. The type of some test events isn't in the catalog, so `Undeclared`
+/// is accepted.
 fn give(log: &AuditLog, event: Event) {
     match log.logger().record(event) {
         Ok(_) | Err(Refused::Undeclared) => {}
@@ -160,6 +161,7 @@ fn give(log: &AuditLog, event: Event) {
     }
 }
 
+/// Gives every event to a destination, and returns the records in the crate's own format.
 fn send(to: Destination) -> Vec<Value> {
     let own = Lines::default();
     let log = builder()
@@ -226,19 +228,19 @@ fn elasticsearch_stores_every_document_once() {
     };
     let documents = found("");
     assert_eq!(ids(&documents, "/_source/event/id"), ids(&own, "/id"));
-    // The ID of a document begins with that of its record.
+    // A document's ID begins with the record's ID.
     let begins = |document: &Value| {
         let id = document["_source"]["event"]["id"].as_str().unwrap();
         document["_id"].as_str().unwrap().starts_with(id)
     };
     assert!(documents.iter().all(begins));
-    // No field was left out of the index for its form.
+    // Elasticsearch didn't leave any field out of the index because of its value's form.
     let ignored = found("q=_exists_:_ignored");
     assert!(ignored.is_empty(), "{}", ignored[0]);
-    // The fields are found by their type.
+    // The query depends on the types of the fields.
     assert!(!found("q=event.outcome:failure+AND+client.ip:%22192.0.2.0/24%22").is_empty());
 
-    // The same record again is a conflict, and there once.
+    // The same record causes a conflict when it's sent again, and is stored once.
     let id = "11111111-2222-8333-8444-555555555555";
     let bytes: Vec<u8> = (0..16)
         .map(|at| u8::from_str_radix(&id.replace('-', "")[at * 2..at * 2 + 2], 16).unwrap())
@@ -250,13 +252,14 @@ fn elasticsearch_stores_every_document_once() {
     for _ in 0..3 {
         log.logger().record(event()).unwrap();
     }
-    // Another one with the same ID isn't.
+    // A different record with the same ID is stored too.
     log.logger().record(event().reason("another")).unwrap();
     log.shutdown(LONG);
     assert_eq!(found(&format!("q=event.id:%22{id}%22")).len(), 2);
 }
 
-/// The lines that a receiver writes to a file, once all are there.
+/// Returns the lines that a receiver wrote to a file, once at least `count` of them are
+/// JSON. Skips the others, such as an incomplete last line.
 fn received(file: &str, count: usize) -> Vec<Value> {
     let path = PathBuf::from(setting("AUDIT_LOG_FOLDER")).join(file);
     let end = Instant::now() + LONG;
@@ -278,7 +281,7 @@ fn received(file: &str, count: usize) -> Vec<Value> {
     }
 }
 
-/// What a value of OTLP holds.
+/// Converts an OTLP value to plain JSON.
 fn plain(value: &Value) -> Value {
     let (kind, value) = value
         .as_object()
@@ -297,7 +300,7 @@ fn plain(value: &Value) -> Value {
             pairs
                 .map(|pair| {
                     (
-                        // Without its empty members, in the Collector's JSON.
+                        // The Collector's JSON leaves out empty members.
                         pair["key"].as_str().unwrap_or_default().to_owned(),
                         plain(&pair["value"]),
                     )
@@ -391,8 +394,8 @@ fn syslog(address: &str, file: &str) {
         );
     }
 
-    // The receivers have the limits that they come with: a record that would be longer is
-    // one message too, and says what it lost.
+    // The receivers have their default limits. A record that would exceed them is still
+    // one message, and lists what was cut.
     let before = received(file, 0).len();
     let long = "é<13>1 - - - - - - ".repeat(50);
     let input = json!({"list": vec![long; 60]});

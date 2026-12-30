@@ -1,4 +1,4 @@
-//! TLS, and client certificates.
+//! Tests TLS and client certificates.
 
 use std::fs::write;
 use std::io;
@@ -51,7 +51,7 @@ fn sign(authority: &Authority, params: CertificateParams) -> Identity {
 
 const YEARS: Range<i32> = 2020..4000;
 
-/// Writes a server's files, and gives the settings that name them.
+/// Writes a server's TLS files, and returns the settings that name them.
 fn settings(folder: &Path, server: &Identity, clients: Option<&Authority>) -> Vec<String> {
     let mut arguments = Vec::new();
     let mut add = |setting: &str, text: &str| {
@@ -72,7 +72,7 @@ fn start(arguments: &[String]) -> Server {
     Server::start(&folder_with(&permits()), &arguments)
 }
 
-/// Asks for a decision as a client that trusts `authority`.
+/// Requests a decision as a client that trusts `authority`.
 fn decide(server: &Server, authority: &Authority, own: Option<&Identity>) -> io::Result<Answer> {
     decide_with(server, authority, own, &[])
 }
@@ -89,7 +89,8 @@ fn decide_with(
     exchange(&mut stream, &message("POST", "/pdp", &headers, body.as_bytes()))
 }
 
-/// The settings of a client. Those that share them can resume a session.
+/// Returns the settings of a client. Connections that share the settings can resume a
+/// session.
 fn client(authority: &Authority, own: Option<&Identity>) -> Arc<ClientConfig> {
     client_with(authority, own, rustls::DEFAULT_VERSIONS)
 }
@@ -131,7 +132,8 @@ fn decisions_over_tls() {
     let server = start(&settings(&folder(), &identity(&authority, ServerAuth, YEARS), None));
     assert!(server.log().contains("https://"));
     assert!(permitted(decide(&server, &authority, None)));
-    // Without TLS there's no answer, and the admin listener stays as it is.
+    // Without TLS, the listener for decisions doesn't answer. The admin listener still
+    // works without TLS.
     let live = message("GET", "/health/live", &[], b"");
     let plain = {
         let mut stream = server.connect();
@@ -144,7 +146,8 @@ fn decisions_over_tls() {
     assert_eq!(server.ask(server.admin, "GET", "/health/ready", &[]).status, 200);
 }
 
-/// A file can have the key too, and an editor can have made one line of it.
+/// The certificate file can also contain the private key, and an editor may have joined
+/// its lines.
 #[test]
 fn an_error_does_not_quote_a_private_key() {
     let own = identity(&authority(), ServerAuth, YEARS);
@@ -159,7 +162,7 @@ fn an_error_does_not_quote_a_private_key() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1));
     assert!(error.contains("tls-cert") && error.contains("PEM") && !error.contains(&key[40..60]), "{error}");
-    // Nor by its bytes.
+    // The error must not contain the key as a list of bytes either.
     let bytes = format!("{:?}", &key.as_bytes()[40..50]);
     assert!(!error.contains(bytes.trim_matches(['[', ']'])), "{error}");
 }
@@ -186,7 +189,8 @@ fn only_a_client_with_a_certificate_of_the_ca_is_answered() {
     assert!(permitted(decide(&server, &servers, Some(&good))));
 }
 
-/// Either will do, but one that is wrong isn't made good by the other.
+/// Either a certificate or a token is enough, but a valid one doesn't make up for an
+/// invalid one.
 #[test]
 fn a_certificate_or_a_token() {
     let (servers, clients, others) = (authority(), authority(), authority());
@@ -211,19 +215,20 @@ fn a_certificate_or_a_token() {
     assert_eq!(ask(None, None).expect("an answer").status, 401);
     assert_eq!(ask(Some(&good), Some(&wrong)).expect("an answer").status, 401);
     assert!(ask(Some(&bad), Some(&right)).is_err());
-    // It isn't clear which of two tokens is meant, whatever the certificate says.
+    // With two tokens, the intended one is unclear, so the request is refused even with
+    // a valid certificate.
     for second in [&right, &wrong] {
         let headers = [("Authorization", right.as_str()), ("Authorization", second)];
         assert_eq!(decide_with(&server, &servers, Some(&good), &headers).expect("an answer").status, 401);
     }
     server.wait_for_log("client=token \"app\"");
-    // One line, whatever the subject has.
+    // The log entry must be on one line, regardless of the certificate's subject.
     let log = server.log();
     let line = log.lines().find(|line| line.contains("client=certificate")).expect("the first");
     assert!(line.contains("CN=") && line.contains("duration_us="), "{line}");
 }
 
-/// A connection, and a session, can outlive the certificate that opened it.
+/// A connection or a session can last longer than the certificate that opened it.
 #[test]
 fn a_certificate_that_ends_ends_its_connection() {
     let (servers, clients) = (authority(), authority());
@@ -238,11 +243,11 @@ fn a_certificate_that_ends_ends_its_connection() {
     let mut idle = open(&server, &client);
     assert!(permitted(exchange(&mut kept, &decision)));
     assert!(permitted(exchange(&mut idle, &decision)));
-    // Two seconds, as the certificate has its end in whole ones.
+    // Waits 2 extra seconds, because the end of a certificate is in whole seconds.
     std::thread::sleep(end.duration_since(SystemTime::now()).expect("time left") + Duration::from_secs(2));
     let answer = exchange(&mut kept, &decision).expect("an answer");
     assert_eq!((answer.status, answer.header("connection")), (401, Some("close")));
-    // It can't be kept open with a path that needs no authentication either.
+    // A path that needs no authentication can't keep the connection open either.
     let answer = exchange(&mut idle, &message("GET", "/health/live", &[], b"")).expect("an answer");
     assert_eq!(answer.status, 401);
     assert!(exchange(&mut open(&server, &client), &decision).is_err());
@@ -259,13 +264,15 @@ fn a_new_client_ca_ends_the_connections_of_the_old_one() {
     let decision = message("POST", "/pdp", &[("Content-Type", XML)], with_string("a", false).as_bytes());
     let mut kept = open(&server, &client);
     assert!(permitted(exchange(&mut kept, &decision)));
-    // The same CA, with a new certificate of the server and without.
+    // The client CA stays the same, first with the same server certificate and then
+    // with a new one.
     for certificate in [&certificate, &identity(&servers, ServerAuth, YEARS)] {
         settings(&folder, certificate, Some(&old));
         assert_eq!(server.reload().status, 200);
         assert!(permitted(exchange(&mut kept, &decision)));
     }
-    // A server certificate that is wrong doesn't keep the CA in use.
+    // An unreadable server private key must not prevent the new client CA from
+    // being used.
     settings(&folder, &certificate, Some(&new));
     write(folder.join("tls-key"), "none").expect("a file");
     let answer = server.reload();
@@ -276,7 +283,7 @@ fn a_new_client_ca_ends_the_connections_of_the_old_one() {
     assert!(permitted(decide(&server, &servers, Some(&identity(&new, ClientAuth, YEARS)))));
 }
 
-/// Without client certificates there's nothing to check again.
+/// Without client certificates, a resumed session skips no check of the client.
 #[test]
 fn a_session_is_resumed_only_without_client_certificates() {
     let (servers, clients) = (authority(), authority());
@@ -285,7 +292,7 @@ fn a_session_is_resumed_only_without_client_certificates() {
     let own = identity(&clients, ClientAuth, YEARS);
     for (ca, kind) in [(None, HandshakeKind::Resumed), (Some(&clients), HandshakeKind::Full)] {
         let server = start(&settings(&folder(), &certificate, ca));
-        // The two versions keep a session in different ways.
+        // TLS 1.2 and TLS 1.3 keep sessions in different ways.
         for version in [&TLS12, &TLS13] {
             let client = client_with(&servers, ca.map(|_| &own), &[version]);
             let mut first = open(&server, &client);
@@ -308,7 +315,7 @@ fn a_reload_takes_new_certificates() {
     assert_eq!(server.reload().status, 200);
     assert!(permitted(decide(&server, &second, None)));
     assert!(!permitted(decide(&server, &first, None)));
-    // A key that doesn't fit, and no key.
+    // A key that doesn't match the certificate, and a file without a key.
     for key in [identity(&second, ServerAuth, YEARS).key, "none".into()] {
         write(folder.join("tls-key"), key).expect("a file");
         assert_eq!(server.reload().status, 500);
@@ -328,7 +335,7 @@ fn a_slow_handshake_ends_the_connection() {
     until("a free place", || permitted(decide(&server, &authority, None)).then_some(()));
 }
 
-/// A handshake shows who the client is, so its connection isn't a stranger's before
+/// The handshake authenticates the client, so its connection is protected even before
 /// the first request.
 #[test]
 fn a_certificate_keeps_a_connection_without_a_request() {
@@ -338,7 +345,8 @@ fn a_certificate_keeps_a_connection_without_a_request() {
     let server = start(&arguments);
     let client = client(&servers, Some(&identity(&clients, ClientAuth, YEARS)));
     let decision = message("POST", "/pdp", &[("Content-Type", XML)], with_string("a", false).as_bytes());
-    // The server has read the certificate a moment after the client has sent it.
+    // The server reads the certificate slightly later than the client sends it, so this
+    // is tried until the connection stays.
     until("a connection that stays", || {
         let mut idle = open(&server, &client);
         idle.conn.complete_io(&mut idle.sock).ok()?;
@@ -346,14 +354,15 @@ fn a_certificate_keeps_a_connection_without_a_request() {
         let displaced = || server.metric("xacml_refused_connections_total");
         let before = displaced();
         let _strangers: Vec<TcpStream> = (0..8).map(|_| server.connect()).collect();
-        // Five of the nine have to go. Until then the oldest could be answered in time.
+        // Five of the nine connections must be closed. Before that, the oldest could
+        // still be answered in time.
         until("the newer connections", || (displaced() >= before + 5).then_some(()));
         permitted(exchange(&mut idle, &decision)).then_some(())
     });
 }
 
-/// Neither for a newer connection nor for the end of the server does anybody wait
-/// until a silent client has had its time.
+/// A silent client is disconnected at once when a newer connection needs its place or
+/// when the server stops, without waiting for the handshake timeout.
 #[test]
 fn a_silent_handshake_ends_at_once() {
     let authority = authority();
@@ -399,7 +408,7 @@ fn a_file_without_a_certificate_is_refused() {
     }
 }
 
-/// Who writes the file can sort it anew.
+/// Whoever writes the file may change the order of the certificates.
 #[test]
 fn the_same_client_ca_certificates_in_another_order_are_no_change() {
     let (servers, one, other) = (authority(), authority(), authority());

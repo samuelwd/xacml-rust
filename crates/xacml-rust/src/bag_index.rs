@@ -1,10 +1,11 @@
-//! Finding a value in a bag: by reading through it, or by a hash of its
-//! values once it has been searched often enough to pay for one.
+//! Finds a value in a bag, either by reading through the bag or with a hash
+//! index. The index is made once the bag has been searched often enough to
+//! justify its cost.
 //!
-//! The answer is always that of reading through with [`Value::same`], the
-//! type's `equal` function: the first value that is the same. The hash only
-//! says where to look, and `same` still decides. It must not tell apart two
-//! values that are the same, which is what [`Value::hash_same`] sees to.
+//! The result is always the same as reading through the bag with
+//! [`Value::same`], the type's `equal` function: the first value that is equal.
+//! The hash only selects the places to check, and `same` still decides. Equal
+//! values must have equal hashes, which [`Value::hash_same`] ensures.
 
 use std::cell::Cell;
 use std::hash::{BuildHasher, RandomState};
@@ -16,28 +17,29 @@ use crate::error::BudgetExceeded;
 use crate::places::Places;
 use crate::value::Value;
 
-/// A bag shorter than this is quicker to read through.
+/// For a bag shorter than this, reading through it is faster.
 const INDEXED_FROM: usize = 32;
-/// So many searches in one evaluation are counted as reading through the bag.
-/// From then on they are counted as looking into an index.
+/// The number of searches in one evaluation that are counted as reading through
+/// the bag. Later searches are counted as using an index.
 const READ_FIRST: u8 = 4;
-/// Making an index costs about as much as reading through so many times.
+/// Making an index costs about as much as reading through the bag this many
+/// times.
 const WORTH_AN_INDEX: u32 = 16;
 
-/// Whether a bag is long enough for an index, and not too long for one. How to
-/// hash a value of a custom type is not known, so a bag of them is never.
+/// Returns whether the bag has at least `INDEXED_FROM` values and its length
+/// fits in `u32`. Custom types are excluded because the engine can't hash them.
 pub(crate) fn is_long(bag: &[Value]) -> bool {
     bag.len() >= INDEXED_FROM && u32::try_from(bag.len()).is_ok() && !matches!(bag[0], Value::Custom(_))
 }
 
-/// The place in the bag of each value that is unlike those before it. The
-/// hash has a key of its own, as a caller chooses what is in a request and
-/// could else choose values that all fall in one place.
+/// The place in the bag of each distinct value. The hash has its own random
+/// key. Otherwise, a client, which chooses the values of a request, could
+/// choose values that all have the same place in the index.
 #[derive(Debug)]
 pub(crate) struct BagIndex {
     keys: RandomState,
     places: Places,
-    /// The steps that making it counts for.
+    /// The number of steps to count for making the index.
     cost: usize,
 }
 
@@ -50,12 +52,13 @@ impl BagIndex {
         index
     }
 
-    /// Adds the value at a place in the bag, unless one like it is there.
+    /// Adds the value at a place in the bag, unless an equal value is already
+    /// in the index.
     fn add(&mut self, bag: &[Value], at: usize) {
         let value = &bag[at];
         self.cost += 1 + value.size() / 16;
-        // One that is not like itself, a NaN, can never be found. Many of them
-        // would fill one place after another.
+        // A value that isn't equal to itself, NaN, can never be found. Many of
+        // them would fill one place after another.
         if !value.same(value) {
             return;
         }
@@ -65,7 +68,8 @@ impl BagIndex {
         }
     }
 
-    /// Where the value is in the bag, or else the free place it would take.
+    /// Returns the place of the value in the bag, or else the free place in the
+    /// index that it would take.
     #[inline]
     fn look(&self, value: &Value, hash: u64, bag: &[Value]) -> Result<usize, usize> {
         self.places.find(hash, |at| bag[at].same(value))
@@ -76,7 +80,7 @@ impl BagIndex {
     }
 }
 
-/// A value that hashes as its type's `equal` compares.
+/// Hashes a value consistently with its type's `equal`.
 struct Same<'v>(&'v Value);
 
 impl std::hash::Hash for Same<'_> {
@@ -85,24 +89,26 @@ impl std::hash::Hash for Same<'_> {
     }
 }
 
-/// How often a bag was searched, and its index once that pays. It stays with
-/// the bag, so a request that is asked about again has its index already.
+/// The number of searches in a bag that count toward making an index, and the
+/// index once one is made. This stays with the bag, so later evaluations of the
+/// same request can use the index.
 #[derive(Debug, Default)]
 pub(crate) struct Searched {
     times: AtomicU32,
     index: OnceLock<Box<BagIndex>>,
 }
 
-/// A copy of a bag starts anew.
+/// A copy of a bag starts without a count and an index.
 impl Clone for Searched {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-/// A bag, and how often it was searched in this evaluation. The steps that a
-/// search takes depend on that alone, and never on whether an earlier
-/// evaluation left an index: the same request always stops at the same step.
+/// A bag, and the number of searches in it during this evaluation. The steps of
+/// a search depend on that number, the bag, and the value, and never on whether
+/// an earlier evaluation left an index. So the same request always stops at the
+/// same step.
 pub(crate) struct Search<'b> {
     pub bag: &'b [Value],
     pub kept: &'b Searched,
@@ -110,7 +116,8 @@ pub(crate) struct Search<'b> {
 }
 
 impl Search<'_> {
-    /// Whether the bag holds the value, by the type's `equal`.
+    /// Returns whether the bag contains the value, according to the type's
+    /// `equal`.
     pub fn holds(&self, value: &Value, budget: &Budget) -> Result<bool, BudgetExceeded> {
         if budget.plain_bags {
             return is_in(value, self.bag, budget);
@@ -128,8 +135,8 @@ impl Search<'_> {
         Ok(index.position(value, self.bag).is_some())
     }
 
-    /// The first place of the value. `seen` is the bag, or as much of it as
-    /// the budget lets this read.
+    /// Returns the first place of the value. `seen` is the bag, or the part of
+    /// it that the budget allows to read.
     fn position(&self, value: &Value, seen: &[Value]) -> Option<usize> {
         if is_long(self.bag) && seen.len() == self.bag.len() {
             let make = || self.kept.times.fetch_add(1, Ordering::Relaxed) >= WORTH_AN_INDEX;
@@ -141,17 +148,17 @@ impl Search<'_> {
     }
 }
 
-/// The first place of the value, by reading through.
+/// Returns the first place of the value by reading through the bag.
 fn first(value: &Value, bag: &[Value]) -> Option<usize> {
     match value {
-        // As `same`, but looking only once at what kind of value this is.
+        // The same as `same`, but checks the type of `value` only once.
         Value::String(text) => bag.iter().position(|member| matches!(member, Value::String(other) if other.same(text))),
         _ => bag.iter().position(|member| value.same(member)),
     }
 }
 
-/// Whether the bag holds the value, counting a step for each member up to
-/// the one that is the same, and more when they are long.
+/// Returns whether the bag contains the value. Counts one step for each member
+/// up to the first equal one, and more if the value is long.
 fn read_through(
     value: &Value,
     bag: &[Value],
@@ -159,14 +166,14 @@ fn read_through(
     position: impl FnOnce(&[Value]) -> Option<usize>,
 ) -> Result<bool, BudgetExceeded> {
     let each = 1 + value.weight() / 256;
-    // No more of it than there are steps left for.
+    // Reads only as many members as the remaining steps allow.
     let seen = usize::try_from(budget.left()).unwrap_or(usize::MAX) / each;
     let found = position(&bag[..seen.min(bag.len())]);
     budget.steps(found.map_or(bag.len(), |at| at + 1).saturating_mul(each))?;
     Ok(found.is_some())
 }
 
-/// As [`Search::holds`], for a bag that is searched once.
+/// Like [`Search::holds`], for a bag that is searched once.
 pub(crate) fn is_in(value: &Value, bag: &[Value], budget: &Budget) -> Result<bool, BudgetExceeded> {
     read_through(value, bag, budget, |seen| match budget.plain_bags {
         true => seen.iter().position(|member| value.same(member)),
@@ -174,10 +181,10 @@ pub(crate) fn is_in(value: &Value, bag: &[Value], budget: &Budget) -> Result<boo
     })
 }
 
-/// The steps for keeping one more value in a bag.
+/// The number of steps for keeping one more value in a bag.
 pub(crate) const KEPT: usize = 4;
 
-/// A bag in the making that takes no value twice.
+/// A bag under construction that takes no duplicates.
 #[derive(Default)]
 pub(crate) struct Distinct {
     values: Vec<Value>,
@@ -185,7 +192,7 @@ pub(crate) struct Distinct {
 }
 
 impl Distinct {
-    /// Adds the value unless one like it is there.
+    /// Adds the value unless the bag already has an equal one.
     pub fn add(&mut self, value: &Value, budget: &Budget) -> Result<(), BudgetExceeded> {
         let found = match &self.index {
             Some(index) => {

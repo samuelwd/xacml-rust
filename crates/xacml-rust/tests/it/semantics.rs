@@ -1,4 +1,4 @@
-//! What policies mean, where the conformance suite says little.
+//! Tests the meaning of policies in areas that the conformance suite barely covers.
 
 use xacml_rust::{
     AttributeProvider, BrokenReferences, Combining, Decision, LookupError, MissingAttribute, Pdp, Request, StatusCode,
@@ -45,7 +45,7 @@ fn a_missing_attribute_is_an_empty_bag_or_an_error() {
     assert_eq!(truth(&optional, &Request::new()), Some(false));
     assert_eq!(truth(&required, &Request::new()), None);
     assert_eq!(truth(&required, &request("team", &["b", "a"])), Some(true));
-    // An attribute of the same name with another type is another attribute.
+    // An attribute with the same name but another type is a different attribute.
     let integers = Request::new().with(category::SUBJECT, "team", [Value::from(1)]);
     assert_eq!(truth(&required, &integers), None);
 
@@ -61,8 +61,8 @@ fn a_variable_is_evaluated_once() {
         let part = format!(r#"<VariableReference VariableId="{name}"/>"#);
         apply("integer-add", &[&part, &part])
     };
-    // Each variable refers to the one before twice: evaluated every time,
-    // the last would take 2^40 steps.
+    // Each variable refers twice to the one before it. If variables were evaluated
+    // each time, `v0` would be evaluated 2^40 times.
     let mut variables =
         format!(r#"<VariableDefinition VariableId="v0">{}</VariableDefinition>"#, typed("integer", "1"));
     for index in 1..=40 {
@@ -112,8 +112,8 @@ fn an_obligation_goes_up_only_with_its_own_effect() {
     assert_eq!(values, [&Value::string("ada"), &Value::string("eve")], "one assignment for each value");
 
     assert!(outcome("Deny", &string("x"), &people).obligations.is_empty());
-    // Core spec 7.18: an obligation that cannot be worked out takes the
-    // Permit with it.
+    // Core spec 7.18: if an obligation can't be evaluated, the decision isn't a
+    // Permit.
     let failed = outcome("Permit", &subject("name", true), &Request::new());
     assert_eq!(failed.decision, Decision::Indeterminate);
     assert!(failed.obligations.is_empty());
@@ -179,8 +179,8 @@ fn several_roots_need_a_way_to_combine_them() {
 
 #[test]
 fn a_long_bag_that_is_searched_often_gives_the_same_answers() {
-    // Some policies look for a value the bag has, some for one it has not,
-    // before and after the bag is indexed.
+    // Some policies look for a value that the bag has, and some for a value that it
+    // doesn't have, before and after the bag gets an index.
     let rules: String = (0..20)
         .map(|index| {
             let id = if index % 2 == 0 { format!("team-{index}") } else { format!("Team-{index}") };
@@ -223,7 +223,7 @@ fn a_provider_fills_in_what_the_request_leaves_out() {
     assert_eq!(decide(Ok(vec![]), &Request::new()), Decision::NotApplicable);
     assert_eq!(decide(Err("down".into()), &Request::new()), Decision::Indeterminate);
     assert_eq!(decide(Ok(vec![Value::from(1)]), &Request::new()), Decision::Indeterminate);
-    // The request's own values stand, and the provider is not asked.
+    // If the request has the attribute, the provider isn't asked.
     assert_eq!(decide(Err("down".into()), &request("team", &["a"])), Decision::Permit);
 }
 

@@ -1,9 +1,10 @@
-/* Loaded into a process of ../module.rs. getppid() spoils the host's random numbers.
+/* Preloaded into test processes of ../module.rs, where it replaces getppid(). It makes sure
+ * that OpenSSL's general random number functions don't use the FIPS module.
  *
- * With SAYS set, it does what a host may do: it puts a generator of its own in the place of
- * OpenSSL's, here one that gives zeros. Without it, the configuration has named one that gives
- * nothing. If OpenSSL's numbers are good all the same, the test would show nothing, and the
- * process ends. */
+ * If SAYS isn't empty, getppid() sets a random number method that returns only zeros, as a
+ * host program could. Otherwise, the configuration has selected a generator that returns an
+ * error. The process aborts if RAND_priv_bytes() doesn't behave that way, because the test
+ * would then prove nothing. */
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include <stdio.h>
 #include <stdlib.h>

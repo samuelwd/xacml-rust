@@ -1,10 +1,12 @@
-//! Policies whose target cannot be told, and only-one-applicable.
+//! Tests policies whose target is "Indeterminate", and only-one-applicable.
 
 use xacml_rust::{Decision, Request};
 
 use crate::support::{STRING, V1, decide, policy, rule, set};
 
-/// A target that is "Indeterminate" for every request, and one that is not.
+/// Returns a target for the attribute `never`, which no request here has. If the
+/// attribute must be present, the target is "Indeterminate". Otherwise, it doesn't
+/// match.
 fn target(must_be_present: bool) -> String {
     format!(
         r#"<Target><AnyOf><AllOf><Match MatchId="{V1}string-equal"><AttributeValue DataType="{STRING}">x</AttributeValue>
@@ -17,8 +19,9 @@ fn with_target(xml: &str, target: &str) -> String {
     xml.replacen("<Target/>", target, 1)
 }
 
-/// Which decisions an "Indeterminate" could have been, told by what the 3.0
-/// overriding algorithms make of it beside a sure one (C.2, C.4).
+/// Returns which decisions an "Indeterminate" could have been. To find out,
+/// combines the child with a sure decision by the overriding algorithms of version
+/// 3.0 (C.2 and C.4).
 fn extent(child: &str) -> &'static str {
     let request = Request::new();
     let sure = |effect: &str| policy("sure", "deny-overrides", &rule(effect, ""));
@@ -49,7 +52,7 @@ fn a_target_that_cannot_be_told_leaves_what_the_rules_could_give() {
     ] {
         let xml = with_target(&policy("p", "deny-overrides", &rules), &target(true));
         assert_eq!(extent(&xml), expected, "{rules}");
-        // The same goes for a policy set around it.
+        // The same applies to a policy set that contains the policy.
         let around =
             with_target(&set("around", "deny-overrides", &policy("p", "deny-overrides", &rules)), &target(true));
         assert_eq!(extent(&around), expected, "a set around {rules}");

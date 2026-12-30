@@ -2,17 +2,16 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# Copies of other repositories, which are workspaces of their own.
+# Copies of other repositories, each with a workspace of its own.
 exclude = ["vendor"]
 
-# Less debug information in dev builds: line tables only for the
-# workspace's crates (backtraces keep file and line), none for
-# dependencies.
+# Dev builds have less debug information: only line tables for the workspace's
+# crates, so that backtraces keep the file and line, and none for dependencies.
 [profile.dev]
 debug = "line-tables-only"
 
-# Dependencies optimised in debug builds, the workspace's crates left
-# unoptimised: tests spend most of their time in the dependencies.
+# Debug builds optimize the dependencies but not the workspace's crates, because
+# tests spend most of their time in the dependencies.
 [profile.dev.package."*"]
 debug = false
 opt-level = 2
@@ -50,7 +49,7 @@ unicode-normalization = "0.1.26"
 x509-cert = { version = "0.3.2", default-features = false }
 xacml-rust = { path = "crates/xacml-rust" }
 
-# Benchmarks and the conformance runner are judged by what they measure.
+# Includes file and line numbers in release builds, for profilers and backtraces.
 [profile.release]
 debug = "line-tables-only"
 
@@ -59,7 +58,7 @@ unsafe_code = "forbid"
 unused_must_use = "deny"
 
 [workspace.lints.clippy]
-# `clippy.toml` says which, and why.
+# `clippy.toml` lists the methods and the reasons.
 disallowed_methods = "deny"
 dbg_macro = "deny"
 todo = "deny"

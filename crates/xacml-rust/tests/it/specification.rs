@@ -1,15 +1,15 @@
-//! A second evaluator, written from the text of the core specification alone,
-//! and the engine held to it over generated policies.
+//! Compares the engine with a second evaluator, which is written only from the text
+//! of the core specification, on generated policies.
 //!
-//! The other tests over generated policies (`differential.rs`) hold the
-//! engine's ways to one another, so none of them would notice a meaning that is
-//! wrong in all. This one is as plain as the text is: it evaluates everything,
-//! in order, and keeps nothing. Section numbers are the core specification's.
-//! It has what is easy to get wrong together: targets and conditions that an
-//! index looks up, functions and types of a program's own that fail, integers
-//! of any size, obligations, the clock, and combined decisions.
+//! The other test with generated policies (`differential.rs`) compares the engine's
+//! own ways of evaluating with each other, so it can't find a mistake that they all
+//! share. The second evaluator is as plain as the text: it uses no index and keeps no
+//! results. Section numbers refer to the core specification. The policies combine
+//! features that are easy to get wrong together: targets and conditions that an index
+//! looks up, a custom type, custom functions that fail, integers of more than 64
+//! bits, obligations, the clock, and combined decisions.
 //!
-//! `XACML_SPECIFICATION` is the number of policies and
+//! `XACML_SPECIFICATION` sets the number of policies, and
 //! `XACML_SPECIFICATION_FROM` the first one.
 
 mod written;
@@ -28,11 +28,11 @@ use crate::differential::{Random, number};
 /// The categories of the designators.
 const CATEGORIES: [&str; 2] = [category::RESOURCE, "urn:example:other"];
 const CURRENT_TIME: &str = "urn:oasis:names:tc:xacml:1.0:environment:current-time";
-/// The time that a policy compares with, and that a request may give. No test
-/// runs in just this millisecond.
+/// The time that a policy compares with, and that a request can have. The test
+/// assumes that it never runs in exactly this millisecond.
 const NOON: &str = "12:34:56.789Z";
 
-/// A name whose case means nothing.
+/// A name compared without regard to ASCII case.
 struct Nick(String);
 
 impl PartialEq for Nick {
@@ -56,11 +56,13 @@ impl CustomDataType for Nick {
     }
 }
 
-/// Whether any of the integers is even. It fails for one over 64 bits.
+/// Whether any of the integers is even. Fails if any of them doesn't fit in 64 bits,
+/// even if another one is even.
 const ANY_EVEN: &str = "urn:example:function:any-even";
-/// Whether a name has more letters than the integer. It fails for 2.
+/// Whether a name has more bytes than the integer. Fails for the integer 2.
 const LONGER: &str = "urn:example:function:longer-than";
-/// A name for each integer: `A` for one of an even length, `bb` for any other.
+/// Returns a name for each integer: `A` if the length of its text is even, and `bb`
+/// otherwise.
 const NAMES_OF: &str = "urn:example:function:names-of";
 
 struct Own(&'static str);
@@ -125,7 +127,7 @@ enum Known {
 }
 
 impl Known {
-    /// The type's `equal` (A.3.1).
+    /// The `equal` function of the type (A.3.1).
     fn equals(self, other: Known) -> bool {
         match (self, other) {
             (Known::Nick(one), Known::Nick(other)) => one.to_lowercase() == other.to_lowercase(),
@@ -150,11 +152,12 @@ struct Designator {
 #[derive(Debug, Clone)]
 enum Expression {
     IsIn(Known, Designator),
-    /// With `one-and-only`; and whether the designator comes first.
+    /// Uses `one-and-only`. The last field is whether the designator is the first
+    /// argument.
     Equal(Known, Designator, bool),
-    /// By its place in [`written::COMPARISONS`].
+    /// The comparison is an index in [`written::COMPARISONS`].
     Compare(usize, Designator, Known),
-    /// `integer-add` of the two is the third.
+    /// Whether `integer-add` of the first two equals the third.
     Sum(Designator, Known, Known),
     Size(Designator, i128),
     AnyEven(Designator),
@@ -171,7 +174,7 @@ enum Expression {
     NOf(i128, Vec<Expression>),
 }
 
-/// The value, and then the values of the request.
+/// The policy's value, and then the designator for the values of the request.
 #[derive(Debug, Clone, Copy)]
 enum Match {
     Equal(Known, Designator),
@@ -182,12 +185,12 @@ enum Match {
 /// `<AnyOf>`, `<AllOf>` and `<Match>` (5.6 to 5.9).
 type Target = Vec<Vec<Vec<Match>>>;
 
-/// The effect that an obligation is for, and what it assigns.
+/// Whether the obligation is for a Permit, and what it assigns.
 type Duty = (bool, Designator);
 
 #[derive(Debug, Clone)]
 enum Policy {
-    /// Whether it permits.
+    /// Whether the rule permits, its target, its condition, and its obligations.
     Rule(bool, Target, Option<Expression>, Vec<Duty>),
     Group {
         is_set: bool,
@@ -205,7 +208,7 @@ enum Algorithm {
     DenyUnlessPermit,
     PermitUnlessDeny,
     FirstApplicable,
-    /// Of sets alone.
+    /// Only for policy sets.
     OnlyOneApplicable,
 }
 
@@ -216,21 +219,22 @@ struct Given {
     values: Vec<Known>,
 }
 
-/// What one decision is about.
+/// The part of a request that one decision is about.
 struct Asked<'r> {
     attributes: Vec<&'r Given>,
-    /// How often the request says that it is noon.
+    /// The number of values for the current time in the request, all of which are
+    /// noon.
     noons: usize,
     current_time: CurrentTime,
-    /// How many rules, policies and sets were "Indeterminate" so far.
+    /// The number of rules, policies, and policy sets that were "Indeterminate" so far.
     unknown: Cell<usize>,
 }
 
 /// `None` is "Indeterminate".
 type Truth = Option<bool>;
 
-/// Table 1 of 7.7, 7.9 and 7.10, and the functions `or` and `any-of`: one that
-/// is "True" decides, and else one that is unknown leaves it open.
+/// Table 1 of 7.7, 7.9, and 7.10, and the functions `or` and `any-of`. The result
+/// is true if any item is true. Otherwise, it's unknown if any item is unknown.
 fn any(all: impl IntoIterator<Item = Truth>) -> Truth {
     let all: Vec<Truth> = all.into_iter().collect();
     if all.contains(&Some(true)) {
@@ -305,7 +309,7 @@ impl Expression {
                 let bag = asked.bag(source)?;
                 Some(values.iter().all(|value| has(&bag, *value)))
             }
-            // 10.2.5. The server's own clock says another time.
+            // 10.2.5. The server's own clock has another time.
             Expression::IsNoon if asked.current_time == CurrentTime::System => Some(false),
             Expression::IsNoon => match asked.noons {
                 0 => Some(false),
@@ -315,7 +319,7 @@ impl Expression {
             Expression::And(all) => every(all.iter().map(|one| one.value(asked))),
             Expression::Or(all) => any(all.iter().map(|one| one.value(asked))),
             Expression::Not(one) => one.value(asked).map(|truth| !truth),
-            // A.3.5: more than there are is an error.
+            // A.3.5: it's an error if more are required than there are arguments.
             Expression::NOf(least, all) if *least > all.len() as i128 => None,
             Expression::NOf(least, all) => {
                 let all: Vec<Truth> = all.iter().map(|one| one.value(asked)).collect();
@@ -344,13 +348,14 @@ fn matches(target: &Target, asked: &Asked<'_>) -> Truth {
     every(target.iter().map(|any_of| any(any_of.iter().map(|all_of| every(all_of.iter().map(one))))))
 }
 
-/// The value of a rule, a policy or a set, with the "Indeterminate" of 7.10.
+/// The result of a rule, policy, or policy set, with the kinds of "Indeterminate"
+/// of 7.10.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Verdict {
     NotApplicable,
-    /// Whether it permits, and the number of its obligations.
+    /// Whether the decision is a Permit, and the number of its obligations.
     Decided(bool, usize),
-    /// What it could have been: "D", "P" or "DP".
+    /// The decisions that were possible: "D", "P", or "DP".
     Indeterminate {
         deny: bool,
         permit: bool,
@@ -363,8 +368,8 @@ fn unknown(permit: bool) -> Verdict {
     Verdict::Indeterminate { deny: !permit, permit }
 }
 
-/// 7.18: with those obligations that are for this effect. One that cannot be
-/// evaluated leaves the decision unknown.
+/// 7.18: adds the obligations for this effect. If one of them can't be evaluated,
+/// the decision is unknown.
 fn fulfil(verdict: Verdict, duties: &[Duty], asked: &Asked<'_>) -> Verdict {
     let Verdict::Decided(permit, others) = verdict else { return verdict };
     let mine: Vec<&Duty> = duties.iter().filter(|duty| duty.0 == permit).collect();
@@ -387,9 +392,10 @@ impl Policy {
         verdict
     }
 
-    /// Whether this or anything in it is "Indeterminate", also what an algorithm
-    /// never comes to. What is in a policy whose target doesn't match is no
-    /// part of the decision.
+    /// Whether this rule or policy, or any inside it, is "Indeterminate". Unlike
+    /// `value`, this also evaluates the children after the one at which an algorithm
+    /// stops. It skips the children of a policy whose target doesn't match, because
+    /// they aren't part of the decision.
     fn has_unknown(&self, asked: &Asked<'_>) -> bool {
         let inside = match self {
             Policy::Group { target, children, .. } if matches(target, asked) != Some(false) => &children[..],
@@ -399,8 +405,9 @@ impl Policy {
             || inside.iter().any(|child| child.has_unknown(asked))
     }
 
-    /// Whether a Permit of this means that all in it was tried: no algorithm in
-    /// it ends at a Permit.
+    /// Whether every combining algorithm in the policy goes on after a Permit. If the
+    /// decision is Permit, every child that `has_unknown` evaluates was then
+    /// evaluated for the decision too.
     fn tries_all_for_a_permit(&self) -> bool {
         match self {
             Policy::Rule(..) => true,
@@ -445,8 +452,8 @@ fn combined(algorithm: Algorithm, children: &[Policy], asked: &Asked<'_>) -> Ver
         Algorithm::PermitOverrides => overrides(true, children, asked),
         Algorithm::DenyUnlessPermit => unless(true, children, asked),
         Algorithm::PermitUnlessDeny => unless(false, children, asked),
-        // C.8. An algorithm that says nothing of the kinds of "Indeterminate"
-        // gives "DP" (C.1).
+        // C.8. An algorithm that doesn't distinguish the kinds of "Indeterminate"
+        // returns "DP" (C.1).
         Algorithm::FirstApplicable => {
             let mut verdicts = children.iter().map(|child| child.verdict(asked));
             match verdicts.find(|verdict| *verdict != Verdict::NotApplicable) {
@@ -474,7 +481,7 @@ fn combined(algorithm: Algorithm, children: &[Policy], asked: &Asked<'_>) -> Ver
     }
 }
 
-/// C.2 to C.5: the overriding effect is Permit, or else Deny.
+/// C.2 to C.5. `winning` is whether the effect that takes precedence is Permit.
 fn overrides(winning: bool, children: &[Policy], asked: &Asked<'_>) -> Verdict {
     let (mut wins, mut loses, mut either) = (false, false, false);
     let mut decided = None;
@@ -510,7 +517,7 @@ fn unless(winning: bool, children: &[Policy], asked: &Asked<'_>) -> Verdict {
     Verdict::Decided(!winning, others)
 }
 
-/// The decision, the number of obligations, and whether an algorithm covered
+/// The decision, the number of obligations, and whether a combining algorithm covered
 /// an error.
 type Answer = (Decision, usize, bool);
 
@@ -554,8 +561,8 @@ fn request(resources: &[Vec<Given>], other: &[Given], noons: usize) -> Request {
     request.with(category::ENVIRONMENT, CURRENT_TIME, vec![Value::parse(DataType::Time, NOON).unwrap(); noons])
 }
 
-/// Each way to look things up: those of a `Pdp` with its defaults, an index
-/// over the fewest children, and none.
+/// Returns the ways to look things up: a `Pdp` with the default settings, one with
+/// an index wherever possible, and one without any index.
 fn ways(xml: &str, current_time: CurrentTime) -> [Pdp; 3] {
     [(None, false), (Some(1), false), (Some(usize::MAX), true)].map(|(index_from, plain_bags)| {
         let mut builder =
@@ -575,7 +582,7 @@ fn the_engine_decides_as_the_specification_says() {
     let (from, count) = (number("XACML_SPECIFICATION_FROM", 0), number("XACML_SPECIFICATION", 1500));
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for case in from..from + count {
-        // Each case has numbers of its own, so that it can be run alone.
+        // Each case has its own seed, so that it can be run alone.
         let mut random = Random { state: case.wrapping_mul(0x5851_f42d_4c95_7f2d), tidy: false };
         let depth = random.below(3);
         let root = written::group(&mut random, depth);
@@ -592,8 +599,10 @@ fn the_engine_decides_as_the_specification_says() {
                 Asked { attributes, noons, current_time, unknown: Cell::new(0) }
             };
             let mut expected: Vec<Answer> = resources.iter().map(|resource| answer(&root, &asked(resource))).collect();
-            // Held to an evaluation that ends nowhere: every error that is told
-            // of is there, and the ones that are not are of what was never tried.
+            // Compares the covered errors with `has_unknown`, which also searches the
+            // children after the one at which an algorithm stops. A covered error
+            // must exist there too. If the decision is Permit and no algorithm stops
+            // at a Permit, the reverse also holds.
             for (resource, (decision, _, covered)) in resources.iter().zip(&expected) {
                 if *decision == Decision::Indeterminate {
                     continue;
@@ -636,9 +645,9 @@ fn the_engine_decides_as_the_specification_says() {
     }
 }
 
-/// A rule that an index could pass over for its condition, with a target that
-/// cannot be evaluated: it is "Indeterminate" whatever its condition is (7.11,
-/// table 4).
+/// An index could skip this rule because of its condition, but its target can't be
+/// evaluated. The rule is therefore "Indeterminate" whatever its condition is
+/// (7.11, table 4).
 #[test]
 fn a_function_that_fails_in_a_target_is_not_hidden_by_an_index() {
     let source = |id| Designator { category: 0, id, kind: Kind::Integer, must_be_present: false };

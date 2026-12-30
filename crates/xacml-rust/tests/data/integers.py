@@ -1,11 +1,13 @@
-"""What Python's integers give for the functions of core spec A.3 over xs:integer.
+"""Writes Python's results for the xs:integer functions of core spec A.3.
 
     python3 -I integers.py > integers.txt
 
-A line has two numbers, then their sum, difference, product, quotient and
-remainder, how they compare (-1, 0, 1), and the first as a double. An
-argument D*N is the digits D, N times. A result of more than 40 characters is
-the FNV-1a hash of its text, with its length. An error is a "-".
+Each line has two numbers, and then their sum, difference, product, quotient, and
+remainder, the result of comparing them (-1, 0, or 1), and the first number as a
+double. An argument D*N stands for the digits D repeated N times. A division by zero
+or a result of more than 4096 digits is written as "-". Any other result of more than
+40 characters is written as "#", the FNV-1a hash of its text, "/", and the length of
+its text.
 """
 
 import random
@@ -26,7 +28,8 @@ def text(number):
 
 
 def digits(number):
-    """str(), which has a limit of its own for long ones."""
+    """Returns the number in decimal. Converts 1000 digits at a time, because str() refuses
+    very long numbers (by default, more than 4300 digits)."""
     parts, sign, number = [], "-" if number < 0 else "", abs(number)
     while number >= 10**1000:
         number, low = divmod(number, 10**1000)
@@ -44,7 +47,8 @@ def read(written):
 
 
 def divide(a, b):
-    """Cut off at the decimal point, where Python takes the lower one."""
+    """Returns the quotient and the remainder, or `None` for both if `b` is 0. The quotient
+    is rounded toward zero, while Python's `//` rounds down."""
     if b == 0:
         return None, None
     quotient = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
@@ -62,7 +66,8 @@ def main():
     chance = random.Random(20261224)
     edges = [0, 1, -1, 2, 10, 2**31, 2**32, 2**53 + 1, 2**53 + 3, 3037000500, -3037000500]
     edges += [sign * (2**power + more) for power in (63, 64, 128) for sign in (1, -1) for more in (-1, 0, 1)]
-    # Half way between two doubles, and a little past it; and by the largest.
+    # Numbers halfway between two doubles, and a number just past the middle. Then
+    # numbers around the largest double.
     edges += [2**80 + 2**27, 2**80 + 3 * 2**27, 2**80 + 2**27 + 1]
     largest = (2**53 - 1) * 2**971
     edges += [largest, largest + 2**970 - 1, largest + 2**970, -largest - 2**970]
@@ -70,7 +75,8 @@ def main():
     for _ in range(100):
         pair = [chance.choice((1, -1)) * chance.getrandbits(chance.choice((8, 40, 63, 64, 65, 120, 200))) for _ in "ab"]
         pairs.append((str(pair[0]), str(pair[1])))
-    # Those that divide with nothing left, and so nearly.
+    # Products, which divide without a remainder, and products minus 1, which almost
+    # do.
     for _ in range(20):
         a, b = chance.getrandbits(100), -chance.getrandbits(70)
         pairs += [(str(a * b), str(b)), (str(a * b - 1), str(a))]

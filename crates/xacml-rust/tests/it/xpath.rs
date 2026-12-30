@@ -1,5 +1,6 @@
-//! XPath expressions in policies and requests, by the version they declare
-//! (core spec 5.5, 5.43 and 7.3.7). `src/xpath/tests.rs` tests XPath itself.
+//! Tests XPath expressions in policies and requests, depending on the version that
+//! they declare (core spec 5.5, 5.43, and 7.3.7). `src/xpath/tests.rs` tests XPath
+//! itself.
 
 use xacml_rust::{Decision, LoadErrorKind, Pdp, Response, Status, StatusCode, category};
 
@@ -24,7 +25,8 @@ fn literal(path: &str) -> String {
     format!(r#"<AttributeValue DataType="{XPATH}" XPathCategory="{resource}">{path}</AttributeValue>"#)
 }
 
-/// Whether so many nodes are selected, by a selector and by an expression.
+/// Returns two conditions that are true if the path selects this many nodes: one
+/// with a selector, and one with an XPath expression.
 fn counts(path: &str, count: usize) -> [String; 2] {
     let (resource, selected) = (category::RESOURCE, escaped(path));
     let selector = format!(
@@ -37,7 +39,8 @@ fn counts(path: &str, count: usize) -> [String; 2] {
     ]
 }
 
-/// A policy that permits on the condition, with this version declared.
+/// Returns a policy that permits if the condition is true, and that declares this
+/// version.
 fn declaring(version: Option<&str>, condition: &str) -> String {
     let defaults = version.map_or(String::new(), |version| defaults("Policy", version));
     policy("p", "deny-overrides", &rule("Permit", condition)).replacen("<Target/>", &(defaults + "<Target/>"), 1)
@@ -55,7 +58,7 @@ fn ask(xml: &str) -> Response {
     pdp.respond_to_xml(&request("", "")).unwrap()
 }
 
-/// How many nodes are selected, or why it fails.
+/// Returns how many nodes the path selects, or the status code of the error.
 fn selected(version: Option<&str>, path: &str) -> Result<usize, StatusCode> {
     let each = [0, 1].map(|way| {
         for count in 0..20 {
@@ -75,17 +78,20 @@ fn selected(version: Option<&str>, path: &str) -> Result<usize, StatusCode> {
 #[test]
 fn an_expression_means_what_its_version_says() {
     for (path, in_first, in_second) in [
-        // Texts of nodes in an order: as numbers, or as texts.
+        // The order of two nodes' texts: compared as numbers in 1.0, and as strings
+        // in 2.0.
         ("//a[b < //a/@n]", Ok(0), Ok(1)),
-        // The first of many nodes, or an error.
+        // Several nodes for a string: 1.0 uses the first one, and 2.0 gives an
+        // error.
         ("//a[string(//a) = 'x']", Ok(2), Err(StatusCode::ProcessingError)),
         ("//a[starts-with(//a, 'x')]", Ok(2), Err(StatusCode::ProcessingError)),
-        // A node that is no number is NaN, or an error.
+        // A text that isn't a number: NaN in 1.0, and an error in 2.0.
         ("//a[. != 1]", Ok(2), Err(StatusCode::ProcessingError)),
         ("//a[b = 10]", Ok(1), Ok(1)),
-        // No nodes and a boolean.
+        // Compares an empty node-set with a boolean.
         ("//a[c = false()]", Ok(2), Ok(0)),
-        // Division has a remainder in both, but not of nothing.
+        // Dividing integers can give a fraction in both versions. Arithmetic with
+        // an empty node-set gives NaN in 1.0, and nothing in 2.0.
         ("//a[3 div 2 = 1.5]", Ok(2), Ok(2)),
         ("//a[c + 1]", Ok(0), Ok(0)),
         ("//a[string(c + 1) = 'NaN']", Ok(2), Ok(0)),
@@ -108,20 +114,20 @@ fn every_form_can_be_selected() {
     ] {
         assert_eq!(selected(Some(ONE), path), Ok(count), "{path}");
         assert_eq!(selected(Some(TWO), path), Ok(count), "{path}");
-        // A policy declares the version for its selectors and XPath functions
+        // A policy must declare the version for its selectors and XPath functions
         // (core spec 5.5).
         for condition in counts(path, count) {
             let refused = Pdp::builder().root(declaring(None, &condition)).build();
             assert!(refused.is_err_and(|error| error.message.contains("<XPathVersion>")), "{path}");
         }
     }
-    // `p`, `xml` and, on `r` alone, nothing more.
+    // Only the namespaces `p` and `xml` are in scope on `r`.
     assert_eq!(selected(Some(ONE), "/r/namespace::*"), Ok(2));
     assert_eq!(selected(Some(TWO), "for $a in //a return $a/b"), Ok(1));
 }
 
-/// The nearest declaration holds (core spec 5.5): "The value of the XPath
-/// version" of a policy set is that of the policies in it that have none.
+/// Core spec 5.5: the nearest declaration applies. "The value of the XPath version"
+/// of a policy set also applies to the policies in it that don't declare one.
 #[test]
 fn the_nearest_version_holds() {
     let only_later = &counts("//a except //b", 3)[1];
@@ -135,8 +141,8 @@ fn the_nearest_version_holds() {
     assert!(!build(Some(ONE), None) && !build(Some(TWO), Some(ONE)) && !build(None, None));
 }
 
-/// Core spec 7.3.7: "the status code shall be syntax-error" when it is not
-/// nodes that are selected.
+/// Core spec 7.3.7: "the status code shall be syntax-error" if the expression
+/// selects something other than nodes.
 #[test]
 fn what_selects_no_nodes_is_an_error() {
     for (version, path) in [(ONE, "count(//a)"), (TWO, "count(//a)"), (ONE, "'a'"), (TWO, "//a/string()")] {
@@ -148,13 +154,14 @@ fn what_selects_no_nodes_is_an_error() {
     }
     assert_eq!(selected(Some(TWO), "data(//a)"), Err(StatusCode::SyntaxError));
     assert_eq!(selected(Some(TWO), "data(//none)"), Ok(0));
-    // A failure of XPath itself (core spec 7.3.7 and section 6).
+    // An error of XPath itself (core spec 7.3.7 and section 6).
     assert_eq!(selected(Some(TWO), "//a[b + 'x']"), Err(StatusCode::ProcessingError));
     assert_eq!(selected(Some(TWO), "//a[1 div 0 = 1]"), Err(StatusCode::ProcessingError));
     assert_eq!(selected(Some(ONE), "//a[1 div 0 = 1]"), Ok(0));
 }
 
-/// Core spec 5.43: `<RequestDefaults>` has the version of the request's own.
+/// Core spec 5.43: `<RequestDefaults>` has the version for the expressions in the
+/// request.
 #[test]
 fn a_request_has_a_version_of_its_own() {
     let many = |path: &str| {
@@ -185,7 +192,7 @@ fn a_request_has_a_version_of_its_own() {
     assert_eq!(ask(&two, "//a[b + 'x']"), Err(StatusCode::ProcessingError));
 }
 
-/// Expressions of any version stop at the budget, and no result is a Permit.
+/// Expressions of both versions stop at the budget, and never give a Permit.
 #[test]
 fn an_expression_stops_at_the_budget() {
     for (version, path) in [
@@ -202,11 +209,12 @@ fn an_expression_stops_at_the_budget() {
     }
 }
 
-/// On a test's stack of 2 MiB, in a build with no optimisation, at the deepest
-/// condition that loads.
+/// The deepest condition that loads must fit in a test's stack of 2 MiB, even in a
+/// build without optimization.
 #[test]
 fn the_deepest_expression_fits_the_stack_of_the_deepest_condition() {
-    // Each kind of what goes down, as deep as it may be.
+    // Expressions of each kind that can be nested, seven levels deep. With the
+    // condition around them, some are over the limit and must be refused.
     let nest = |open: &str, close: &str| "//a[".to_owned() + &open.repeat(7) + "1=1" + &close.repeat(7) + "]";
     for path in [
         nest("a[", "]"),
@@ -230,8 +238,8 @@ fn the_deepest_expression_fits_the_stack_of_the_deepest_condition() {
     }
 }
 
-/// `Content` and `xpathExpression` of the JSON Profile (4.2.3 and 4.2.4) mean
-/// what they do in XML, in each version.
+/// `Content` and `xpathExpression` of the JSON Profile (4.2.3 and 4.2.4) mean the
+/// same as in XML, in each version.
 #[cfg(feature = "json")]
 #[test]
 fn a_request_in_json_means_the_same() {

@@ -1,13 +1,14 @@
-//! Regular expressions of XPath functions 7.6: those of XML Schema part 2,
-//! appendix F, with `^`, `$` and quantifiers that take as little as they can.
-//! They are read by that grammar and written anew in the language of the
-//! `regex` crate, whose engine, `regex-automata`, is used here without it: the
-//! engine says how much memory a pattern takes, and lets us keep that within
-//! limits. What the grammar does not have is refused, and so are the two
-//! parts that are not supported: back references and `\p{Is…}` blocks.
+//! The regular expressions of XPath functions 7.6. Their syntax is that of XML
+//! Schema part 2, appendix F, with `^`, `$`, and reluctant quantifiers.
 //!
-//! That engine takes time in proportion to the text and to the pattern, so no
-//! pattern can hang a decision; the budget counts both.
+//! Each pattern is parsed by that grammar and translated to the syntax of the
+//! `regex` crate. The engine of that crate, `regex-automata`, is used directly,
+//! because it reports how much memory a pattern takes and supports limits. A
+//! pattern that isn't in the grammar is an error. The two unsupported features
+//! are also errors: back references and `\p{Is…}` blocks.
+//!
+//! The time for a match is proportional to the length of the text and the size
+//! of the pattern, so no pattern can block a decision. The budget counts both.
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -23,26 +24,28 @@ use crate::budget::Budget;
 use crate::error::{BudgetExceeded, LoadErrorKind, quoted};
 use crate::text::Text;
 
-/// The longest pattern compiled, in bytes.
+/// Maximum length of a pattern, in bytes.
 const MAX_PATTERN: usize = 4096;
-/// The most memory one compiled pattern may take, in bytes. One `\w` takes
-/// about 55,000.
+/// Maximum memory of each automaton that the engine builds for a pattern, in
+/// bytes. One `\w` takes about 55,000.
 const MAX_COMPILED: usize = 1 << 20;
-/// The memory that one match may build up to be quicker, besides what goes by
-/// the size of the pattern. When that is too little it matches slower, as the
-/// steps that it takes allow for.
+/// Maximum memory that one match can use as a cache, in addition to memory that
+/// depends on the size of the pattern. If the cache is too small, matching is
+/// slower. The number of steps for a match allows for that.
 const MAX_CACHE: usize = 1 << 18;
-/// How much of that memory is kept for the next match: by all the patterns of
-/// a `Pdp`, whichever threads use them, and by those of one call. What is over
-/// is freed after the match, and has to be built again.
+/// Maximum memory of the caches that are kept for later matches: for all
+/// patterns of a `Pdp`, whichever threads use them, and for the patterns of one
+/// call. A cache that exceeds the limit is freed after the match and has to be
+/// created again.
 const KEPT_BY_A_LOAD: usize = 1 << 26;
 const KEPT_BY_A_CALL: usize = 1 << 24;
-/// How deep groups, and classes in classes, may nest.
+/// Maximum nesting of groups, and of classes in classes.
 const MAX_NESTING: usize = 50;
-/// How much memory all compiled patterns of one load may take: that of some
-/// hundred like `\w+@\w+`, or of ten thousands with no class of letters.
+/// Maximum memory of all compiled patterns of one load. This is enough for some
+/// hundred patterns like `\w+@\w+`, or for ten thousands without a class of
+/// letters.
 const MAX_TOGETHER: usize = 1 << 27;
-/// What a compiled pattern takes besides what the engine says.
+/// The memory of a compiled pattern in addition to what the engine reports.
 const EACH: usize = 2000;
 
 const NAME_START: &str = r"\p{L}\p{Nl}_:";
@@ -54,13 +57,14 @@ const NOT_A_WORD: &str = r"\p{P}\p{Z}\p{C}";
 pub(crate) struct Pattern {
     regex: Regex,
     size: Size,
-    /// Its memory from earlier matches, with the size that was counted: one
-    /// for each that ran at the same time.
+    /// The caches that earlier matches left, each with the size that was
+    /// counted for it. Matches that run at the same time use different caches.
     caches: Mutex<Vec<(Cache, usize)>>,
     room: Arc<Room>,
 }
 
-/// The memory that patterns keep between matches, by its true size.
+/// Counts the memory of the caches that patterns keep between matches, by their
+/// actual size.
 #[derive(Debug)]
 struct Room {
     used: AtomicUsize,
@@ -68,7 +72,8 @@ struct Room {
 }
 
 impl Room {
-    /// Takes so much more, unless that is too much.
+    /// Reserves more memory. Returns `false` and reserves nothing if that would
+    /// exceed the limit.
     fn take(&self, more: usize) -> bool {
         let fits = more == 0 || self.used.fetch_add(more, Ordering::Relaxed) + more <= self.most;
         if !fits {
@@ -82,23 +87,24 @@ impl Room {
     }
 }
 
-/// What a pattern costs, reckoned from its text before it is compiled. Each
-/// part counts as often as a quantifier repeats it.
+/// The estimated cost of a pattern, calculated from its text before it's
+/// compiled. Each part counts as many times as its quantifier repeats it.
 #[derive(Debug, Clone, Copy, Default)]
 struct Size {
-    /// Its parts. Each may have to be tried at each byte of a text.
+    /// The number of parts. Each part may have to be tried at every byte of a
+    /// text.
     parts: usize,
-    /// About how many bytes it takes when compiled.
+    /// The approximate memory of the compiled pattern, in bytes.
     memory: usize,
 }
 
 impl Size {
     const PART: Size = Size { parts: 1, memory: 100 };
     const CLASS: Size = Size { parts: 1, memory: 1200 };
-    /// What a class of letters or the like adds.
+    /// The additional memory for a class such as the letters.
     const LETTERS: usize = 60_000;
     const DIGITS: usize = 6000;
-    /// What each character or range in a class adds.
+    /// The additional memory for each character or range in a class.
     const RANGE: usize = 60;
 
     fn and(self, other: Size) -> Size {
@@ -111,11 +117,12 @@ impl Size {
 }
 
 impl Pattern {
-    /// Whether it matches anywhere in the text. Both must be in the form of
-    /// [`Text::compared`].
+    /// Returns whether the pattern matches anywhere in the text. Both must be
+    /// in the form that [`Text::compared`] returns.
     pub fn is_match(&self, text: &str, budget: &Budget) -> Result<bool, BudgetExceeded> {
-        // At worst some 5 ns for each byte and part. The memory that it needs
-        // may have to be made first, whether an earlier match left it or not.
+        // Each byte takes at most about 5 ns for each part of the pattern. The
+        // memory of the pattern also counts, because a match may have to create
+        // its cache first. It counts even if an earlier match left a cache.
         budget.steps((text.len() + 1).saturating_mul(self.size.parts + 16) / 4)?;
         budget.steps(self.size.memory / 512)?;
         let kept = self.caches.lock().unwrap_or_else(PoisonError::into_inner).pop();
@@ -131,7 +138,7 @@ impl Pattern {
     }
 }
 
-/// The patterns that were compiled, each once.
+/// The compiled patterns. Each pattern is only compiled once.
 #[derive(Debug)]
 pub(crate) struct Patterns {
     known: HashMap<Text, Arc<Pattern>>,
@@ -152,15 +159,16 @@ impl Patterns {
         Patterns { known: HashMap::new(), memory: 0, room: Room { used: AtomicUsize::new(0), most }.into() }
     }
 
-    /// Compiles a pattern that a policy writes out.
+    /// Compiles a pattern that is a literal in a policy.
     pub fn load(&mut self, pattern: &Text) -> Result<Arc<Pattern>, (LoadErrorKind, String)> {
         let unsupported = |error| (LoadErrorKind::Unsupported, error);
         if let Some(known) = self.known.get(pattern) {
             return Ok(known.clone());
         }
         let read = Read::new(pattern.compared()).map_err(unsupported)?;
-        // Not one is compiled that would be over what is left. One that is
-        // refused took the time of the largest.
+        // A pattern whose estimate exceeds the remaining memory isn't compiled.
+        // A pattern that the engine refuses counts as much as the largest
+        // allowed pattern, because the attempt takes as much time.
         let before = self.memory;
         self.take(before, read.size.memory)?;
         let compiled = self.keep(pattern, read);
@@ -168,7 +176,8 @@ impl Patterns {
         compiled.map_err(unsupported)
     }
 
-    /// Counts a pattern of a load, after so much for those before it.
+    /// Counts the memory of a pattern in addition to `before`, the memory of
+    /// the patterns before it.
     fn take(&mut self, before: usize, memory: usize) -> Result<(), (LoadErrorKind, String)> {
         self.memory = before.saturating_add(memory);
         if self.memory > MAX_TOGETHER {
@@ -178,8 +187,8 @@ impl Patterns {
         Ok(())
     }
 
-    /// Compiles a pattern that an expression gives. That takes steps, which
-    /// also bound the memory that all of one call take.
+    /// Compiles a pattern that is the result of an expression. This takes
+    /// steps, which also limit the memory of all patterns in one call.
     pub fn find(&mut self, pattern: &Text, budget: &Budget) -> Result<Result<Arc<Pattern>, String>, BudgetExceeded> {
         budget.bytes(pattern.len())?;
         if let Some(known) = self.known.get(pattern) {
@@ -205,7 +214,7 @@ impl Patterns {
     }
 }
 
-/// A pattern in the other language.
+/// A pattern that was translated to the syntax of the `regex` crate.
 struct Read {
     text: String,
     size: Size,
@@ -230,28 +239,29 @@ impl Read {
             Some(_) => "a regular expression that takes too much memory".to_owned(),
             None => format!("not a valid regular expression: {error}"),
         })?;
-        // What it was reckoned to take may be too little, and never counts
-        // for less than it was.
+        // The estimate may be too low, so the larger of the estimate and the
+        // actual size counts.
         let size = Size { memory: self.size.memory.max(EACH + regex.memory_usage()), ..self.size };
         Ok(Pattern { regex, size, caches: Mutex::default(), room })
     }
 
-    /// Builds it as the `regex` crate does.
+    /// Builds the engine with the same syntax settings as the `regex` crate.
     fn build(&self, memory: usize) -> Result<Regex, Box<BuildError>> {
         let config = Config::new().nfa_size_limit(Some(memory)).hybrid_cache_capacity(MAX_CACHE);
         Regex::builder().configure(config).syntax(syntax::Config::new()).build(&self.text).map_err(Box::new)
     }
 }
 
-/// Reads by the productions of appendix F, which each method names.
+/// Parses a pattern by the productions of appendix F. The comment of each
+/// method names its production.
 struct Reader<'p> {
     left: Peekable<Chars<'p>>,
     out: String,
 }
 
-/// What the escape of a class of characters is.
+/// The result of parsing an escape.
 struct Escape {
-    /// The character, when it stands for one alone.
+    /// The character, if the escape stands for a single one.
     one: Option<char>,
     memory: usize,
 }
@@ -263,15 +273,16 @@ impl Reader<'_> {
         self.left.next_if_eq(&wanted).is_some()
     }
 
-    /// The character after the next.
+    /// Returns the character after the next one, without consuming either.
     fn second(&self) -> Option<char> {
         self.left.clone().nth(1)
     }
 
-    /// Writes one character that means itself. The other language has syntax
-    /// that this one doesn't, such as `[:digit:]`, `&&` and `\b`, and may get
-    /// more. So no character of ASCII is written as it is, but letters and
-    /// digits, and those can't be syntax without one of the others before them.
+    /// Writes a character that stands for itself. The `regex` syntax has
+    /// features that XML Schema doesn't have, such as `[:digit:]`, `&&`, and
+    /// `\b`, and future versions may add more. Every ASCII character except
+    /// letters and digits is therefore written as an escape. Letters and digits
+    /// can only be syntax after one of the other characters.
     fn write(&mut self, character: char) {
         if !character.is_ascii() || character.is_ascii_alphanumeric() {
             self.out.push(character);
@@ -280,7 +291,7 @@ impl Reader<'_> {
         }
     }
 
-    /// `regExp` and `branch`, up to the end or a `)`.
+    /// Parses `regExp` and `branch`, up to the end or a `)`.
     fn expression(&mut self, nesting: usize) -> Part<Size> {
         if nesting > MAX_NESTING {
             return Err("groups that nest too deep");
@@ -300,11 +311,12 @@ impl Reader<'_> {
         Ok(size)
     }
 
-    /// `piece`: an atom and its quantifier.
+    /// Parses `piece`: an atom and its quantifier.
     fn piece(&mut self, nesting: usize) -> Part<Size> {
         let size = match self.left.next().ok_or("nothing where a part should be")? {
             anchor @ ('^' | '$') => {
-                // With no quantifier, for there is nothing to repeat.
+                // An anchor can't have a quantifier, because there is nothing
+                // to repeat.
                 self.out.push(anchor);
                 return Ok(Size::PART);
             }
@@ -324,7 +336,7 @@ impl Reader<'_> {
                 let memory = self.class(nesting)?;
                 Size { memory, ..Size::CLASS }
             }
-            // XPath's dot leaves out the carriage return too.
+            // In XPath, the dot doesn't match a carriage return either.
             '.' => {
                 self.out.push_str(r"[^\n\r]");
                 Size::CLASS
@@ -343,7 +355,7 @@ impl Reader<'_> {
         self.quantifier(size)
     }
 
-    /// `quantifier`, with the `?` that XPath allows after it.
+    /// Parses `quantifier`, and the `?` that XPath allows after it.
     fn quantifier(&mut self, size: Size) -> Part<Size> {
         let times = match self.left.next_if(|next| matches!(next, '?' | '*' | '+' | '{')) {
             None => return Ok(size),
@@ -359,7 +371,9 @@ impl Reader<'_> {
         Ok(size.times(times.max(1)).and(Size::PART))
     }
 
-    /// `quantity`: gives the most times that the part is written out.
+    /// Parses `quantity` and returns the repetition count used to estimate
+    /// compiled size. This is the upper bound for `{n,m}`, `n` for `{n}`,
+    /// and `n + 1` for `{n,}`.
     fn quantity(&mut self) -> Part<usize> {
         const WRONG: &str = "a quantifier that is not {n}, {n,} or {n,m}";
         let least = self.number()?.ok_or(WRONG)?;
@@ -386,13 +400,13 @@ impl Reader<'_> {
         Ok(number.map(|number| number as usize))
     }
 
-    /// `charClassExpr`, after its `[`. Gives the memory it takes.
+    /// Parses `charClassExpr` after its `[`. Returns the estimated memory.
     fn class(&mut self, nesting: usize) -> Part<usize> {
         if nesting > MAX_NESTING {
             return Err("classes that nest too deep");
         }
-        // The group has brackets of its own, since a `^` in the other
-        // language would be about all that follows, what is subtracted too.
+        // The group gets its own brackets. Otherwise, a `^` would also negate
+        // the subtraction in the `regex` syntax.
         self.out.push_str("[[");
         if self.next_is('^') {
             self.out.push('^');
@@ -416,7 +430,8 @@ impl Reader<'_> {
                     self.out.push(']');
                     return Ok(memory);
                 }
-                // One that means itself may only be the first or the last.
+                // An unescaped `-` that stands for itself can only be the first
+                // or the last character.
                 '-' => {
                     let is_last = match self.left.peek() {
                         Some(']') => true,
@@ -447,12 +462,13 @@ impl Reader<'_> {
         }
     }
 
-    /// The rest of a `seRange`, if its first character begins one.
+    /// Parses the rest of a `seRange`, if `start` is the start of one.
     fn range(&mut self, start: char) -> Part<()> {
         if self.left.peek() != Some(&'-') {
             return Ok(());
         }
-        // Here the `-` is the last character, or subtracts a class.
+        // In these cases, the `-` is the last character or starts a
+        // subtraction.
         match self.second() {
             Some(']' | '[') | None => return Ok(()),
             Some('-') if self.left.clone().nth(2) == Some('[') => return Ok(()),
@@ -472,7 +488,7 @@ impl Reader<'_> {
         if end < start { Err("a range whose end is before its start") } else { Ok(()) }
     }
 
-    /// `charClassEsc`, after its backslash.
+    /// Parses `charClassEsc` after its backslash.
     fn escape(&mut self) -> Part<Escape> {
         let escape = self.left.next().ok_or("a backslash with nothing after it")?;
         let (class, memory) = match escape {
@@ -482,8 +498,9 @@ impl Reader<'_> {
             'I' => (format!("[^{NAME_START}]"), Size::LETTERS),
             'c' => (format!("[{NAME}]"), Size::LETTERS),
             'C' => (format!("[^{NAME}]"), Size::LETTERS),
-            // In XML Schema a word character is any but punctuation,
-            // separators and the "other" category; `+` and `$` are.
+            // In XML Schema, every character is a word character except
+            // punctuation, separators, and the category "other". `+` and `$`
+            // are therefore word characters.
             'w' => (format!("[^{NOT_A_WORD}]"), Size::LETTERS),
             'W' => (format!("[{NOT_A_WORD}]"), Size::LETTERS),
             'd' => (r"\p{Nd}".to_owned(), Size::DIGITS),
@@ -510,7 +527,7 @@ impl Reader<'_> {
         Ok(Escape { one: None, memory })
     }
 
-    /// `IsCategory`, with its braces.
+    /// Parses `IsCategory` with its braces.
     fn category(&mut self) -> Part<String> {
         const WRONG: &str = "a \\p or \\P with no known {category}";
         if !self.next_is('{') {

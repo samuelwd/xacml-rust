@@ -1,13 +1,13 @@
-//! What goes back with a decision: obligations and advice (core spec 7.18),
-//! and the XML of a response (5.47 to 5.58), read back with an XML reader.
+//! Tests what a response has besides the decision: obligations and advice (core
+//! spec 7.18). Also tests the XML of a response (5.47 to 5.58) by parsing it.
 
 use roxmltree::{Document, Node};
 use xacml_rust::{Attribute, Attributes, DataType, Pdp, Request, Response, StatusCode, Value, category};
 
 use crate::support::{STRING, apply, load, policy, rule, set, string};
 
-/// `<ObligationExpressions>` and `<AdviceExpressions>` that name one of each,
-/// for the decision `on`.
+/// Returns `<ObligationExpressions>` and `<AdviceExpressions>` with one obligation
+/// and one advice each, for the decision `on`.
 fn duties(name: &str, on: &str) -> String {
     format!(
         r#"<ObligationExpressions><ObligationExpression ObligationId="do-{name}" FulfillOn="{on}"/>
@@ -16,7 +16,7 @@ fn duties(name: &str, on: &str) -> String {
     )
 }
 
-/// The names of the obligations and of the advice, each in order.
+/// Returns the decision, and the sorted IDs of the obligations and advice.
 fn told(xml: &str) -> (String, Vec<String>) {
     let outcome = load(xml).unwrap_or_else(|error| panic!("{error}\n{xml}")).decide(&Request::new()).unwrap();
     let duties = outcome.obligations.iter().chain(&outcome.advice);
@@ -25,9 +25,10 @@ fn told(xml: &str) -> (String, Vec<String>) {
     (outcome.decision.name().to_owned(), names)
 }
 
-/// Core spec 7.18: they go up when the result is the one they are for, from
-/// each child that was evaluated. None of these algorithms can stop at the
-/// first child here, as the other decision would win over it (C.2 to C.7).
+/// Core spec 7.18: a policy or policy set returns the obligations and advice for
+/// its own decision from every child that was evaluated. None of the algorithms
+/// here can stop at the first child, because the other decision would take
+/// precedence over it (C.2 to C.7).
 #[test]
 fn the_duties_of_every_child_go_up_with_the_decision() {
     for (combining, on, other) in [
@@ -45,14 +46,15 @@ fn the_duties_of_every_child_go_up_with_the_decision() {
         assert_eq!(told(&policy("p", combining, &(ruled("a", on) + &ruled("b", on)))), expected, "rules, {combining}");
         let held = |name: &str| policy(name, "deny-overrides", &(rule(on, "") + &duties(name, on)));
         assert_eq!(told(&set("s", combining, &(held("a") + &held("b")))), expected, "policies, {combining}");
-        // Those for the other decision stay behind (5.39 and 5.40).
+        // Obligations and advice for the other decision aren't returned (5.39 and
+        // 5.40).
         let xml = policy("p", combining, &(rule(on, "") + &duties("a", other)));
         assert_eq!(told(&xml), (on.to_owned(), vec![]), "{combining}");
     }
 }
 
-/// Core spec 5.41: the Category and the Issuer of an assignment are those of
-/// its expression, and are not there when the expression has none.
+/// Core spec 5.41: an assignment has the `Category` and `Issuer` of its expression,
+/// and leaves out each one that the expression doesn't have.
 #[test]
 fn an_assignment_keeps_its_category_and_issuer() {
     let assignment = |more: &str| {
@@ -101,10 +103,11 @@ fn attributes<'a>(node: Node<'a, '_>, names: &[&str]) -> Vec<&'a str> {
     names.iter().map(|name| crate::support::attribute(node, name).unwrap_or("-")).collect()
 }
 
-/// Text that XML has to escape, in each place where a name can stand.
+/// Text with characters that XML must escape, used as a value and as an issuer.
 const AWKWARD: &str = r#"<a> & "b""#;
 
-/// Core spec 5.46 and 5.48: an attribute sent back is the one that came.
+/// Core spec 5.46 and 5.48: an attribute in the result is the same as in the
+/// request.
 #[test]
 fn an_attribute_sent_back_keeps_its_issuer() {
     let mut group = Attributes::new(category::SUBJECT);
@@ -124,7 +127,8 @@ fn an_attribute_sent_back_keeps_its_issuer() {
     assert_eq!(elements(&document, "AttributeValue")[0].text(), Some(AWKWARD));
 }
 
-/// Core spec 5.58: the names of the attribute that was missing.
+/// Core spec 5.58: the status detail has every part of the name of the missing
+/// attribute.
 #[test]
 fn a_missing_attribute_is_named_in_full() {
     let ask = |issuer: &str| {
@@ -149,7 +153,8 @@ fn a_missing_attribute_is_named_in_full() {
     }
 }
 
-/// Core spec 5.49. An id is an `anyURI`, which can hold an ampersand.
+/// Core spec 5.49. The ID of a policy is an `anyURI`, which can contain an
+/// ampersand.
 #[test]
 fn the_ids_of_policies_can_be_read_back() {
     let inner = policy("urn:example:p?a=1&amp;b=2", "deny-overrides", &rule("Permit", ""));

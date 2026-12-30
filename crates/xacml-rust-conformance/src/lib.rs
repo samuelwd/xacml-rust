@@ -37,8 +37,8 @@ pub enum Verdict {
         expected: String,
         /// Those parts of the actual answer.
         found: String,
-        /// Whether the library permits something that the suite doesn't. This
-        /// always makes the run fail.
+        /// Whether the library returns more `Permit` decisions than the suite
+        /// expects. This always makes the run fail.
         over_permits: bool,
     },
 }
@@ -71,7 +71,7 @@ pub fn run(case: &Case) -> Result<Verdict, String> {
         }
     };
     let response = pdp.respond_to_xml(&case.request).map_err(|stopped| stopped.to_string())?;
-    // Through XML and back, so that what is written is tested too.
+    // Writes the response as XML and reads it again, which also tests the writer.
     let found = Answer::read(&response.to_xml().map_err(|error| error.to_string())?)?;
     let whole = Request::from_xml_whole(&case.request, pdp.request_limits());
     if whole.is_ok() != Request::from_xml(&case.request, pdp.request_limits()).is_ok() {
@@ -115,11 +115,12 @@ pub fn run(case: &Case) -> Result<Verdict, String> {
     })
 }
 
-/// Checks that a function that sees the results changes nothing of the response, and
-/// that it's called for each, in their order and with what the policies saw.
+/// Checks that `respond_with` and `respond` agree and that the callback sees
+/// each result once, in order. For separate results, compares the individual
+/// request's attributes with those included in the result.
 fn check_observed(pdp: &Pdp, request: &Request) -> Result<(), String> {
     let text = |response: &Response| response.to_xml().map_err(|error| error.to_string());
-    // Included in the result, an attribute shows what the engine decided about.
+    // With `include_in_result`, each result lists the attributes that it is about.
     let mut request = request.clone();
     let attributes = request.groups.iter_mut().flat_map(|group| &mut group.attributes);
     attributes.for_each(|attribute| attribute.include_in_result = true);
@@ -151,7 +152,7 @@ fn check_observed(pdp: &Pdp, request: &Request) -> Result<(), String> {
         let mut saw = saw.clone();
         included.sort_unstable();
         saw.sort_unstable();
-        // An error of the request itself has no attributes in its result.
+        // A result for an error in the request itself has no attributes.
         if saw != included && !(included.is_empty() && outcome.decision == Decision::Indeterminate) {
             return Err(format!("respond_with shows {saw:?} for a result about {included:?}"));
         }
@@ -206,8 +207,8 @@ pub struct Report {
     pub refused_as_allowed: Vec<(String, String)>,
     /// The cases that differ in the way that the table lists.
     pub known: Vec<(String, Verdict)>,
-    /// The number of cases whose request was also asked in JSON, and had the
-    /// same answer. 0 without the feature `json`.
+    /// The number of cases whose policies loaded and whose XML and JSON
+    /// requests were both accepted or both rejected. Zero without `json`.
     pub in_json: usize,
     /// The reasons that the run fails, one line for each. Empty if it passes.
     pub failures: Vec<String>,
@@ -268,9 +269,9 @@ impl Report {
 /// Runs the OASIS suite. The first report is for its main cases, and the second
 /// for its cases of deprecated features.
 ///
-/// The run fails if a case is missing or added, or if the table of known
-/// differences names a case that isn't in the suite. `scripts/suite.sh` checks
-/// that the files haven't been changed.
+/// The run fails if either folder has the wrong number of cases or the table
+/// of known differences names a missing case. `scripts/suite.sh` checks that
+/// the files haven't been changed.
 ///
 /// # Errors
 ///

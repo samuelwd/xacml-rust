@@ -1,5 +1,5 @@
-//! What a decision's record costs the caller's thread, and how many records a
-//! second the log writes.
+//! Measures how long recording a decision takes on the caller's thread, and how
+//! many records per second the log writes.
 //!
 //! ```sh
 //! cargo bench --features decision,ocsf,forward --bench cost
@@ -28,7 +28,7 @@ impl Write for Nowhere {
     }
 }
 
-/// A receiver that has each batch at once.
+/// A receiver that accepts each batch immediately.
 impl Transport for Nowhere {
     fn send(&mut self, records: &[Item], _: Duration) -> Delivery {
         black_box(records);
@@ -60,7 +60,8 @@ fn log(privacy: Privacy, to: Destination) -> AuditLog {
         .expect("a log")
 }
 
-/// Nanoseconds of each call, sorted: calls at a pace that the log keeps up with.
+/// Records `count` events at a pace that the log can keep up with. Returns the
+/// duration of each call in nanoseconds, sorted.
 fn calls(logger: &Logger, input: &Arc<Value>, count: usize) -> Vec<u64> {
     let mut taken = Vec::with_capacity(count);
     for _ in 0..count {

@@ -17,9 +17,9 @@ use crate::provide::{MOST_ASKED, MOST_BYTES, PolicyProvider, PolicyReference, Pr
 use crate::text::Text;
 use crate::xml::{Limits, parse};
 
-/// The folder within the folder, for what references name.
+/// The subfolder with the policies that references can name.
 const REFERENCES: &str = "references";
-/// How often the folder is read when its files change meanwhile.
+/// Maximum number of attempts to read the folder if its files keep changing.
 const TRIES: usize = 5;
 
 /// A [`PolicyProvider`] that reads policies from a folder.
@@ -48,9 +48,11 @@ const TRIES: usize = 5;
 ///   than [`Limits::document_bytes`]
 /// - A symbolic link to a file outside the folder. Links within the folder work,
 ///   and the folder itself can be a link.
-/// - A file that is replaced by a link, a pipe, or a device while the folder is
-///   read. Loading doesn't wait for a pipe or device.
-/// - Two files in `references` that have the same ID and version
+/// - A file that is replaced by a pipe, a device, or a link to a file outside the
+///   folder while the folder is read. On Unix, loading doesn't wait for a pipe or
+///   device.
+/// - Two policies or two policy sets in `references` with the same ID and
+///   version
 /// - A file in `references` without a valid ID and version
 /// - More than 10,000 files, or 256 MiB in all files together
 ///
@@ -67,8 +69,9 @@ const TRIES: usize = 5;
 /// the same with your own files, write them to a new folder, make `folder` a
 /// symbolic link, and point it to the new folder.
 ///
-/// If a file or link changes while the folder is read, it's read again, up to 5
-/// times. If you change several files one after the other, reload when you're done.
+/// If a file or link changes while the folder is read, reading starts again, up
+/// to 5 attempts in total. If you change several files one after the other,
+/// reload when you're done.
 /// A reload before that can load some old and some new files.
 ///
 /// > **Warning:** Whoever can write to the folder controls access.
@@ -85,7 +88,8 @@ const TRIES: usize = 5;
 /// ```
 pub struct PolicyFolder {
     folder: PathBuf,
-    /// What the last call to `roots` read, for the calls to `policy` after it.
+    /// The policies for references that the last call to `roots` read. `policy`
+    /// uses them.
     read: Mutex<Option<References>>,
 }
 
@@ -96,15 +100,18 @@ impl PolicyFolder {
         PolicyFolder { folder: folder.into(), read: Mutex::new(None) }
     }
 
-    /// Reads all files, as they are at one time. What is there is listed before and
-    /// after: a folder that was replaced in between, as Kubernetes does, shows in
-    /// where the links lead, and a file in its length and time.
+    /// Reads all files, and starts again if they change in the meantime. For
+    /// this, it lists the files before and after reading them, and compares the
+    /// lists. If the folder is replaced in between, as Kubernetes does, the
+    /// links lead to different paths. If a file is changed in place, this is
+    /// only detected if its length or modification time differs.
     fn read(&self, limits: &Limits, mut midway: impl FnMut()) -> Result<Read, LookupError> {
         let mut result = Err(failure(&self.folder, "its files kept changing while they were read"));
         for _ in 0..TRIES {
             let files = match Files::list(&self.folder) {
                 Ok(files) => files,
-                // The folder that a link led to may just have gone.
+                // The folder that a link points to may have been deleted just
+                // now.
                 Err(error) => {
                     result = Err(error);
                     continue;
@@ -127,17 +134,18 @@ impl fmt::Debug for PolicyFolder {
     }
 }
 
-/// The policies for references, by kind and identifier, and then by version, the
-/// oldest first.
+/// The policies for references, by kind (`true` for a policy set) and ID, and
+/// then by version, oldest first.
 type References = HashMap<(bool, Text), BTreeMap<Vec<u64>, ProvidedPolicy>>;
-/// The roots, and the policies for references.
+/// The root policies, and the policies for references.
 type Read = (Vec<ProvidedPolicy>, References);
 
 fn failure(path: &Path, what: impl fmt::Display) -> LookupError {
     LookupError::new(format!("{path:?}: {what}"))
 }
 
-/// A folder: the path that errors have, and where it is.
+/// A folder or file: the path for error messages, and the real path without
+/// links.
 struct Folder {
     path: PathBuf,
     real: PathBuf,
@@ -150,19 +158,19 @@ struct Policy {
     file: Regular,
 }
 
-/// Which regular file it is, and in what state.
+/// Identifies a regular file and its state.
 #[derive(PartialEq, Eq)]
 struct Regular {
-    /// The device and the number of the file there.
+    /// The device, and the inode number on it.
     #[cfg(unix)]
     number: (u64, u64),
     length: u64,
-    /// `None` where the system does not tell.
+    /// `None` if the system doesn't provide it.
     modified: Option<SystemTime>,
 }
 
 impl Regular {
-    /// `None` for whatever else is no regular file, a link too.
+    /// Returns `None` if this isn't a regular file, for example if it's a link.
     fn of(data: &fs::Metadata) -> Option<Self> {
         data.is_file().then(|| Regular {
             #[cfg(unix)]
@@ -174,8 +182,8 @@ impl Regular {
 }
 
 impl Folder {
-    /// Follows the links of something in this folder. What they lead to must be in
-    /// the whole policy folder.
+    /// Resolves the links of an entry of this folder. The target must be inside
+    /// `whole`, the whole policy folder.
     fn find(&self, name: &OsStr, whole: &Path) -> Result<Folder, LookupError> {
         let path = self.path.join(name);
         let real = fs::canonicalize(self.real.join(name)).map_err(|error| failure(&path, error))?;
@@ -187,7 +195,8 @@ impl Folder {
 
     fn policy(self) -> Result<Policy, LookupError> {
         let Folder { path, real } = self;
-        // All links were followed, so one that is there now is new.
+        // `real` has no links in it, so if there is one now, it was created
+        // after the path was resolved.
         let data = fs::symlink_metadata(&real).map_err(|error| failure(&path, error))?;
         let file = Regular::of(&data).ok_or_else(|| failure(&path, "not a regular file"))?;
         Ok(Policy { path, real, file })
@@ -195,9 +204,11 @@ impl Folder {
 }
 
 impl Policy {
-    /// Reads the file that was listed, and no more of it than one byte over the
-    /// limit. Whatever is in its place by now is not read, and not waited for: a
-    /// pipe has no end until its writer comes, and a device may never have one.
+    /// Reads the file, up to one byte more than the limit. Fails if the path no
+    /// longer leads to the file that was listed. On Unix, the file is opened
+    /// without following a link or waiting, because opening a pipe would
+    /// otherwise wait for a writer. Anything but a regular file is refused
+    /// before it's read, because reading a device might never end.
     fn read(&self, most: usize) -> Result<String, LookupError> {
         let fail = |error| failure(&self.path, error);
         let mut options = File::options();
@@ -221,7 +232,7 @@ impl Policy {
     }
 }
 
-/// What is in the policy folder, each part by name.
+/// The files of the policy folder, each list sorted by name.
 #[derive(Default, PartialEq, Eq)]
 struct Files {
     roots: Vec<Policy>,
@@ -231,7 +242,8 @@ struct Files {
 impl Files {
     fn list(folder: &Path) -> Result<Self, LookupError> {
         let whole = fs::canonicalize(folder).map_err(|error| failure(folder, error))?;
-        // All goes by where the folder is now, so that a link to it may change.
+        // Uses the real path of the folder from here on, so that a link to the
+        // folder can change in the meantime.
         let folder = Folder { path: folder.to_owned(), real: whole.clone() };
         let mut files = Files::default();
         let mut inner = None;
@@ -253,7 +265,8 @@ impl Files {
         };
         let roots = self.roots.iter().map(|file| Ok(file.provide(read(file)?))).collect::<Result<_, LookupError>>()?;
         let mut references: References = HashMap::new();
-        // For the message when a version is there twice.
+        // The path of each version, for the error message if there is a
+        // duplicate.
         let mut paths: HashMap<_, &Path> = HashMap::new();
         for file in &self.references {
             let text = read(file)?;
@@ -272,8 +285,8 @@ impl Files {
     }
 }
 
-/// The policies of one folder, at most so many. `references` is for the folder
-/// of that name, where there may be one.
+/// Returns the policies in one folder, at most `most`. If `references` is
+/// `Some`, a subfolder named `references` is allowed, and is stored there.
 fn policies_in(
     folder: &Folder,
     whole: &Path,
@@ -316,8 +329,10 @@ impl PolicyProvider for PolicyFolder {
     fn policy(&self, wanted: &PolicyReference) -> Result<Option<ProvidedPolicy>, LookupError> {
         let accepted = wanted.accepted()?;
         let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
-        // Only a provider around this one can leave it out, and what an earlier
-        // build has read may no longer be there.
+        // This only happens if another provider wraps this one and has never
+        // called `roots`. If the wrapper skips `roots` only in a later build,
+        // this check doesn't detect it, and the policies of the earlier build
+        // are used.
         let references = read.as_ref().ok_or("PolicyFolder::roots must be called first in each build")?;
         let versions = references.get(&(wanted.is_set, wanted.id.clone()));
         let mut newest_first = versions.into_iter().flatten().rev();
@@ -331,9 +346,9 @@ mod tests {
 
     use super::*;
 
-    /// Puts a version in place as Kubernetes does with a ConfigMap: a new folder,
-    /// a link to it that takes the place of the old one, and then the old folder
-    /// goes.
+    /// Publishes a version as Kubernetes does for a ConfigMap: creates a new
+    /// folder, replaces the link to the old folder with one to the new folder,
+    /// and then deletes the old folder.
     fn publish(folder: &Path, version: usize) {
         let new = folder.join(format!("..{version}"));
         fs::create_dir_all(&new).unwrap();
@@ -346,7 +361,9 @@ mod tests {
         let _ = fs::remove_dir_all(folder.join(format!("..{}", version - 1)));
     }
 
-    /// Whenever the files change, those that are read are of one version.
+    /// If the files change during a read, they are read again. The result then
+    /// has the files of a single version. If they change during every attempt,
+    /// it's an error.
     #[test]
     fn a_volume_that_changes_midway_is_read_again() {
         let folder = std::env::temp_dir().join(format!("xacml-rust-volume-{}", std::process::id()));
@@ -377,7 +394,7 @@ mod tests {
                 other => panic!("after {changes} changes: {:?}", other.map(|(roots, _)| roots)),
             }
         }
-        // A file that is written in place shows in its length or time.
+        // Overwriting a file changes its length or modification time.
         let mut times = 0;
         let read = policies.read(&limits, || {
             times += 1;
@@ -389,18 +406,20 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// Runs this on a thread of its own, for it may wait for ever.
+    /// Runs a function on its own thread and fails after 60 seconds, because
+    /// the function could wait forever.
     fn in_time<T: Send + 'static>(what: impl FnOnce() -> T + Send + 'static) -> T {
         let (give, take) = std::sync::mpsc::channel();
         std::thread::spawn(move || give.send(what()));
         take.recv_timeout(std::time::Duration::from_secs(60)).expect("it does not wait")
     }
 
-    /// What takes the place of a file, and how it is put there.
+    /// What replaces a file, and a function that puts it there.
     type Place<'a> = (&'a str, Box<dyn Fn() + 'a>);
 
-    /// Whatever takes the place of a file after it was listed is not read,
-    /// though the file is back before anyone looks again.
+    /// Anything that replaces a file after it was listed must not be read. The
+    /// check in `Policy::read` has to find the replacement, because this test
+    /// doesn't list the files again.
     #[test]
     fn what_takes_the_place_of_a_file_is_not_read() {
         let base = std::env::temp_dir().join(format!("xacml-rust-place-{}", std::process::id()));
@@ -427,7 +446,9 @@ mod tests {
             for (what, put) in &place {
                 fs::write(&file, xml("a")).unwrap();
                 let time = fs::metadata(&file).unwrap().modified().unwrap();
-                // Of one length and time, so that only the file itself differs.
+                // `.inside` has the same length as the file. This gives it the
+                // same modification time too, so that only the inode number
+                // differs if it replaces the file.
                 File::options().write(true).open(folder.join(".inside")).unwrap().set_modified(time).unwrap();
                 let files = Files::list(&folder).unwrap();
                 fs::rename(&file, folder.join(".kept")).unwrap();
@@ -435,7 +456,8 @@ mod tests {
                 let error = in_time(move || files.read(&Limits::policies()).map(drop)).expect_err(what).to_string();
                 let is_told = ["took its place", "symbolic links"].iter().any(|part| error.contains(part));
                 assert!(error.contains("a.xml") && is_told, "{what}: {error}");
-                // To load what is there now ends too.
+                // Loading the folder with the replacement in it must also end
+                // without waiting.
                 let policies = PolicyFolder::new(&folder);
                 let read = in_time(move || policies.read(&Limits::policies(), || ()).map(drop));
                 assert_eq!(read.is_ok(), matches!(*what, "a link inside" | "another file"), "{what}: {read:?}");

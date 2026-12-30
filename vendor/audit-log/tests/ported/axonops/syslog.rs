@@ -1,5 +1,5 @@
-//! `syslog_output` and `syslog_severity`, over TCP and TLS. The names of facilities
-//! are numbers here: `local0` is 16.
+//! `syslog_output` and `syslog_severity`, over TCP and TLS. This crate uses numbers
+//! instead of facility names: `local0` is 16.
 
 use std::io::{BufReader, Read as _};
 use std::net::TcpListener;
@@ -19,7 +19,7 @@ use crate::server::{Stream, listen};
 
 const NO_TIME: Duration = Duration::from_millis(100);
 
-/// Every message that came, by its length.
+/// A receiver's messages, which it reads by their lengths.
 #[derive(Clone, Default)]
 struct Seen(Arc<Mutex<Vec<String>>>);
 
@@ -67,7 +67,7 @@ fn quick(syslog: Syslog) -> Destination {
         .retry(short, short * 4)
 }
 
-/// One event over TCP.
+/// Sends one event over TCP, and returns the message.
 fn message(change: impl FnOnce(Syslog) -> Syslog, event: Event) -> String {
     let (seen, address) = server();
     let log = auditor(quick(change(Syslog::tcp(address))));
@@ -75,7 +75,7 @@ fn message(change: impl FnOnce(Syslog) -> Syslog, event: Event) -> String {
     seen.wait(1).remove(0)
 }
 
-/// The header's fields, and the text.
+/// Returns the fields of the header, and the text.
 fn parts(message: &str) -> Vec<&str> {
     message.splitn(8, ' ').collect()
 }
@@ -107,8 +107,9 @@ mod syslog_severity {
 
     #[test]
     fn audit_severity_produces_syslog_pri() {
-        // Differs: four severities in place of eleven. These are the values that the
-        // same facility has there for 8, 6, 4, and 1.
+        // Differs: there are four severities instead of eleven. These are the
+        // original test's values for the severities 8, 6, 4, and 1 with the same
+        // facility.
         for (kind, priority) in [
             ("test.severity.high", 131),
             ("test.severity.medium", 132),
@@ -130,7 +131,7 @@ mod syslog_severity {
         log.logger()
             .record(Event::new("test.severity.low"))
             .unwrap();
-        // Facility 13, log audit, without a setting.
+        // The default is facility 13, log audit.
         let first: Vec<_> = seen.wait(2).iter().map(|one| one[..5].to_owned()).collect();
         assert_eq!(first, ["<107>", "<109>"].map(|text| text.to_owned()));
     }
@@ -241,7 +242,7 @@ mod syslog_output {
 
     #[test]
     fn default_app_name_is_audit() {
-        // Differs: it's the name of the service.
+        // Differs: the default is the name of the service.
         assert_eq!(
             parts(&message(|syslog| syslog, user_create("a")))[3],
             "myapp"
@@ -285,7 +286,7 @@ mod syslog_output {
 
     #[test]
     fn invalid_facility_is_rejected_with_exact_error() {
-        // Differs: the largest that there is, 23, stands in for a larger one.
+        // Differs: a number above 23, the highest facility, is replaced with 23.
         assert!(message(|syslog| syslog.facility(200), user_create("a")).starts_with("<190>1 "));
     }
 
@@ -319,8 +320,8 @@ mod syslog_output {
 
     #[test]
     fn syslog_invalid_hostname_with_space_is_rejected() {
-        // Differs: it's written with a character that the header allows, as a service
-        // shouldn't fail over the name of its machine.
+        // Differs: the character is replaced with one that the header allows, because
+        // a service shouldn't fail because of its machine's name.
         let message = message(
             |syslog| syslog.hostname("host with space"),
             user_create("a"),
@@ -330,7 +331,7 @@ mod syslog_output {
 
     #[test]
     fn syslog_hostname_exceeding_255_bytes_is_rejected() {
-        // Differs: it's cut.
+        // Differs: the name is cut.
         let message = message(|syslog| syslog.hostname("h".repeat(300)), user_create("a"));
         assert_eq!(parts(&message)[2].len(), 255);
     }
@@ -338,7 +339,7 @@ mod syslog_output {
     #[test]
     fn syslog_reconnects_after_server_process_restart() {
         let (seen, address) = {
-            // The first server ends with its first connection.
+            // The first server ends together with its first connection.
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
             let seen = Seen::default();
@@ -364,7 +365,8 @@ mod syslog_output {
         let listener = TcpListener::bind(address).unwrap();
         let reader = seen.clone();
         std::thread::spawn(move || reader.read(Box::new(listener.accept().unwrap().0)));
-        // The one before may come twice, as syslog never says that it came.
+        // The earlier record may be sent twice, because syslog doesn't confirm that
+        // it arrived.
         wait("the rest", || {
             all_markers(&seen.all())
                 .last()
@@ -384,7 +386,8 @@ mod syslog_output {
                 *connections == 1
             };
             if first {
-                // Reads a part of a batch, and dies.
+                // The receiver reads a part of a batch, and then closes the
+                // connection.
                 let _ = stream.read(&mut [0; 4096]);
             } else {
                 reader.read(stream);
@@ -393,7 +396,7 @@ mod syslog_output {
         let log = auditor(quick(Syslog::tcp(address.to_string())).batch(100, 1 << 20));
         give(&log, 1000);
         wait("all", || {
-            // One more makes the sender look at its connection.
+            // Another record makes the sender check its connection.
             log.logger()
                 .record(Event::new("test.severity.info"))
                 .unwrap();
@@ -433,7 +436,7 @@ mod syslog_output {
     fn syslog_preserves_rfc_5424_frame_delimiters_across_batch() {
         let (seen, address) = server();
         let log = auditor(quick(Syslog::tcp(address)));
-        // What could be taken for the beginning of another message.
+        // These texts could be mistaken for the beginning of another message.
         for text in ["a\n<13>1 b", "é 5 <1>1", "\u{2028}"] {
             log.logger().record(user_create(text)).unwrap();
         }
@@ -509,7 +512,8 @@ mod syslog_output {
 
     #[test]
     fn max_retries_exceeded_returns_error() {
-        // Differs: retries don't run out, and `ready` tells the application.
+        // Differs: the number of retries isn't limited, and `ready` shows the failure
+        // to the application.
         let log = auditor(
             quick(Syslog::tcp("127.0.0.1:1"))
                 .queue(3, 1 << 20)

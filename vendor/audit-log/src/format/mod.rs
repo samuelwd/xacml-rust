@@ -1,4 +1,4 @@
-//! The forms in which a record is written.
+//! The formats in which a record can be written.
 
 #[cfg(feature = "cef")]
 mod cef;
@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::json::{self, Charset};
 use crate::record::{Record, Service};
 
-/// The form in which a destination gets the records.
+/// The format in which a destination gets the records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Format {
@@ -25,11 +25,11 @@ pub enum Format {
     #[default]
     Json,
     /// OPA's [decision log event](https://www.openpolicyagent.org/docs/management-decision-logs#decision-log-service-api).
-    /// Only decisions are written in it. Other events are left out.
+    /// It only has decisions, so other events are left out.
     #[cfg(feature = "decision")]
     Opa,
-    /// The event as OPA writes it to its console, with `level`, `msg`, `time`, and
-    /// `type` beside it. Only decisions are written in it.
+    /// The event as OPA writes it to its console, with the additional members `level`, `msg`,
+    /// `time`, and `type`. It only has decisions, so other events are left out.
     #[cfg(feature = "decision")]
     OpaConsole,
     /// [OCSF](https://schema.ocsf.io/1.10.0) 1.10.0.
@@ -38,7 +38,7 @@ pub enum Format {
     /// The [Elastic Common Schema](https://www.elastic.co/docs/reference/ecs) 9.6.0.
     #[cfg(feature = "ecs")]
     Ecs,
-    /// ArcSight's Common Event Format, version 0, which Microsoft Sentinel takes too.
+    /// ArcSight's Common Event Format, version 0, which Microsoft Sentinel also accepts.
     #[cfg(feature = "cef")]
     Cef,
     /// IBM QRadar's Log Event Extended Format 2.0.
@@ -47,7 +47,7 @@ pub enum Format {
 }
 
 impl Format {
-    /// Whether it has a form for events that aren't decisions.
+    /// Returns whether the format has a form for events that aren't decisions.
     pub(crate) fn has_events(self) -> bool {
         #[cfg(feature = "decision")]
         return !matches!(self, Format::Opa | Format::OpaConsole);
@@ -55,8 +55,8 @@ impl Format {
         true
     }
 
-    /// Appends a record on one line, without a line break. `false` if the format
-    /// has no form for it.
+    /// Appends a record on one line, without a line break. Returns `false` if the format has no
+    /// form for the record.
     pub(crate) fn write(
         self,
         record: &Record,
@@ -64,7 +64,7 @@ impl Format {
         charset: Charset,
         out: &mut Vec<u8>,
     ) -> bool {
-        // Read by the formats that name the service.
+        // Only some formats use the service.
         let _ = service;
         match self {
             Format::Json => {
@@ -101,13 +101,13 @@ impl Format {
         }
     }
 
-    /// Whether a line in it is a JSON object.
+    /// Returns whether each line in this format is a JSON object.
     #[cfg(feature = "http")]
     pub(crate) fn is_json(self) -> bool {
         !matches!(self.name(), "cef" | "leef")
     }
 
-    /// The name in a spool.
+    /// Returns the name that a spool stores for this format.
     #[cfg(feature = "forward")]
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -128,7 +128,7 @@ impl Format {
     }
 }
 
-/// An object under construction, that leaves out what has no value.
+/// A builder for a JSON object that leaves out members without a value.
 #[cfg(any(feature = "decision", feature = "ocsf", feature = "ecs"))]
 #[derive(Default)]
 struct Object(serde_json::Map<String, Value>);
@@ -147,7 +147,7 @@ impl Object {
         }
     }
 
-    /// Sets an object that has members.
+    /// Sets an object, unless the object is empty.
     fn set_object(self, name: &str, value: Object) -> Self {
         if value.0.is_empty() {
             self
@@ -157,7 +157,8 @@ impl Object {
     }
 }
 
-/// The ID of a party. If the settings mask or hash the whole party, what is left of it.
+/// Returns the ID of a party. If the privacy settings mask or hash the whole party, returns the
+/// text that replaced the party.
 #[cfg(any(
     feature = "decision",
     feature = "ocsf",
@@ -173,7 +174,8 @@ fn id_of(party: &Value) -> Option<&Value> {
     }
 }
 
-/// The IP address in `address`, which may have a port.
+/// Returns the IP address and the port, if any, in `address`. Returns `None` if `address` isn't an
+/// IP address.
 #[cfg(any(feature = "ocsf", feature = "ecs", feature = "cef", feature = "leef"))]
 fn ip(address: &str) -> Option<(String, Option<u16>)> {
     if let Ok(socket) = address.parse::<std::net::SocketAddr>() {
@@ -185,8 +187,8 @@ fn ip(address: &str) -> Option<(String, Option<u16>)> {
         .map(|ip| (ip.to_string(), None))
 }
 
-/// For the formats that aren't JSON: the text in place of a control character
-/// or another that misleads.
+/// Passes the characters of a text to `push`, for the formats that aren't JSON. Control characters
+/// and other misleading characters are written as `U+XXXX`.
 #[cfg(any(feature = "cef", feature = "leef"))]
 fn harmless(text: &str, mut push: impl FnMut(char)) {
     for c in text.chars() {
@@ -200,14 +202,15 @@ fn harmless(text: &str, mut push: impl FnMut(char)) {
     }
 }
 
-/// Whether access was given, for an event of [`Category::Access`](crate::Category::Access).
-/// For a decision it's what the caller was told, if the record has that: a permit that was
-/// answered with no is a refusal to whoever looks for them.
+/// Returns whether access was given, for a decision or an event of
+/// [`Category::Access`](crate::Category::Access). If a decision's record has the detail `answer`,
+/// that detail is used instead of the effect, because it's what the caller was told. A permit that
+/// was answered with `false` is therefore a refusal.
 #[cfg(any(feature = "ocsf", feature = "ecs", feature = "cef", feature = "leef"))]
 fn allowed(record: &Record) -> Option<bool> {
     let effect = record.text(&["decision", "effect"]);
     if let (Some(_), Some(answer)) = (effect, record.get(&["details", "answer"])) {
-        // If it's masked, the record can't say.
+        // A masked answer isn't a Boolean, so the result is unknown.
         return answer.as_bool();
     }
     match effect {
@@ -223,9 +226,9 @@ fn allowed(record: &Record) -> Option<bool> {
     }
 }
 
-/// The value as a text: a text itself, the texts and numbers of an array with commas
-/// between them, and anything else as JSON. So is an array with an element that has a
-/// comma, or that could be taken for JSON.
+/// Returns a value as text. A text stays as it is. The texts, numbers, Booleans, and nulls of an
+/// array are joined with commas, unless one of them contains a comma or begins with `[` or `{`.
+/// Other arrays, and objects, are written as JSON.
 #[cfg(any(feature = "ecs", feature = "cef", feature = "leef"))]
 fn flat(value: &Value) -> String {
     match value {
@@ -243,7 +246,7 @@ fn in_json(value: &Value) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// The text of a value that isn't an array or an object.
+/// Returns the text of a value, or `None` for an array or an object.
 #[cfg(any(feature = "ecs", feature = "cef", feature = "leef"))]
 fn simple(value: &Value) -> Option<String> {
     match value {
@@ -252,7 +255,8 @@ fn simple(value: &Value) -> Option<String> {
     }
 }
 
-/// The texts with commas between them, or none if they couldn't be told apart then.
+/// Joins texts with commas. Returns `None` if a text is missing, contains a comma, or begins with
+/// `[` or `{`.
 #[cfg(any(feature = "ecs", feature = "cef", feature = "leef"))]
 fn joined(texts: impl Iterator<Item = Option<String>>) -> Option<String> {
     let texts = texts.collect::<Option<Vec<String>>>()?;
@@ -260,7 +264,8 @@ fn joined(texts: impl Iterator<Item = Option<String>>) -> Option<String> {
     texts.iter().all(clear).then(|| texts.join(","))
 }
 
-/// `id version` of each policy.
+/// Returns the policies, joined with commas: `id version` for each, or `id` if there's no version.
+/// Returns the list as JSON if that text would be ambiguous.
 #[cfg(any(feature = "cef", feature = "leef"))]
 fn policies(record: &Record) -> Option<String> {
     let list = record.get(&["decision", "policies"])?;
@@ -275,7 +280,7 @@ fn policies(record: &Record) -> Option<String> {
     Some(texts.unwrap_or_else(|| in_json(list)))
 }
 
-/// `kind/id` of a party. As JSON if it couldn't be told where the ID begins.
+/// Returns `kind/id` for a party, or the party as JSON if it wouldn't be clear where the ID begins.
 #[cfg(any(feature = "cef", feature = "leef"))]
 fn party(value: &Value) -> String {
     kind_and_id(value).unwrap_or_else(|| flat(value))
@@ -290,8 +295,8 @@ fn kind_and_id(party: &Value) -> Option<String> {
     Some(format!("{kind}/{}", party.get("id")?.as_str()?))
 }
 
-/// What it was done to: a decision's resource, or the only target. Then all targets, if
-/// that isn't them already.
+/// Returns what the action was applied to, and all targets. The former is a decision's resource, or
+/// the only target. If it's the only target, the target isn't returned again.
 #[cfg(any(feature = "cef", feature = "leef"))]
 fn done_to(record: &Record) -> (Option<String>, Option<String>) {
     let resource = record.get(&["decision", "resource"]);
@@ -309,8 +314,8 @@ fn done_to(record: &Record) -> (Option<String>, Option<String>) {
     }
 }
 
-/// Who asked. For a decision that's its subject alone: the caller isn't the user, and if
-/// the subject is withheld nobody is named.
+/// Returns the user. For a decision, that's only the subject: the caller isn't the user, and if the
+/// subject is withheld, there's no user. For other events, it's the actor.
 #[cfg(any(feature = "cef", feature = "leef"))]
 fn user(record: &Record) -> Option<&Value> {
     match record.get(&["decision"]) {
@@ -319,12 +324,13 @@ fn user(record: &Record) -> Option<&Value> {
     }
 }
 
-/// The record's lists of what is missing in it or changed.
+/// The record's lists of values that are missing or were changed.
 #[cfg(any(feature = "decision", feature = "cef", feature = "leef"))]
 const NOTES: [&str; 4] = ["withheld", "masked", "cut", "undeclared"];
 
-/// Those lists as JSON, with the fields of this format that were cut among them, and
-/// as long as there's room for.
+/// Returns the lists in [`NOTES`] as JSON, in at most `longest` bytes. `fields` are the fields of
+/// the format that were cut, which are added to `cut`. If the lists are too long, removes places
+/// and gives their number in `more`.
 #[cfg(any(feature = "cef", feature = "leef"))]
 fn left_out(record: &Record, fields: &[String], longest: usize) -> Option<String> {
     let mut lists = serde_json::Map::new();
@@ -347,7 +353,7 @@ fn left_out(record: &Record, fields: &[String], longest: usize) -> Option<String
         if text.len() <= longest {
             return Some(text);
         }
-        // The last one of the longest list.
+        // Removes the last place of the longest list.
         let list = lists
             .values_mut()
             .filter_map(Value::as_array_mut)
@@ -431,7 +437,7 @@ pub(crate) mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    /// An event with a text in every place that takes one.
+    /// Returns an event with the given text in every place that takes a text.
     pub(crate) fn hostile(text: &str) -> Event {
         let text = || text.to_owned();
         Event::new("policy.set.load")
@@ -484,8 +490,8 @@ pub(crate) mod tests {
         ]
     }
 
-    /// One event of each form that a format has, with who called, from where, how it ended,
-    /// and why.
+    /// Returns an event for each form that the formats have. Each event has a caller, an address, a
+    /// failed outcome, and a reason.
     fn one_of_each() -> Vec<Event> {
         let full = |event: Event| {
             event
@@ -504,7 +510,8 @@ pub(crate) mod tests {
         ]
     }
 
-    /// The formats that have a form for the event, and whether it's a decision.
+    /// Returns the formats to test with the event, and whether the event is a decision.
+    /// [`Format::Opa`] only has a form for decisions.
     fn forms(event: &Event) -> (Vec<Format>, bool) {
         let decided = render(Format::Json, Privacy::new(), event).contains(r#""decision":{"#);
         #[cfg(feature = "decision")]
@@ -522,7 +529,8 @@ pub(crate) mod tests {
                 let line = render(format, Privacy::new(), &event);
                 let mut wanted = vec!["caller-kind", "caller-id", "192.0.2.7", "event-reason"];
                 let short = format!("{format:?}");
-                // As the table of the formats says.
+                // CEF and LEEF have no field for the caller's name in a decision, as the table of
+                // formats in the documentation says.
                 if !(decided && ["Cef", "Leef"].contains(&short.as_str())) {
                     wanted.push("caller-name");
                 }

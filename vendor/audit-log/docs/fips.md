@@ -77,7 +77,7 @@ audit-log checks the module when a log starts, when a key is made, and before ea
 2. SHA-256 requested by name only is the same object.
 3. MD5 requested by name only is refused, and X25519 too, unless the module offers it as approved.
 4. SHA-256 requested with `provider!=fips` is refused as unsupported.
-5. The same holds for HMAC keys and Ed25519 keys. This also finds a method that the program has set for such a key in place of a provider's. Before an operation, only the kind that it uses is checked.
+5. HMAC keys and Ed25519 keys requested with `provider!=fips` are refused as unsupported too. This check also fails if the program has set a method of its own for such a key. Before an operation, it includes only the kind of key that the operation uses.
 
 | Failed check | Result |
 |---|---|
@@ -86,40 +86,40 @@ audit-log checks the module when a log starts, when a key is made, and before ea
 | In `HashKey::from_file`, before the file is read, and in `HashKey::from_bytes` | An `io::Error` with the same text |
 | In `HashKey::new` | `None` |
 
-Each check first empties OpenSSL's error queue of the thread, because errors that other code left there would be taken for an answer. Read your own errors before you call audit-log, and in a `Transport` before `send` returns.
+Each check first empties OpenSSL's error queue of the current thread, because errors from earlier calls would change its result. If your program calls OpenSSL itself, read its errors before you call audit-log, and in a `Transport` before `send` returns.
 
-The text says which check failed, and has OpenSSL's error codes if there are any. There is no fallback to another implementation.
+The error text says which check failed, and has OpenSSL's error codes if there are any. There is no fallback to another implementation.
 
-SHA-256, and HMAC and Ed25519 keys, are requested with `provider=fips,fips=yes`. The `openssl` crate has no way to do that for the HMAC operation. OpenSSL selects its provider by the default properties of the process, which is why checks 4 and 5 look for any other provider that could answer.
+SHA-256, and HMAC and Ed25519 keys, are requested with `provider=fips,fips=yes`. The `openssl` crate has no way to do that for the HMAC operation. OpenSSL selects its provider by the default properties of the process, so checks 4 and 5 look for any other provider that it could select.
 
-Random numbers are the private part of a new Ed25519 key, which the module makes with its own generator. OpenSSL's general random number functions aren't used, because a program or a configuration can point them outside the module: `RAND_set_rand_method`, or `random` and `random_provider` in the configuration. Such a setting has no effect on audit-log.
+Random numbers come from the module, as the private key of a new Ed25519 key pair. OpenSSL's general random number functions aren't used, because `RAND_set_rand_method`, or `random` and `random_provider` in the configuration, can replace their generator with one outside the module. Such a setting has no effect on audit-log.
 
 The checks don't detect:
 
 - **OpenSSL engines:** An engine that your program makes the default for digests, HMAC, or Ed25519 is used instead of the module, even for a digest requested with `provider=fips`. Don't load one. OpenSSL has deprecated engines since 3.0.
 - **An HMAC operation of another provider:** The `openssl` crate can't request it by property. OpenSSL uses it only from a provider that also has HMAC keys, which check 5 refuses.
-- **Changes during an operation:** A change of the default properties or providers between a check and its operation. Set both at startup, and load no provider later.
-- **The module itself:** The checks rely on the name `fips` of the provider and on the properties `provider=fips` and `fips=yes` of its algorithms. A provider that claims both can't be told from the module. Whether the file is the validated module, and whether it's configured as its security policy requires, isn't checked either.
+- **Changes during an operation:** A change of the default properties or providers between a check and its operation. Set the properties and load the providers at startup, and don't load another provider afterward.
+- **The module itself:** The checks rely on the name `fips` of the provider and on the properties `provider=fips` and `fips=yes` of its algorithms. They can't distinguish the module from another provider with the same name and properties. They also can't tell whether the file is the validated module, or whether it's configured as its security policy requires.
 
-The module refuses HMAC keys of less than 14 bytes. audit-log takes no key of less than 32 bytes in any build. audit-log overwrites its own copy of a key when the last `HashKey` with it is dropped. OpenSSL or the program can have others.
+The module refuses HMAC keys of less than 14 bytes. audit-log requires at least 32 bytes in every build. It overwrites its own copy of a key when the last clone of the `HashKey` is dropped. Other copies can remain in the memory of OpenSSL or your program.
 
 ## When the module fails later
 
-If the module stops working while a log runs, `status` has `Trouble::Fips` and `failing` for each destination that needs it. `fips_error` is the text that says which check failed:
+If the module stops working while a log runs, `AuditLog::status` reports `Trouble::Fips` and `failing` for each destination that needs it. `fips_error` has the check that failed. The effect depends on what needs a hash:
 
-| | What happens |
+| Needs the module | Effect |
 |---|---|
-| **File with a hash chain** | No line is written without its hash. Records wait in the queue, and are tried again after 50 ms to 5 s. |
-| **Spool** | Nothing is written or read, and nothing counts as damaged. Records wait in the queue and in the spool. Some can be sent twice after a restart. |
-| **Value to hash** | The record is written with `[unhashed]` in place of the value, and its path is in `masked`. This is final: the value isn't kept anywhere, so it can't be hashed later. This concerns every destination. |
-| **File without a chain, other destinations** | Go on |
+| File with a hash chain | No line is written without its hash. Records wait in the queue, and audit-log retries after 50 ms to 5 s. |
+| Spool | It's neither written nor read, and no record counts as damaged. Records wait in the queue and in the spool. Some can be sent twice after a restart. |
+| Value that the privacy settings hash | The record is written to every destination with `[unhashed]` in place of the value, and `masked` contains its path. The value isn't stored anywhere, so it can't be hashed later. |
+| Nothing: a file without a hash chain, or another destination without a spool | None |
 
-- **`OnFull::Stop`:** `record` and `ready` return `Refused::Unwritable` once a record has met one of the first three. Records that were accepted before that can also have `[unhashed]`.
-- **`record_and_wait`:** returns `Ok` for a record with `[unhashed]`, because it's written.
-- **`OnFull::Drop`:** a queue that is full drops records and counts them, as for a full disk.
-- **Shutdown:** what still waits in a queue is counted in `Shutdown::records`.
+- **`OnFull::Stop`:** `record` and `ready` return `Refused::Unwritable` after the first record that couldn't be written to the file or spool, or that has an `[unhashed]` value. Records that were accepted before can also have `[unhashed]`.
+- **`record_and_wait`:** It returns `Ok` for a record with `[unhashed]`, because the record is written.
+- **`OnFull::Drop`:** A full queue drops records and counts them, as it does when the disk is full.
+- **Shutdown:** `Shutdown::records` counts the records that are still in a queue.
 
-The log goes on by itself once the module works again.
+When the module works again, the log continues without a restart.
 
 ## What runs outside the module
 
@@ -128,7 +128,7 @@ The log goes on by itself once the module works again.
 
 ## Speed
 
-The two builds can't be told apart in these figures, because rounds of one build differ by up to 47%. Records a second:
+No difference between the two builds was measurable. Rounds of the same build differ by up to 47%, which is more than the differences in this table. Records per second:
 
 | | Without `fips` | With `fips` |
 |---|---|---|
@@ -138,11 +138,11 @@ The two builds can't be told apart in these figures, because rounds of one build
 | JSON through a spool | 130,000 | 132,000 |
 
 - **Machine:** 8 cores of an Intel Xeon Platinum 8375C, with the files on a tmpfs
-- **Figures:** the median of ten rounds, with the two builds in turn, on December 29, 2026, with OpenSSL FIPS Provider 3.5.9
-- **`record`:** a median of 150 to 165 ns in both builds. Hashes are made in other threads.
-- **Not measured:** records with hashed values. A hash of a 20-byte value takes about 5.6 µs with `fips` and 0.1 µs without, and one of a 600-byte line 3.2 µs and 0.3 µs. Most of it is the checks of the module.
+- **Figures:** The median of ten rounds, with the two builds in turn, on December 29, 2026, with OpenSSL FIPS Provider 3.5.9
+- **`record`:** A median of 150 to 165 ns in both builds. Hashes are made in other threads.
+- **Not measured:** Records with hashed values. A hash of a 20-byte value takes about 5.6 µs with `fips` and 0.1 µs without, and one of a 600-byte line 3.2 µs and 0.3 µs. The checks of the module take most of that time.
 
-To repeat it, run `cargo bench --no-default-features --features fips,decision,ocsf,forward --bench cost` with `fips-env.sh`.
+To repeat the measurement, run `cargo bench --no-default-features --features fips,decision,ocsf,forward --bench cost` with `fips-env.sh`.
 
 ## Run the tests
 
@@ -160,10 +160,10 @@ sh scripts/fips-env.sh <module folder> cargo test --no-default-features --featur
 
 The tests include:
 
-- A chained file with hashed values and a spool written by version 0.1.0, which each build reads, continues, and writes again byte by byte
+- A chained file with hashed values and a spool written by version 0.1.0, which each build reads and continues, and whose bytes each build reproduces
 - Results compared with RustCrypto's, and examples published with FIPS 180-4 and in RFC 4231
 - Processes with another provider that claims `fips=yes`, before the module and after it. One that has SHA-256, HMAC keys, or Ed25519 keys is refused, and one that has only the HMAC operation isn't used.
 - Processes without a module, with only OpenSSL's `default` provider, and without `default_properties`. Nothing starts in them, and no file is created.
-- Processes whose OpenSSL random numbers come from outside the module. audit-log's don't.
+- Processes with an OpenSSL random number generator from outside the module, which audit-log doesn't use
 - A process whose default properties change while a log runs, and change back
 - A failure of the module at each operation of a chained file and a spool. No record is lost, and every chain verifies.

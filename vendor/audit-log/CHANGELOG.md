@@ -2,14 +2,18 @@
 
 This project follows [Semantic Versioning](https://semver.org). Before 1.0, a minor version can contain breaking API changes.
 
+## 0.2.1
+
+- Fixes a loss of records with `Syslog::unix`. If the socket accepted or refused the first record of a batch and then failed, for example because the collector restarted, the rest of the batch was not sent, and `DestinationStatus` counted it as sent or refused.
+
 ## 0.2.0
 
 - The `fips` feature uses a FIPS 140-3 validated module, the OpenSSL FIPS Provider, for all cryptography. Files, spools, and hashed values are the same as without it. See [FIPS mode](docs/fips.md).
 - **Breaking for `default-features = false`:** the RustCrypto crates come with the new default feature `digests`. A build needs `digests` or `fips`.
-- `HashKey::from_bytes` makes a key from bytes and returns an `io::Error` that says why it can't.
+- `HashKey::from_bytes` makes a key from bytes. On failure, it returns an `io::Error` with the reason.
 - audit-log overwrites its own copies of a hash key when they are dropped.
 - `HashKey::from_file` refuses a file of more than 1 MiB. Before, it had no limit.
-- `DestinationStatus::fips_error` says which check of the module failed last.
+- `DestinationStatus::fips_error` has the last failed check of the module.
 - `StartError::Fips`, `VerifyError::Fips`, and `Trouble::Fips`. Only a build with `fips` returns them.
 
 ## 0.1.0

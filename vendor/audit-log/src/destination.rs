@@ -1,4 +1,4 @@
-//! Where records go, and the queue and thread that each destination has.
+//! Where records go, and the queue of each destination.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -20,15 +20,15 @@ use crate::{Format, RecordId, Refused, Severity, Text, Trace};
 #[non_exhaustive]
 pub enum OnFull {
     /// New records are dropped and counted. Once there's room, a record of the type
-    /// `audit_log.records.drop` says how many.
+    /// `audit_log.records.drop` reports how many were dropped.
     #[default]
     Drop,
-    /// [`Logger::record`](crate::Logger::record) returns an error, so that the
-    /// application can stop: a server answers with an error and no decision.
+    /// [`Logger::record`](crate::Logger::record) returns an error, so that the application can
+    /// stop. For example, a server then answers with an error instead of the decision.
     Stop,
 }
 
-/// A record on its way to a destination, in the destination's format.
+/// A record that waits for a destination, in the destination's format.
 #[derive(Clone)]
 pub struct Item {
     pub(crate) id: RecordId,
@@ -38,9 +38,9 @@ pub struct Item {
     pub(crate) trace: Option<Trace>,
     pub(crate) bytes: Arc<[u8]>,
     pub(crate) ack: Option<Arc<Ack>>,
-    /// Whether a place was reserved for it in [`State::promised`].
+    /// Whether a place was reserved for the record in [`State::promised`].
     pub(crate) promised: bool,
-    /// The dropped records that this one tells of.
+    /// How many lost records this record reports.
     pub(crate) tells: u64,
 }
 
@@ -66,48 +66,49 @@ impl Item {
         }
     }
 
-    /// The ID of the record.
+    /// Returns the ID of the record.
     #[must_use]
     pub fn id(&self) -> RecordId {
         self.id
     }
 
-    /// The type of its event.
+    /// Returns the type of the record's event.
     #[must_use]
     pub fn kind(&self) -> &str {
         self.kind.as_str()
     }
 
-    /// When the event happened.
+    /// Returns when the event happened.
     #[must_use]
     pub fn time(&self) -> SystemTime {
         self.time
     }
 
-    /// The severity of its type.
+    /// Returns the severity of the event's type.
     #[must_use]
     pub fn severity(&self) -> Severity {
         self.severity
     }
 
-    /// The trace that it belongs to.
+    /// Returns the trace that the record belongs to.
     #[must_use]
     pub fn trace(&self) -> Option<Trace> {
         self.trace
     }
 
-    /// The record on one line, without a line break.
+    /// Returns the record on one line, without a line break.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    /// Its bytes in a batch, with what stands between it and the next.
+    /// Returns the bytes that the record uses in a batch, including one byte for the separator.
     pub(crate) fn size(&self) -> usize {
         self.bytes.len() + 1
     }
 
-    /// Says what became of the record at its destination.
+    /// Releases the record's reserved place, and tells a waiting caller what happened to the
+    /// record.
     pub(crate) fn settle(&self, state: &State, end: End) {
         if self.tells > 0 {
             state.telling.fetch_sub(self.tells, Ordering::Relaxed);
@@ -124,27 +125,28 @@ impl Item {
     }
 }
 
-/// What became of a record at one destination.
+/// What happened to a record at one destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum End {
-    /// It's as safe there as the settings say.
+    /// The record is as safe as the settings require.
     Kept,
-    /// It found no room.
+    /// There was no room for the record.
     Dropped,
-    /// It's written but not safe, or the receiver refused it.
+    /// The record was written but isn't safe, or the receiver refused it and it's in no file for
+    /// refused records.
     Lost,
-    /// The destination's format has no form for it.
+    /// The destination's format has no form for the record.
     Skipped,
 }
 
-/// Lets a caller wait until every destination that can say so has kept a record.
+/// Lets a caller wait until every destination that can confirm a record has kept it.
 pub(crate) struct Ack {
     said: Mutex<Said>,
     changed: Condvar,
 }
 
 struct Said {
-    /// How many destinations haven't said.
+    /// How many destinations haven't answered yet.
     left: usize,
     kept: bool,
     failed: Option<Refused>,
@@ -184,7 +186,8 @@ impl Ack {
         match said.failed {
             Some(failed) => Err(failed),
             None if said.left > 0 => Err(Refused::Late),
-            // Without this, a record that no destination was asked about would count as kept.
+            // If no destination was asked, or all of them skipped the record, nobody has confirmed
+            // it.
             None if !said.kept => Err(Refused::Unconfirmed),
             None => Ok(()),
         }
@@ -199,16 +202,16 @@ pub(crate) struct Queue {
     most_bytes: usize,
 }
 
-/// How many places are kept for the records that tell what was dropped.
+/// How many places above the limit are kept for records that report lost records.
 const NOTICES: usize = 4;
 
 #[derive(Default)]
 struct Waiting {
     items: VecDeque<Item>,
     bytes: usize,
-    /// Records that were taken out and that [`Queue::done`] wasn't told of.
+    /// Records that were taken out and not yet passed to [`Queue::done`].
     in_hand: usize,
-    /// No more will come. What waits is to be written until then.
+    /// Set once the queue is closed: the deadline for writing the remaining records.
     until: Option<Instant>,
 }
 
@@ -222,8 +225,8 @@ impl Queue {
         }
     }
 
-    /// Adds a record. One whose place was promised always gets in. It comes back if
-    /// there's no room.
+    /// Adds a record. Returns the record as the error if there's no room. A record with a reserved
+    /// place always gets in.
     #[expect(clippy::result_large_err, reason = "it comes back as it went in")]
     pub fn push(&self, item: Item) -> Result<(), Item> {
         let waiting = hold(&self.waiting);
@@ -236,9 +239,10 @@ impl Queue {
         Ok(())
     }
 
-    /// Adds a record that tells what was dropped, also if there's no room for others: a flood
-    /// can't hide its own drops. `count` runs before anybody can take it. `false` if the
-    /// last ones still wait.
+    /// Adds a record that reports lost records. It has [`NOTICES`] places of its own, so a flood of
+    /// events can't prevent the report of its own drops. Returns `false` without adding the record
+    /// if these places are taken too, unless `last` is set. `count` runs before another thread can
+    /// take the record.
     pub fn push_notice(&self, item: Item, last: bool, count: impl FnOnce()) -> bool {
         let waiting = hold(&self.waiting);
         if waiting.items.len() >= self.most + NOTICES && !last {
@@ -249,7 +253,7 @@ impl Queue {
         true
     }
 
-    /// Adds the last record of all, also if there's no room.
+    /// Adds a file's last checkpoint at shutdown, even if there's no room.
     pub fn push_last(&self, item: Item) {
         self.add(hold(&self.waiting), item);
     }
@@ -261,21 +265,22 @@ impl Queue {
         self.changed.notify_one();
     }
 
-    /// Says that some of the records that were taken out are settled, or lie elsewhere,
-    /// and counts them there, so that [`Queue::waiting`] never sees them twice.
+    /// Marks records that were taken out as settled or stored elsewhere. `count` counts them there
+    /// under the same lock, so that [`Queue::waiting`] never counts them twice.
     pub fn done(&self, records: usize, count: impl FnOnce()) {
         let mut waiting = hold(&self.waiting);
         waiting.in_hand = waiting.in_hand.saturating_sub(records);
         count();
     }
 
-    /// Takes the next records, or none if none come in this time.
+    /// Takes the next records. Returns an empty list if none arrive within `timeout`.
     pub fn pop(&self, most: usize, most_bytes: usize, timeout: Duration) -> Vec<Item> {
-        // One alone is taken whatever its size.
+        // At least one record is taken, whatever its size.
         self.take(most, most_bytes, 1, timeout).unwrap_or_default()
     }
 
-    /// The same, or `None` if the next record is there and has more bytes.
+    /// Works like [`Queue::pop`], but returns `None` if the next record doesn't fit in
+    /// `most_bytes`, or if `most` is 0 and a record waits.
     #[cfg(feature = "forward")]
     pub fn pop_if_fits(
         &self,
@@ -330,13 +335,13 @@ impl Queue {
         waiting.until.is_some() && waiting.items.is_empty()
     }
 
-    /// Until when the rest is to be written, once the queue is closed.
+    /// Returns the deadline for writing the remaining records, once the queue is closed.
     pub fn closing(&self) -> Option<Instant> {
         hold(&self.waiting).until
     }
 
-    /// How many records wait, those that were taken out and aren't done among them, the
-    /// time of the first one in the queue, and what is counted elsewhere at that moment.
+    /// Returns how many records wait (including those that were taken out and aren't done), the
+    /// time of the first record in the queue, and the result of `count`, all at the same moment.
     pub fn waiting<T>(&self, count: impl FnOnce() -> T) -> (usize, Option<SystemTime>, T) {
         let waiting = hold(&self.waiting);
         (
@@ -346,7 +351,8 @@ impl Queue {
         )
     }
 
-    /// Waits, but not longer than the queue may live. `false` once it's over.
+    /// Sleeps for `time`, or until the queue's deadline. Returns `false` once the deadline has
+    /// passed.
     pub fn sleep(&self, time: Duration) -> bool {
         let end = after(time);
         let mut waiting = hold(&self.waiting);
@@ -371,8 +377,8 @@ impl Queue {
     }
 }
 
-/// Longer and longer waits between attempts, each a random part shorter so that
-/// many senders don't come at once.
+/// Exponential waits between attempts. Each wait is a random part, at most half, shorter than the
+/// full time, so that many senders don't retry at the same moment.
 pub(crate) struct Backoff {
     first: Duration,
     longest: Duration,
@@ -411,8 +417,8 @@ pub(crate) enum Kind {
     Remote(Box<crate::forward::Remote>),
 }
 
-/// A place that records go to. Each has its own format, queue, and thread, so that
-/// one that is slow or dead holds up no other.
+/// A place that records go to. Each destination has its own format, queue, and thread, so a slow or
+/// dead destination doesn't hold up the others.
 #[must_use = "a destination gets records once it's given to a builder"]
 pub struct Destination {
     pub(crate) name: String,
@@ -422,9 +428,10 @@ pub struct Destination {
     pub(crate) queue: usize,
     pub(crate) queue_bytes: usize,
     pub(crate) kind: Kind,
-    /// The longest record in its format, if it has a limit of its own.
+    /// The longest record in the destination's format, in bytes, if the destination has its own
+    /// limit.
     pub(crate) longest: Option<usize>,
-    /// A setting of a remote destination on one that isn't.
+    /// Whether a setting for remote destinations was used on a local one.
     pub(crate) misused: bool,
 }
 
@@ -443,53 +450,53 @@ impl Destination {
         }
     }
 
-    /// The standard output, one line for each record.
+    /// Writes to the standard output, one line for each record.
     pub fn stdout() -> Self {
         Self::new("stdout", Kind::Stdout)
     }
 
-    /// A file.
+    /// Writes to a file.
     pub fn file(file: LogFile) -> Self {
         Self::new("file", Kind::File(file))
     }
 
-    /// Any writer, one line for each record. It's called on the destination's own
-    /// thread and may block.
+    /// Writes to any writer, one line for each record. The writer is called on the destination's
+    /// own thread and may block.
     pub fn writer(writer: impl Write + Send + 'static) -> Self {
         Self::new("writer", Kind::Writer(Box::new(writer)))
     }
 
-    /// Sets the name in the status and in records about the log itself. Each
-    /// destination of a log needs its own.
+    /// Sets the name that the status and records about the log itself use. Each destination of a
+    /// log needs a different name.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
 
-    /// Sets the format ([`Format::Json`] without it, or the one that the
-    /// destination asks for).
+    /// Sets the format. The default is [`Format::Json`], or the format that the kind of destination
+    /// sets.
     pub fn format(mut self, format: Format) -> Self {
         self.format = format;
         self
     }
 
-    /// Sets what happens when it can't keep up ([`OnFull::Drop`] without it).
+    /// Sets what happens when the destination can't keep up ([`OnFull::Drop`] by default).
     pub fn on_full(mut self, on_full: OnFull) -> Self {
         self.on_full = on_full;
         self
     }
 
-    /// Sets how many records (8192 without it) and bytes (32 MiB) can wait in memory.
-    /// With [`OnFull::Stop`], events that were taken before the bytes were reached can
-    /// come on top.
+    /// Sets how many records (8192 by default) and bytes (32 MiB by default) can wait in memory.
+    /// With [`OnFull::Stop`], the queue can exceed the byte limit by the events that were accepted
+    /// before the limit was reached.
     pub fn queue(mut self, records: usize, bytes: usize) -> Self {
         self.queue = records.clamp(1, 1 << 20);
         self.queue_bytes = bytes.clamp(1 << 10, 1 << 30);
         self
     }
 
-    /// Changes a setting of a remote destination. One on this machine has none of
-    /// them, and `start` says so.
+    /// Changes a setting of a remote destination. For a destination on this machine,
+    /// [`Builder::start`](crate::Builder::start) returns an error instead.
     #[cfg(feature = "forward")]
     fn remote(mut self, change: impl FnOnce(&mut crate::forward::Remote)) -> Self {
         match &mut self.kind {
@@ -499,7 +506,7 @@ impl Destination {
         self
     }
 
-    /// Any receiver, by the application's own [`Transport`](crate::Transport).
+    /// Sends to any receiver through the application's own [`Transport`](crate::Transport).
     #[cfg(feature = "forward")]
     pub fn transport(transport: impl crate::Transport) -> Self {
         Self::new(
@@ -508,24 +515,23 @@ impl Destination {
         )
     }
 
-    /// Any HTTP receiver that takes a JSON array of records in a POST request. Every
-    /// answer from 200 to 299 means that it has them.
+    /// Sends a JSON array of records to any HTTP receiver in a POST request. Every status from 200
+    /// to 299 means that the receiver has the records.
     #[cfg(feature = "http")]
     pub fn http(endpoint: crate::Endpoint) -> Self {
         Self::transport(crate::forward::http::Plain::new(endpoint, true)).name("http")
     }
 
-    /// Any HTTP receiver that takes one record on each line in a POST request
+    /// Sends one record on each line to any HTTP receiver in a POST request
     /// (`application/x-ndjson`), in any format.
     #[cfg(feature = "http")]
     pub fn http_lines(endpoint: crate::Endpoint) -> Self {
         Self::transport(crate::forward::http::Plain::new(endpoint, false)).name("http")
     }
 
-    /// A service that takes OPA's decision logs: a JSON array of events, compressed
-    /// with gzip, to `<url>/logs`. The URL is that of the service in OPA's
-    /// configuration, with the path before `/logs`.
-    /// Its format is [`Format::Opa`], which has only decisions.
+    /// Sends to a service that takes OPA's decision logs: a JSON array of events, compressed with
+    /// gzip, to `<url>/logs`. The URL is the service's URL in OPA's configuration, with the path
+    /// before `/logs`. The format is [`Format::Opa`], which only has decisions.
     #[cfg(all(feature = "http", feature = "decision"))]
     pub fn opa(endpoint: crate::Endpoint) -> Self {
         Self::transport(crate::forward::http::Plain::opa(endpoint))
@@ -533,7 +539,7 @@ impl Destination {
             .format(Format::Opa)
     }
 
-    /// An Elasticsearch data stream.
+    /// Sends to an Elasticsearch data stream.
     #[cfg(feature = "elasticsearch")]
     pub fn elasticsearch(elasticsearch: crate::Elasticsearch) -> Self {
         let sender = crate::forward::elasticsearch::Sender::new(elasticsearch);
@@ -542,20 +548,20 @@ impl Destination {
             .format(Format::Ecs)
     }
 
-    /// An OpenTelemetry Collector or another receiver of OTLP, at `<url>/v1/logs`,
-    /// usually on port 4318. The record is the body of a log record.
+    /// Sends to an OpenTelemetry Collector or another receiver of OTLP, at `<url>/v1/logs`, usually
+    /// on port 4318. The record is the body of a log record.
     #[cfg(feature = "otlp")]
     pub fn otlp(endpoint: crate::Endpoint) -> Self {
         Self::transport(crate::forward::otlp::Sender::new(endpoint)).name("otlp")
     }
 
-    /// Splunk's HTTP Event Collector.
+    /// Sends to Splunk's HTTP Event Collector.
     #[cfg(feature = "splunk")]
     pub fn splunk(splunk: crate::Splunk) -> Self {
         Self::transport(crate::forward::splunk::Sender::new(splunk)).name("splunk")
     }
 
-    /// A syslog receiver.
+    /// Sends to a syslog receiver.
     #[cfg(feature = "syslog")]
     pub fn syslog(syslog: crate::Syslog) -> Self {
         let longest = syslog.longest_record();
@@ -566,15 +572,15 @@ impl Destination {
         destination
     }
 
-    /// Keeps the records on the disk until they're sent. Without a spool,
-    /// they wait in memory, and are lost when the application ends before the
-    /// receiver takes them.
+    /// Keeps the records on the disk until they're sent. Without a spool, they wait in memory, and
+    /// are lost if the application ends before the receiver takes them.
     #[cfg(feature = "forward")]
     pub fn spool(self, spool: crate::Spool) -> Self {
         self.remote(|remote| remote.spool = Some(spool))
     }
 
-    /// Sets how many records (500 without it) and bytes (1 MiB) are sent at once.
+    /// Sets how many records (500 by default) and bytes (1 MiB by default) are sent at once. A
+    /// record that is larger than the limit is sent alone.
     #[cfg(feature = "forward")]
     pub fn batch(self, records: usize, bytes: usize) -> Self {
         self.remote(|remote| {
@@ -583,38 +589,39 @@ impl Destination {
         })
     }
 
-    /// Sets how long a batch that isn't full waits for more records (half a second
-    /// without it). It doesn't wait if a caller waits for a record in it.
+    /// Sets how long a batch that isn't full waits for more records (half a second by default, a
+    /// minute at most). A batch doesn't wait if it contains a record that a caller waits for.
     #[cfg(feature = "forward")]
     pub fn linger(self, wait: Duration) -> Self {
         self.remote(|remote| remote.linger = wait.min(Duration::from_secs(60)))
     }
 
-    /// Sets how long one request may take (10 seconds without it, an hour at most).
+    /// Sets how long one request can take (10 seconds by default, an hour at most).
     #[cfg(feature = "forward")]
     pub fn timeout(self, timeout: Duration) -> Self {
         let bounds = (Duration::from_millis(1), Duration::from_secs(3600));
         self.remote(|remote| remote.timeout = timeout.clamp(bounds.0, bounds.1))
     }
 
-    /// Sets the waits after a failure: the first (half a second without it), which
-    /// doubles with each failure, and the longest (a minute). A receiver's
-    /// `Retry-After` can ask for up to an hour.
+    /// Sets the waits after a failure: the first (half a second by default), which doubles with
+    /// each failure, and the longest (a minute by default). A receiver can ask for up to an hour
+    /// with `Retry-After`.
     #[cfg(feature = "forward")]
     pub fn retry(self, first: Duration, longest: Duration) -> Self {
         self.remote(|remote| remote.retry = (first.max(Duration::from_millis(1)), longest))
     }
 
-    /// Writes the records that the receiver refuses to a file with mode 600, one
-    /// JSON object a line, up to this many bytes. Without it, or once it's full, they're lost, and a record
-    /// says how many.
+    /// Writes the records that the receiver refuses to a file with mode 600, one JSON object on
+    /// each line, up to this many bytes. Without this file, or once it's full, refused records are
+    /// lost, and a record reports how many.
     #[cfg(feature = "forward")]
     pub fn refused_records(self, path: impl Into<std::path::PathBuf>, bytes: u64) -> Self {
         self.remote(|remote| remote.refused = Some((path.into(), bytes)))
     }
 
-    /// Whether a caller can wait for its records: it keeps them on this machine, or the
-    /// application stops without it. A receiver that may miss records holds nobody up.
+    /// Returns whether a caller can wait for records at this destination: it keeps them on this
+    /// machine, or it has [`OnFull::Stop`]. A receiver that may miss records doesn't hold up a
+    /// caller.
     pub(crate) fn confirms(&self) -> bool {
         let keeps = match &self.kind {
             Kind::File(_) => true,
@@ -629,7 +636,7 @@ impl Destination {
         matches!(&self.kind, Kind::File(file) if file.is_chained())
     }
 
-    /// The files and the folder in its settings.
+    /// Returns the paths of the files and the folder in the settings.
     pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
         let paths = match &self.kind {
             Kind::File(file) => [Some(file.path()), None],
@@ -643,8 +650,8 @@ impl Destination {
         paths.into_iter().flatten()
     }
 
-    /// What is wrong with its settings, as far as they show it, for records of so many
-    /// bytes at most.
+    /// Returns what is wrong with the settings, as far as it can be seen without opening anything.
+    /// `longest` is the length of the longest record.
     pub(crate) fn problem(&self, longest: usize) -> Option<&'static str> {
         if self.misused {
             return Some(
@@ -659,7 +666,8 @@ impl Destination {
             return Some("its spool is smaller than two of the longest records");
         }
         let _ = longest;
-        // Otherwise files with nothing but an ending would be made, such as `.lock`.
+        // Without this check, a path such as `logs/` would create files that only have the suffix
+        // as their name, such as `.lock`.
         let is_file = |path: &Path| {
             let ends = path.to_string_lossy().ends_with(std::path::is_separator);
             path.file_name().is_some() && !ends

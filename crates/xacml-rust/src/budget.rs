@@ -1,23 +1,25 @@
-//! The evaluation budget: a count of steps that only goes down.
+//! The evaluation budget: a number of steps that only decreases.
 //!
-//! Steps are counted, not timed, so the same policy and request always stop
-//! at the same place. Everything that loops takes from the budget within its
-//! loop: rules, matches, bags, the pairs of a higher-order function, the
-//! nodes an XPath visits and the bytes a string function builds.
+//! Steps are counted, not timed, so the same policy and request always stop at
+//! the same place. Every loop takes steps from the budget as it runs: for
+//! rules, matches, bags, the pairs of a higher-order function, the nodes that
+//! an XPath expression visits, and the bytes that a string function builds.
 
 use std::cell::Cell;
 
 use crate::error::BudgetExceeded;
 
-/// About how many bytes an element of a response has besides its text.
+/// The approximate number of bytes that an element of a response has besides
+/// its text.
 const ELEMENT: usize = 128;
 
 #[derive(Debug)]
 pub(crate) struct Budget {
     limit: u64,
     left: Cell<u64>,
-    /// Bags are only ever read through: the plain way that the tests hold
-    /// the quick ones to. It is here because every search has the budget.
+    /// Whether bags are searched only by reading through them. The tests
+    /// compare the optimized searches with this simple one. The flag is here
+    /// because every search has access to the budget.
     pub plain_bags: bool,
 }
 
@@ -45,22 +47,26 @@ impl Budget {
         }
     }
 
-    /// For work that only reads a text through: one step for each 16 bytes.
+    /// Counts work that only reads through a text: one step, and one more for
+    /// every 16 bytes.
     #[inline]
     pub fn bytes(&self, count: usize) -> Result<(), BudgetExceeded> {
         self.steps(1 + count / 16)
     }
 
-    /// For work that makes a text of another, or a value: one step for each 4
-    /// bytes, as they are kept. A text that is not all ASCII has to be brought
-    /// to Unicode's Normalization Form C, which takes some 10 ns for a byte.
+    /// Counts work that makes a text or a value from another text: one step,
+    /// and one more for every 4 bytes of an ASCII text, or for each byte of any
+    /// other text. Text that isn't ASCII must be converted to Unicode
+    /// Normalization Form C, which takes about 10 ns per byte.
     #[inline]
     pub fn text(&self, text: &str) -> Result<(), BudgetExceeded> {
         self.steps(1 + if text.is_ascii() { text.len() / 4 } else { text.len() })
     }
 
-    /// For what goes into a response: an element with so many bytes of text. It
-    /// is kept and written, and each of very many results may repeat it.
+    /// Counts an element of a response with this many bytes of text: one step
+    /// for every 8 bytes, including `ELEMENT` bytes for the element itself. The
+    /// element is kept in memory and written, and each of many results may
+    /// repeat it.
     pub fn written(&self, text: usize) -> Result<(), BudgetExceeded> {
         self.steps((ELEMENT + text) / 8)
     }

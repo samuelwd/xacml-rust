@@ -1,6 +1,7 @@
-//! `Outcome::covered_error`: the error of a rule, policy or set that a
-//! combining algorithm covered. `examples.rs` has every algorithm over every
-//! short list of children, and `specification.rs` generated policies.
+//! Tests of `Outcome::covered_error`, the first error of a rule, policy, or policy
+//! set that a combining algorithm covered. `examples.rs` also tests it with every
+//! list of up to three children, for every algorithm except `only-one-applicable`,
+//! and `specification.rs` with generated policies.
 
 use xacml_rust::{
     Arguments, AttributeProvider, BrokenReferences, CustomFunction, DataType, Decision, ExpressionType,
@@ -13,12 +14,12 @@ fn outcome(xml: &str, request: &Request) -> Outcome {
     load(xml).unwrap_or_else(|error| panic!("{error}\n{xml}")).decide(request).unwrap()
 }
 
-/// The identifier of the missing attribute that was covered.
+/// The ID of the missing attribute in `covered_error`.
 fn covered(outcome: &Outcome) -> Option<&str> {
     outcome.covered_error.as_ref().map(|error| error.missing.as_ref().expect("a missing attribute").id.as_str())
 }
 
-/// An expression that needs an attribute of the subject.
+/// A condition that fails if the subject has no attribute `id`.
 fn needs(id: &str) -> String {
     apply("string-is-in", &[&string("x"), &subject(id, true)])
 }
@@ -46,8 +47,10 @@ fn duty(kind: &str, on: &str, value: &str) -> String {
     )
 }
 
-/// The document with another algorithm in place of deny-overrides: its version,
-/// 3.0 if none is given, and its name.
+/// Replaces the first `deny-overrides` in the document with `algorithm`, which is a
+/// name such as `permit-overrides`, or a version and a name such as
+/// `1.1 ordered-deny-overrides`. Without a version, it's 1.0 for `first-applicable`
+/// and 3.0 for the others.
 fn combining(xml: &str, algorithm: &str) -> String {
     let otherwise = if algorithm == "first-applicable" { "1.0" } else { "3.0" };
     let (version, name) = algorithm.split_once(' ').unwrap_or((otherwise, algorithm));
@@ -56,8 +59,8 @@ fn combining(xml: &str, algorithm: &str) -> String {
     format!("{before}CombiningAlgId=\"urn:oasis:names:tc:xacml:{version}:{after}")
 }
 
-/// The algorithms make two different things of a Deny rule that fails beside a
-/// Permit: those that show it and those that cover it.
+/// If a Deny rule fails and another rule permits, `deny-overrides` returns
+/// "Indeterminate", and the other three algorithms return Permit and cover the error.
 #[test]
 fn a_deny_rule_that_fails_beside_a_permit() {
     let rules = rule("Deny", &needs("suspended")) + &rule("Permit", "");
@@ -73,13 +76,14 @@ fn a_deny_rule_that_fails_beside_a_permit() {
         let status = if error.is_some() { StatusCode::Ok } else { StatusCode::MissingAttribute };
         assert_eq!(failed.status.code, status);
         assert_eq!(failed.is_unconditional_permit(), decision == Decision::Permit, "it looks at the decision alone");
-        // With the attribute nothing fails.
+        // If the request has the attribute, no rule fails.
         let told = outcome(&xml, &request("suspended", &["no"]));
         assert_eq!((told.decision, covered(&told)), (Decision::Permit, None), "{algorithm}");
     }
 }
 
-/// Whatever makes a rule, a policy or a set "Indeterminate".
+/// `covered_error` reports the error of an "Indeterminate" rule, policy, or policy
+/// set, whichever of its parts failed, if the algorithm around it returns Permit.
 #[test]
 fn every_cause_is_told() {
     let permit = rule("Permit", "");
@@ -111,8 +115,9 @@ fn every_cause_is_told() {
     }
 }
 
-/// Core spec 7.15: a reference that leads nowhere is an error too, and so is
-/// what a provider of attributes or a function says.
+/// `covered_error` also reports a broken policy reference (core spec 7.15), and the
+/// error of an `AttributeProvider` or a function. These have a message and no missing
+/// attribute.
 #[test]
 fn errors_that_are_no_missing_attribute_are_told_with_their_message() {
     struct Failing;
@@ -142,8 +147,8 @@ fn errors_that_are_no_missing_attribute_are_told_with_their_message() {
     assert!(!covered(load(&policy("p", "permit-unless-deny", &rule("Deny", &fails))).unwrap()).is_empty());
 }
 
-/// C.9: only-one-applicable gives up at a target that fails, and evaluates one
-/// policy alone.
+/// `only-one-applicable` (C.9) is "Indeterminate" if a target fails, and evaluates
+/// only the policy that applies. The outer `permit-unless-deny` covers the error.
 #[test]
 fn only_one_applicable_is_covered_from_above() {
     let over = |children: &str| {
@@ -166,8 +171,8 @@ fn only_one_applicable_is_covered_from_above() {
     assert_eq!(both.covered_error.unwrap().message, "more than one policy applies");
 }
 
-/// The first is told, and in a decision that is "Indeterminate" none: the
-/// status is there for that.
+/// `covered_error` is the first of several errors. It's `None` if the decision is
+/// "Indeterminate", because `status` then has the error.
 #[test]
 fn it_is_the_first_and_never_beside_an_error_that_shows() {
     let rules = rule("Deny", &needs("a")) + &rule("Deny", &needs("b")).replace("RuleId=\"", "RuleId=\"2-");
@@ -175,7 +180,8 @@ fn it_is_the_first_and_never_beside_an_error_that_shows() {
     assert_eq!(covered(&found), Some("a"));
     let found = outcome(&policy("p", "deny-overrides", &rules), &Request::new());
     assert_eq!((found.decision, covered(&found)), (Decision::Indeterminate, None));
-    // The set shows the error of one child and covers that of the other.
+    // The first policy covers the errors of its rules. The second is "Indeterminate",
+    // and so is the policy set, so only the second policy's error is reported.
     let children =
         policy("p", "permit-unless-deny", &rules) + &policy("q", "deny-overrides", &rule("Deny", &needs("c")));
     let found = outcome(&set("s", "deny-overrides", &children), &Request::new());
@@ -183,11 +189,11 @@ fn it_is_the_first_and_never_beside_an_error_that_shows() {
     assert_eq!(found.status.missing.unwrap().id, "c");
 }
 
-/// What the documentation says it does not tell.
+/// The errors that `covered_error` doesn't report, as documented.
 #[test]
 fn what_it_does_not_tell() {
     let (permit, fails) = (rule("Permit", ""), rule("Deny", &needs("a")));
-    // A rule that the algorithm never comes to.
+    // The rule comes after a Permit at which the algorithm stops.
     for algorithm in ["permit-overrides", "deny-unless-permit", "first-applicable"] {
         let tried = |rules: String| {
             let inner = combining(&policy("p", "deny-overrides", &rules), algorithm);
@@ -198,8 +204,8 @@ fn what_it_does_not_tell() {
         assert_eq!(tried(permit.clone() + &fails), None);
         assert_eq!(tried(fails.clone() + &permit).as_deref(), Some("a"));
     }
-    // An error that makes no difference to its own rule or policy: it is
-    // "NotApplicable" or true whatever the attribute would have been.
+    // The error doesn't change the result of its rule or policy, which is the same
+    // for every value of the missing attribute.
     let truth = |truth: &str| typed("boolean", truth);
     let failing_target = matching("a", true);
     let never = with_target(&policy("q", "deny-overrides", &rule("Deny", &truth("false"))), &failing_target);
@@ -216,15 +222,16 @@ fn what_it_does_not_tell() {
     }
 }
 
-/// Nor an error inside a target or condition whose result is the same without
-/// it. Each part that fails is shown to fail when nothing beside it decides.
+/// `covered_error` doesn't report an error inside a target or condition whose result
+/// is the same without it. Each case also has a rule in which the same error does
+/// change the result, and is reported.
 #[test]
 fn an_error_that_a_target_or_condition_gets_over_is_not_told() {
     const V3: &str = "urn:oasis:names:tc:xacml:3.0:function:";
     let (yes, no) = (typed("boolean", "true"), typed("boolean", "false"));
     let n_of = |wanted: &str, other: &str| apply("n-of", &[&typed("integer", wanted), &unknown(), other]);
     let regexp = format!(r#"<Function FunctionId="{V1}string-regexp-match"/>"#);
-    // The first of the patterns is not one.
+    // `[` is an invalid pattern.
     let patterns = |other: &str| {
         let bag = apply("string-bag", &[&string("["), &string(other)]);
         apply(&format!("{V3}any-of-any"), &[&regexp, &bag, &subject("name", false)])
@@ -247,7 +254,8 @@ fn an_error_that_a_target_or_condition_gets_over_is_not_told() {
     }
 }
 
-/// The same for a `<Match>` whose function fails for one value of the bag.
+/// `covered_error` doesn't report the error of a `<Match>` whose function fails for one
+/// value of the attribute and is true for another.
 #[test]
 fn a_match_that_another_value_makes_true_tells_no_error() {
     struct Fits;
@@ -277,9 +285,11 @@ fn a_match_that_another_value_makes_true_tells_no_error() {
     }
 }
 
-/// Which error is told from under each algorithm: the first that it met, or
-/// none when it ended before. `a` and `b` are Deny rules that miss that
-/// attribute. Only-one-applicable has a test of its own, above.
+/// Tests each algorithm inside a policy set that covers its error. `covered_error` is
+/// the first error before the algorithm stops, or `None`. In `LISTS`, `P` is a Permit
+/// rule, `D` a Deny rule, and `a` and `b` are Deny rules that fail because the attribute
+/// of that name is missing. `only_one_applicable_is_covered_from_above` tests the
+/// remaining algorithm.
 #[test]
 fn the_first_error_that_each_inner_algorithm_met_is_told() {
     const LISTS: [&str; 4] = ["abP", "Pab", "Da", "aD"];
@@ -323,8 +333,8 @@ fn the_first_error_that_each_inner_algorithm_met_is_told() {
     }
 }
 
-/// With enough rules for the index, which passes over those that cannot apply
-/// and never over one that fails.
+/// A policy with enough rules for an index. The index skips rules that can't apply, but
+/// never a rule that fails.
 #[test]
 fn an_index_passes_over_no_error() {
     let waits = |number: usize, must_be_present: bool| {
@@ -346,8 +356,9 @@ fn an_index_passes_over_no_error() {
     }
 }
 
-/// Each result of several has its own, and a combined one the first of all.
-/// Neither format writes it.
+/// With several decisions, each result has its own `covered_error`. A combined result
+/// has the first one, or none if the combined decision is "Indeterminate". The XML and
+/// JSON formats don't contain it.
 #[test]
 fn results_of_several_decisions_have_their_own() {
     let xml = policy("p", "permit-unless-deny", &rule("Deny", &needs("suspended")));
@@ -366,12 +377,14 @@ fn results_of_several_decisions_have_their_own() {
     let response = pdp.respond(&request).unwrap();
     let found: Vec<_> = response.results.iter().map(|one| (one.decision, covered(one))).collect();
     assert_eq!(found, [(Decision::Permit, None), (Decision::Permit, Some("suspended")), (Decision::Deny, None)]);
-    // They differ, so the combined one is "Indeterminate" and shows that.
+    // The decisions differ, so the combined decision is "Indeterminate", and its status
+    // has the reason.
     request.combined_decision = true;
     let one = pdp.respond(&request).unwrap().single().unwrap();
     assert_eq!((one.decision, covered(&one)), (Decision::Indeterminate, None));
 
-    // Each decision misses another attribute: the first decision's is told.
+    // The two decisions lack different attributes. The combined result has the error of
+    // the first decision.
     let both = rule("Deny", &needs("a")) + &rule("Deny", &needs("b")).replace("RuleId=\"", "RuleId=\"2-");
     let two = load(&policy("p", "permit-unless-deny", &both)).unwrap();
     for (has, missing) in [(["b", "a"], "a"), (["a", "b"], "b")] {

@@ -1,4 +1,4 @@
-//! The settings, from the command line, the environment, and a file.
+//! Reads the settings from the command line, the environment, and a file.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -17,18 +17,19 @@ use crate::mapping::Obligations;
 use crate::server::authzen;
 use crate::socket::Address;
 
-/// The most bytes of the file of `audit-config`.
+/// The maximum bytes of the file of `audit-config`.
 const MOST_AUDIT_BYTES: usize = 1 << 20;
 
-/// What the environment variable of each setting starts with.
+/// The prefix of each setting's environment variable.
 const PREFIX: &str = "XACML_SERVER_";
 
 enum Kind {
     One,
-    /// May be repeated, also in the file. The environment variable is a list with
-    /// `:` between, or `,` if the values have a `:`.
+    /// Can be repeated on the command line and in the file. Environment variables use
+    /// `:` between values except for `audit-attribute`, which uses `,`.
     Many,
-    /// Has no value on the command line, and `true` or `false` elsewhere.
+    /// Has no value on the command line, and `true` or `false` in the environment and the
+    /// file.
     Switch,
 }
 
@@ -149,7 +150,7 @@ pub(crate) struct Config {
     pub admin: Option<Address>,
     pub socket_mode: u32,
     pub admin_socket_mode: u32,
-    /// The names for which requests can be, beside addresses and `localhost`.
+    /// The host names that requests can use, in addition to IP addresses and `localhost`.
     pub allowed_hosts: Vec<String>,
     pub tls: Option<TlsFiles>,
     pub tokens: Option<PathBuf>,
@@ -169,7 +170,7 @@ pub(crate) struct Config {
     pub response_bytes: usize,
     /// `None` if there's no audit log.
     pub audit: Option<AuditSettings>,
-    /// The names of the settings that somebody gave, without a switch that is off.
+    /// The names of the settings that were given, without switches that are off.
     pub given: Vec<&'static str>,
     pub log_format: Format,
     pub log_level: Level,
@@ -177,8 +178,9 @@ pub(crate) struct Config {
 }
 
 impl Config {
-    /// What one client can have of so many places, so that others find one too. With
-    /// tokens and client certificates it can have two names, and so two shares.
+    /// Returns how many of the available places one client can have, so that others also
+    /// find a place. With both tokens and client certificates, a client can have two names,
+    /// and therefore two shares.
     pub fn share(&self, places: usize) -> usize {
         let has_two_names = self.tokens.is_some() && self.tls.as_ref().is_some_and(|files| files.client_ca.is_some());
         (places / if has_two_names { 3 } else { 2 }).max(1)
@@ -198,12 +200,12 @@ pub(crate) struct AuthzenSettings {
     pub obligations: Obligations,
 }
 
-/// The audit log, as the options or a file have it.
+/// The audit log's settings, from the options or in a file.
 #[derive(Debug)]
 pub(crate) enum AuditSettings {
     Stdout {
         format: String,
-        /// The paths of values to write.
+        /// The paths of the values to include in records.
         include: Vec<String>,
         attributes: Vec<audit::Chosen>,
     },
@@ -211,9 +213,9 @@ pub(crate) enum AuditSettings {
 }
 
 impl AuditSettings {
-    /// Reads the file, if it's in one.
+    /// Reads the settings, from the file if there is one.
     pub fn read(&self) -> Result<audit::Settings, String> {
-        // Whoever names an attribute wants its values.
+        // A chosen attribute implies that its values are included.
         let with_input = |mut settings: audit::Settings| {
             settings.check_input()?;
             if !settings.attributes.is_empty() {
@@ -238,21 +240,21 @@ impl AuditSettings {
     }
 }
 
-/// What the command line asks for.
+/// The action that the command line requests.
 #[derive(Debug)]
 pub(crate) enum Command {
     Run(Config),
     CheckHealth(Config, Health),
-    /// Print this and exit.
+    /// Print this text and exit.
     Print(String),
 }
 
-/// What `health-check` asks for.
+/// The state that `health-check` asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Health {
-    /// Whether the process answers. If not, a restart helps.
+    /// Whether the process answers. If it doesn't, a restart helps.
     Live,
-    /// Whether it can decide now.
+    /// Whether the server can make decisions now.
     Ready,
 }
 
@@ -265,7 +267,7 @@ impl Health {
     }
 }
 
-/// What is between the values of a list in an environment variable.
+/// Returns the separator between the values of a list in an environment variable.
 fn separator(name: &str) -> char {
     if name == "audit-attribute" { ',' } else { ':' }
 }
@@ -292,7 +294,7 @@ fn help() -> String {
     text
 }
 
-/// The values of each setting that is given.
+/// The values of each setting that was given.
 #[derive(Default)]
 struct Given(BTreeMap<&'static str, Vec<String>>);
 
@@ -317,7 +319,8 @@ impl Given {
                 }
                 _ => vec![value],
             };
-            // It would be a trap to take `XACML_SERVER_TOKENS=` for a server without tokens.
+            // An empty variable is an error. `XACML_SERVER_TOKENS=`, for example, must not
+            // start a server without tokens.
             if values.iter().any(|value| value.trim().is_empty()) {
                 return Err(format!("{name} is empty, or has an empty value: remove it, or give it a value"));
             }
@@ -326,8 +329,8 @@ impl Given {
         Ok(given)
     }
 
-    /// Reads the text of a settings file. An error names the line, and doesn't
-    /// quote it: somebody may have put a secret there.
+    /// Reads the text of a settings file. Errors give the line number without quoting the
+    /// line, because the line may contain a secret.
     fn from_file(text: &str) -> Result<Self, String> {
         let mut given = Given::default();
         for (line, number) in text.lines().map(str::trim).zip(1..) {
@@ -400,7 +403,7 @@ impl Given {
         self.0.get(name).is_some_and(|values| values.iter().any(|value| value == "true"))
     }
 
-    /// The value, or the default of the table if there's one.
+    /// Returns the value, or the default from the table if there is one.
     fn text(&self, name: &str) -> Option<&str> {
         let given = self.0.get(name).and_then(|values| values.first()).map(String::as_str);
         let default = || SETTINGS.iter().find(|one| one.name == name).map(|one| one.default);
@@ -444,7 +447,7 @@ impl Given {
         }
     }
 
-    /// Names as a `Host` header has them, without the port.
+    /// Returns host names as in a `Host` header, without a port.
     fn hosts(&self, name: &str) -> Result<Vec<String>, String> {
         let hosts = self.0.get(name).cloned().unwrap_or_default();
         let is_name = |host: &String| host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte));
@@ -454,7 +457,8 @@ impl Given {
         }
     }
 
-    /// The limits with the changes of the table's default, and then those given.
+    /// Applies the table's default for this setting to the limits, and then the values that
+    /// were given.
     fn limits(&self, name: &str, mut limits: Limits) -> Result<Limits, String> {
         let default = SETTINGS.iter().find(|one| one.name == name).map_or("", |one| one.default);
         for text in [default, self.text(name).unwrap_or_default()] {
@@ -533,7 +537,7 @@ fn config(given: &Given) -> Result<Config, String> {
         authzen: authzen(given)?,
         threads: match given.text("threads") {
             Some(_) => given.number("threads")?,
-            // Each can take much memory, so there are more only if somebody asks.
+            // Each thread can use much memory, so more than 4 must be requested.
             None => std::thread::available_parallelism().map_or(1, usize::from).min(4),
         },
         queue: given.number("queue")?,
@@ -571,7 +575,7 @@ fn config(given: &Given) -> Result<Config, String> {
     };
     check_exposure(&config, given)?;
     check_effect(&config, given)?;
-    // What a semaphore holds, and more threads than any machine runs.
+    // Keep the thread, queue, and connection limits below the semaphore's capacity.
     if config.threads > 1024 || config.queue > 1 << 20 || config.connections > 1 << 20 {
         return Err("threads must be at most 1024, and queue and connections at most 1048576".into());
     }
@@ -626,8 +630,8 @@ fn authzen(given: &Given) -> Result<Option<AuthzenSettings>, String> {
     Ok(Some(AuthzenSettings { identifier, obligations }))
 }
 
-/// What other machines can reach must be protected, or the settings say that it
-/// isn't.
+/// Refuses an address that other machines can reach without protection, unless the settings
+/// explicitly allow it.
 fn check_exposure(config: &Config, given: &Given) -> Result<(), String> {
     if !config.listen.is_local() && config.tls.is_none() {
         if config.tokens.is_some() {
@@ -651,8 +655,8 @@ fn check_exposure(config: &Config, given: &Given) -> Result<(), String> {
     }
 }
 
-/// Refuses settings that do nothing beside the others. Whoever gives one expects that it
-/// does something.
+/// Refuses settings that have no effect in combination with the others, because whoever
+/// gives a setting expects an effect.
 fn check_effect(config: &Config, given: &Given) -> Result<(), String> {
     let is_unix = |address: Option<&Address>| matches!(address, Some(Address::Unix(_)));
     let (listens_at_path, admin) = (is_unix(Some(&config.listen)), config.admin.as_ref());

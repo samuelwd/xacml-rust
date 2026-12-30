@@ -1,4 +1,4 @@
-//! What a `<Request>` must have (core spec 5.42 to 5.51), and what the
+//! Tests what a `<Request>` must have (core spec 5.42 to 5.51), and what the
 //! library adds to it.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,8 +7,8 @@ use xacml_rust::{DateTime, Decision, Limits, Request, StatusCode, category};
 
 use crate::support::{STRING, apply, load, policy, rule, typed};
 
-/// Both ways of reading: the quick one, which leaves what it cannot read to
-/// the other, and the whole one alone.
+/// Returns the results of the fast parser, which passes on what it doesn't support
+/// to the general one, and of the general parser alone.
 fn read(xml: &str) -> [Result<Request, StatusCode>; 2] {
     let limits = Limits::requests();
     [Request::from_xml(xml, &limits), Request::from_xml_whole(xml, &limits)]
@@ -31,7 +31,7 @@ fn attribute(id: &str, include: bool) -> String {
     )
 }
 
-/// The attributes that the schema calls `use="required"`.
+/// The attributes that the schema declares with `use="required"`.
 #[test]
 fn a_required_attribute_cannot_be_left_out() {
     let whole = request(&format!(r#"<Attributes Category="c">{}</Attributes>"#, attribute("a", false)));
@@ -50,7 +50,7 @@ fn a_required_attribute_cannot_be_left_out() {
     }
 }
 
-/// Core spec 5.44: one `<Content>` at most, before every `<Attribute>`.
+/// Core spec 5.44: at most one `<Content>`, before every `<Attribute>`.
 #[test]
 fn content_comes_once_and_first() {
     let content = r#"<Content><r xmlns=""/></Content>"#;
@@ -62,8 +62,8 @@ fn content_comes_once_and_first() {
     assert!(refused(&holds(&(one + content))));
 }
 
-/// Core spec 7.3.6: a request without the time gets "the date and time that
-/// apply to the decision request".
+/// Core spec 7.3.6: if a request doesn't have the time, the engine adds "the date
+/// and time that apply to the decision request".
 #[test]
 fn the_time_is_now_when_the_request_has_none() {
     let now = |later: u64| {
@@ -83,7 +83,8 @@ fn the_time_is_now_when_the_request_has_none() {
         let to = apply(&format!("{kind}-less-than-or-equal"), &[&current(kind), &typed(kind, &last)]);
         apply("and", &[&from, &to])
     };
-    // A policy names the end before it comes, so that is a minute away.
+    // The policy has to name the end of the range in advance, so the end is a
+    // minute away.
     let (begun, soon) = (now(0), now(60));
     let times = [&current("time"), &typed("time", &begun.time().to_string()), &typed("time", &soon.time().to_string())];
     for condition in [
@@ -96,7 +97,7 @@ fn the_time_is_now_when_the_request_has_none() {
     }
 }
 
-/// Core spec 5.46: whichever category an attribute is in.
+/// Core spec 5.46, for attributes in several categories.
 #[test]
 fn an_attribute_of_any_category_can_be_sent_back() {
     let group = |category: &str, parts: &str| format!(r#"<Attributes Category="{category}">{parts}</Attributes>"#);
@@ -113,9 +114,9 @@ fn an_attribute_of_any_category_can_be_sent_back() {
     assert_eq!(sent.collect::<Vec<_>>(), [("first", vec!["a"]), ("third", vec!["e"])]);
 }
 
-/// Multiple Decision Profile 3.4.3: a reference that is not valid gives an
-/// "Indeterminate" with the status syntax-error. An `xml:id` is unique in its
-/// document, so a name that two groups have is the name of neither.
+/// Multiple Decision Profile 3.4.3: an invalid reference gives an "Indeterminate"
+/// with the status syntax-error. An `xml:id` is unique in its document, so a
+/// reference to a name that two groups have is invalid.
 #[test]
 fn a_reference_names_one_group() {
     let ask = |wanted: &str| {

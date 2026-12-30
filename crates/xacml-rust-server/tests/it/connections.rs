@@ -1,4 +1,4 @@
-//! Clients that are slow, large or many.
+//! Tests clients that are slow, send large requests, or open many connections.
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
@@ -10,7 +10,7 @@ use crate::support::{
     until, with_integers, with_string,
 };
 
-/// Reads to the end of the connection, which may be a reset.
+/// Reads until the connection ends. A reset also counts as the end.
 fn rest(stream: &mut TcpStream) -> String {
     let mut bytes = Vec::new();
     let _ = stream.read_to_end(&mut bytes);
@@ -23,13 +23,13 @@ fn slow_headers_end_the_connection() {
     let start = Instant::now();
     let mut stream = server.connect();
     stream.write_all(b"POST /pdp HTTP/1.1\r\nX-Slow: ").expect("the start");
-    // One byte after another keeps it no longer than none.
+    // Sending single bytes doesn't extend the time limit.
     while stream.write_all(b"a").is_ok() {
         assert!(start.elapsed() < PATIENCE, "the server waits");
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(!rest(&mut stream).starts_with("HTTP/1.1 200"));
-    // An idle one ends too.
+    // An idle connection ends too.
     assert!(!rest(&mut server.connect()).starts_with("HTTP/1.1 200"));
     assert!(start.elapsed() < PATIENCE, "the server waits");
 }
@@ -49,17 +49,18 @@ fn a_slow_body_has_status_408() {
 fn a_large_body_has_status_413_before_it_is_read() {
     let limit = "document_bytes=1000";
     let server = Server::start(&folder_with(&permits()), &["--request-limits", limit]);
-    // Its length says so: none of it is sent.
+    // `Content-Length` is over the limit, so the server refuses the request before any of
+    // the body is sent.
     let mut stream = server.connect();
     let head = format!("POST /pdp HTTP/1.1\r\nHost: localhost\r\nContent-Type: {XML}\r\nContent-Length: 1001\r\n\r\n");
     assert_eq!(exchange(&mut stream, head.as_bytes()).expect("an answer").status, 413);
-    // It has no length, and more comes than may.
+    // There is no length, and the chunks together exceed the limit.
     let chunk = format!("384\r\n{}\r\n", " ".repeat(900));
     let head =
         format!("POST /pdp HTTP/1.1\r\nHost: localhost\r\nContent-Type: {XML}\r\nTransfer-Encoding: chunked\r\n\r\n");
     let answer = exchange(&mut server.connect(), format!("{head}{chunk}{chunk}").as_bytes()).expect("an answer");
     assert_eq!((answer.status, answer.header("connection")), (413, Some("close")));
-    // As much as may, in two chunks.
+    // A body of exactly the maximum size, in two chunks.
     let body = with_string("a", false);
     let body = format!("{body}{}", " ".repeat(1000 - body.len()));
     let (first, second) = body.split_at(500);
@@ -72,17 +73,19 @@ fn a_large_body_has_status_413_before_it_is_read() {
 fn large_headers_are_refused() {
     let server = Server::start(&folder_with(&permits()), &[]);
     let mut stream = server.connect();
-    // Hyper's buffer grows by doubling, so its limit of 64 KB holds from 128 KB on.
+    // Hyper doubles its buffer as needed, so its limit of 64 KB only takes effect from 128
+    // KB on.
     let headers = [("Content-Type", XML), ("X-Large", &"a".repeat(130_000))];
     let message = message("POST", "/pdp", &headers, with_string("a", false).as_bytes());
-    // It may stop reading before all is sent.
+    // The server may stop reading before everything is sent.
     let _ = stream.write_all(&message);
     let answer = rest(&mut stream);
     assert!(answer.is_empty() || answer.starts_with("HTTP/1.1 431 "), "{answer}");
     assert_eq!(server.decide(&with_string("a", false)).status, 200);
 }
 
-/// Hyper reads each piece into 8 KB or more, which a single byte must not keep.
+/// Hyper reads each piece into a buffer of 8 KB or more. A single byte must not keep such a
+/// buffer in memory.
 #[test]
 fn a_body_in_small_pieces_takes_no_more_memory() {
     let server = Server::start(&folder_with(&permits()), &["--body-timeout", "60"]);
@@ -94,7 +97,7 @@ fn a_body_in_small_pieces_takes_no_more_memory() {
         for _ in 0..8 {
             scope.spawn(|| server.connect().write_all(chunks.as_bytes()).expect("all chunks"));
         }
-        // A byte in each segment.
+        // Each client writes one byte at a time with TCP_NODELAY enabled.
         for _ in 0..8 {
             scope.spawn(|| {
                 let mut stream = server.connect();
@@ -110,19 +113,21 @@ fn a_body_in_small_pieces_takes_no_more_memory() {
         }
     });
     let after = server.peak_memory();
-    // A body of 1 MB on each, and its growth.
+    // Allows for a body of 1 MB on each connection, and the growth of its buffer.
     assert!(after < before + 48, "{before} to {after} MiB");
 }
 
-/// The allocator keeps memory for each thread, so the number of cores must not count.
+/// The allocator keeps memory for each thread, so the number of threads must not depend on
+/// the number of cores.
 #[test]
 fn few_threads_run_on_many_cores() {
     let server = Server::start(&folder_with(&permits()), &["--threads", "1"]);
-    // The first one, one for the network, and one that has read the policies.
+    // The main thread, one for the network, and one that has read the policies.
     assert!(server.threads() <= 3, "{} threads", server.threads());
 }
 
-/// A length alone takes no memory, and no place from others.
+/// Each client sends one byte of a declared 1 MB body. The incomplete requests must leave
+/// the decision queue free and keep the increase in peak resident memory below 30 MiB.
 #[test]
 fn bodies_that_do_not_come_hold_nobody_up() {
     let server = Server::start(&folder_with(&permits()), &["--threads", "1", "--queue", "1"]);
@@ -144,8 +149,8 @@ fn bodies_that_do_not_come_hold_nobody_up() {
     drop(held);
 }
 
-/// Clients behind a proxy have one address. Of its four connections a client keeps
-/// two, and the oldest of its others makes room.
+/// Clients behind a proxy share one address. A client can protect two of the address's four
+/// connections, and the oldest of its other connections makes room for a new one.
 #[test]
 fn a_client_does_not_keep_all_connections() {
     let (one, other) = ("0123456789abcdef0123456789abcdef", "1123456789abcdef0123456789abcdef");
@@ -179,13 +184,15 @@ fn a_known_client_keeps_its_place() {
     }
     assert_eq!(rest(&mut server.connect()), "");
     assert_eq!(server.metric("xacml_refused_connections_total"), 1);
-    // Those that are open go on, and a new one has the place of one that ends.
+    // The open connections continue to work, and a new connection gets the place of one that
+    // ends.
     assert_eq!(exchange(&mut open[0], &entry).expect("an answer").status, 200);
     open.pop();
     until("a free place", || exchange(&mut server.connect(), &entry).ok());
 }
 
-/// Connections that say nothing, or nothing of who they are, keep nobody out.
+/// Connections that send nothing, or whose client isn't authenticated, don't keep other
+/// clients out.
 #[test]
 fn strangers_make_room() {
     let token = "0123456789abcdef0123456789abcdef";
@@ -202,7 +209,8 @@ fn strangers_make_room() {
     assert_eq!(exchange(&mut server.connect(), &message).expect("an answer").status, 200);
     assert_eq!(exchange(&mut known, &message).expect("an answer").status, 200);
     server.wait_for_log("too many connections are open");
-    // The few places of the admin listener too, or an orchestrator would restart the server.
+    // The same holds for the few places of the admin listener. Otherwise, a failed health
+    // check could cause an orchestrator to restart the server.
     let _idle: Vec<TcpStream> = (0..40).map(|_| connect(server.admin)).collect();
     let check = run(&["--health-check", "live", "--admin-listen", &server.admin.to_string()], &[]);
     assert!(check.status.success(), "{check:?}");
@@ -214,7 +222,7 @@ fn an_address_has_a_limit_of_its_own() {
     let entry = message("GET", "/", &[], b"");
     let mut open: Vec<TcpStream> = (0..2).map(|_| server.connect()).collect();
     assert_eq!(exchange(&mut open[1], &entry).expect("an answer").status, 200);
-    // The first is a stranger, and makes room.
+    // The first connection is a stranger, so it's displaced.
     let mut third = server.connect();
     assert_eq!(exchange(&mut third, &entry).expect("an answer").status, 200);
     assert_eq!(rest(&mut open[0]), "");
@@ -230,7 +238,8 @@ fn a_health_check_does_not_hold_a_connection() {
     for path in ["/health/live", "/health/ready", "/none", "/pdp"] {
         let mut stream = server.connect();
         assert_eq!(ask(&mut stream, "/").header("connection"), None);
-        // Nor does one that was known before, as its token may be gone.
+        // The connection also closes if its client was recognized before, because the
+        // client's token may have been removed since.
         assert_eq!(ask(&mut stream, path).header("connection"), Some("close"));
         assert_eq!(rest(&mut stream), "");
     }
@@ -240,7 +249,8 @@ fn a_health_check_does_not_hold_a_connection() {
     }
 }
 
-/// With four places a client has two, and another one is still answered.
+/// With two threads and a queue of two, a client may have two requests at a time, and
+/// another client is still answered.
 #[test]
 fn a_client_does_not_fill_the_queue() {
     let (one, other) = ("0123456789abcdef0123456789abcdef", "1123456789abcdef0123456789abcdef");
@@ -254,7 +264,8 @@ fn a_client_does_not_fill_the_queue() {
         server.post(&[("Content-Type", XML), ("Authorization", &authorization)], with_integers(count).as_bytes())
     };
     std::thread::scope(|scope| {
-        // Only as a quick one of its own is there can one of these be refused.
+        // One of these can only be refused while the client's own quick request is being
+        // processed.
         let slow = || until("a place", || Some(ask(one, 2000)).filter(|answer| answer.status != 503));
         let running: Vec<_> = (0..2).map(|_| scope.spawn(slow)).collect();
         let is_over = || running.iter().any(|one| one.is_finished());
@@ -262,7 +273,7 @@ fn a_client_does_not_fill_the_queue() {
             assert!(!is_over(), "the slow requests were too quick");
             Some(ask(one, 1)).filter(|answer| answer.status == 503)
         });
-        // Both threads are taken, so this one waits in the queue.
+        // Both threads are busy, so this request waits in the queue.
         assert_eq!(ask(other, 1).status, 200);
         for one in running {
             assert_eq!(one.join().expect("an answer").status, 200);
@@ -272,8 +283,8 @@ fn a_client_does_not_fill_the_queue() {
     assert_eq!(ask(one, 1).status, 200);
 }
 
-/// One client has sent five slow requests for one thread. That of another one
-/// waits for the one that runs, and maybe for one more, but not for all.
+/// One client has sent five slow requests for a single thread. A request from another client
+/// waits for the one that is running, and perhaps for one more, but not for all.
 #[test]
 fn clients_have_the_threads_in_turn() {
     let (one, other) = ("0123456789abcdef0123456789abcdef", "1123456789abcdef0123456789abcdef");
@@ -300,8 +311,8 @@ fn clients_have_the_threads_in_turn() {
     });
 }
 
-/// With one thread and one place to wait, a third request is told so at once,
-/// and the network threads go on.
+/// With one thread and one place in the queue, a third request is refused at once, and the
+/// network threads continue to work.
 #[test]
 fn a_full_queue_has_status_503() {
     let arguments = ["--threads", "1", "--queue", "1", "--budget", "1000000000000"];
@@ -323,7 +334,8 @@ fn a_full_queue_has_status_503() {
     assert_eq!(server.metric("xacml_http_responses_total{code=\"503\"}"), 1);
 }
 
-/// A client that asks and doesn't read holds its connection for a time alone.
+/// A client that sends requests without reading the responses keeps its connection only for
+/// a limited time.
 #[test]
 fn a_client_that_does_not_read_is_cut_off() {
     let server = Server::start(&folder_with(&permits()), &["--connections", "1", "--body-timeout", "1"]);
@@ -343,8 +355,8 @@ fn a_client_that_does_not_read_is_cut_off() {
     drop(stream);
 }
 
-/// Each connection holds a response that waits, whatever else its client sends,
-/// and only for a time.
+/// Each connection holds only one waiting response, regardless of what else its client
+/// sends, and only for a limited time.
 #[test]
 fn responses_that_nobody_reads_are_dropped() {
     const CLIENTS: usize = 50;
@@ -365,15 +377,17 @@ fn responses_that_nobody_reads_are_dropped() {
             });
         }
         std::thread::sleep(Duration::from_millis(1500));
-        // Meanwhile others are answered.
+        // Other clients are still answered.
         assert_eq!(server.decide(&with_string("a", false)).status, 200);
     });
-    // For each a request and a response of 1 MB, and some for reading and writing them.
+    // Allows for a request and a response of 1 MB for each client, and for reading and
+    // writing them.
     let after = server.peak_memory();
     assert!(after < before + 4 * CLIENTS as u64, "{before} to {after} MiB");
 }
 
-/// The body of a request that was sent before the last response is no request line.
+/// The server reads the start of the second request before it sends the first response. A
+/// `#` in the rest of the body must not be treated as part of a request line.
 #[test]
 fn a_body_that_comes_in_pieces_is_left_as_it_is() {
     let server = Server::start(&folder_with(&permits()), &[]);

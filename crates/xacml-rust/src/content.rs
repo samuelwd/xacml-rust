@@ -1,5 +1,5 @@
-//! The XML of a request's `<Content>` (core spec 5.45), kept as a plain
-//! list of nodes in document order, which is what XPath needs.
+//! The XML of a request's `<Content>` (core spec 5.45), stored as a flat list of nodes in
+//! document order, as XPath needs it.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -10,43 +10,44 @@ use crate::error::LoadError;
 use crate::text::Text;
 use crate::xml::{XML, elements, only_attributes, syntax};
 
-/// The name of a node, with the numbers of its namespace and of its prefix.
+/// The name of a node, with the numbers of its namespace and its prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Name {
     pub namespace: u32,
-    /// Only `name()` asks for it: names are equal whatever their prefixes.
+    /// Only XPath's `name()` uses the prefix. Names with different prefixes can be equal in XPath,
+    /// although `==` also compares the prefix.
     pub prefix: u32,
     pub local: Text,
 }
 
-/// The number that no namespace has.
+/// The number that means "no namespace".
 pub(crate) const NO_NAMESPACE: u32 = 0;
-/// The number of the prefix of a name that has none.
+/// The number that means "no prefix".
 const NO_PREFIX: u32 = 0;
-/// The number of the scope around the content.
+/// The number of the scope outside the content.
 const OUTSIDE: u32 = 0;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Kind {
     Document,
-    /// With the number of the [`Scope`] of its namespaces.
+    /// An element, with the number of the [`Scope`] of its namespaces.
     Element(Name, u32),
     Attribute(Name, Text),
     Text(Text),
     Comment(Text),
-    /// A processing instruction: its target and the rest of it.
+    /// A processing instruction: its target and the rest of its text.
     Instruction(Text, Text),
 }
 
-/// The namespaces that an element declares, and those around it.
+/// The namespaces that an element declares, and the number of the scope around it.
 #[derive(Debug, Clone)]
 struct Scope {
     around: u32,
-    /// Prefixes with the names of their namespaces, both empty for `xmlns=""`.
+    /// Prefixes and the names of their namespaces. Both are empty for `xmlns=""`.
     declared: Vec<(Text, Text)>,
-    /// How many are declared here and around it.
+    /// The number of declarations here and in enclosing scopes, excluding `OUTSIDE`.
     count: usize,
-    /// The steps for looking through them.
+    /// The search cost in steps for this and enclosing scopes, excluding `OUTSIDE`.
     cost: usize,
 }
 
@@ -54,33 +55,33 @@ struct Scope {
 pub(crate) struct ContentNode {
     pub kind: Kind,
     pub parent: usize,
-    /// The first node after this one and all below it.
+    /// The number after this node and all nodes below it.
     pub end: usize,
 }
 
 /// The XML in the `<Content>` element of a request (section 5.45).
 ///
 /// [`Request::from_xml`](crate::Request::from_xml) creates it.
-// Node 0 is the document. An element's attributes come right after it.
+// Node 0 is the document. The attributes of an element come directly after it.
 #[derive(Clone)]
 pub struct Content {
     pub(crate) nodes: Vec<ContentNode>,
-    /// The number of each namespace. Names are compared by it, for a
-    /// namespace may be long and very many nodes be in it.
+    /// The number of each namespace. Names are compared by this number, because a
+    /// namespace may be long and many nodes may use it.
     namespaces: HashMap<Text, u32>,
-    /// The names of the namespaces, by their numbers.
+    /// The names of the namespaces, indexed by their numbers.
     uris: Vec<Text>,
     prefixes: Vec<Text>,
     scopes: Vec<Scope>,
-    /// The most namespaces that may be in scope at one element. Namespace
-    /// nodes are not kept: each has a number past those of the nodes that are,
-    /// so many for each of these.
+    /// An upper bound on the number of namespaces in scope at any element. Namespace
+    /// nodes aren't stored. Their numbers come after those of the stored nodes, with this
+    /// many numbers reserved for each stored node.
     widest: usize,
-    /// The steps for finding the namespaces in scope at any element.
+    /// The number of steps for finding the namespaces in scope at any element.
     scope_cost: usize,
 }
 
-// Without the map, which is in another order each time.
+// Leaves out the map, because its order is different each time.
 impl fmt::Debug for Content {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("Content")
@@ -93,12 +94,12 @@ impl fmt::Debug for Content {
 }
 
 impl Content {
-    /// The document that the contents of `<Content>` would be by themselves,
-    /// "including any comment and processing-instruction markup" (core spec
-    /// 7.3.7): also that beside the one element, before or after it. Such a
-    /// document has no text there but space, which is no node of it (XML 1.0,
-    /// 2.1; XPath 1.0, 5.1). The schema lets text stand there (`mixed`, B.1),
-    /// but no document could have it, so it is refused.
+    /// Reads the document that the contents of `<Content>` would be on their own,
+    /// "including any comment and processing-instruction markup" (core spec 7.3.7). This
+    /// includes markup before and after the one element. In such a document, the only
+    /// text allowed there is white space, which isn't a node (XML 1.0, 2.1; XPath 1.0,
+    /// 5.1). The schema allows other text there (`mixed`, B.1), but no document could
+    /// contain it, so it's refused.
     pub(crate) fn read(content: Node<'_, '_>) -> Result<Self, LoadError> {
         only_attributes(content, &[])?;
         let [top] = elements(content)?[..] else {
@@ -122,10 +123,10 @@ impl Content {
         for child in content.children().filter(|child| !child.is_text()) {
             reader.add(child, 0, OUTSIDE);
         }
-        // What the one element declares is kept with what is declared around
-        // `<Content>`: a document may be written in either way. That is in scope
-        // when a name in the content needs it, or it is declared there again.
-        // Others "MAY not be present" (core spec 7.3.7).
+        // The declarations of the one element are kept together with those around
+        // `<Content>`, because the same document can be written either way. A declaration
+        // is in scope if a name in the content needs it, or if the content declares it
+        // again. Others "MAY not be present" (core spec 7.3.7).
         let tag = start_tag(top);
         reader.declared.extend(declared_in(tag));
         let mut declared: Vec<_> = top
@@ -147,7 +148,7 @@ impl Content {
         Ok(Content { nodes, namespaces, uris, prefixes, scopes, widest, scope_cost })
     }
 
-    /// The number of a namespace, `None` when nothing here is in it.
+    /// Returns the number of a namespace, or `None` if no name here uses it.
     pub(crate) fn namespace(&self, uri: &str) -> Option<u32> {
         self.namespaces.get(uri).copied()
     }
@@ -156,10 +157,10 @@ impl Content {
         matches!(self.nodes[node].kind, Kind::Attribute(..))
     }
 
-    /// The string value of a node (XPath 1.0, section 5), in its pieces. It
-    /// looks at every node below, and reads none.
+    /// Returns the string value of a node (XPath 1.0, section 5) in pieces. This goes
+    /// through every node below, without reading the texts.
     pub(crate) fn texts(&self, node: usize) -> impl Iterator<Item = &str> {
-        // One of these is empty.
+        // Either `own` or `below` is empty.
         let (own, below) = match self.nodes.get(node).map(|node| &node.kind) {
             Some(Kind::Text(text) | Kind::Attribute(_, text) | Kind::Comment(text) | Kind::Instruction(_, text)) => {
                 (Some(text.as_str()), 0..0)
@@ -173,12 +174,12 @@ impl Content {
         }))
     }
 
-    /// The first number after this node and all below it.
+    /// Returns the number after this node and all nodes below it.
     pub(crate) fn end(&self, node: usize) -> usize {
         self.nodes.get(node).map_or(node + 1, |node| node.end)
     }
 
-    /// The parent of a node, `None` for the document.
+    /// Returns the parent of a node, or `None` for the document.
     pub(crate) fn parent(&self, node: usize) -> Option<usize> {
         match self.nodes.get(node) {
             Some(_) if node == 0 => None,
@@ -187,13 +188,13 @@ impl Content {
         }
     }
 
-    /// Whether this is the number of a namespace node.
+    /// Returns whether this is the number of a namespace node.
     pub(crate) fn is_namespace(&self, node: usize) -> bool {
         node >= self.nodes.len()
     }
 
-    /// Where a node is in document order: an element's namespace nodes come
-    /// after it and before its attributes (XPath 1.0, section 5).
+    /// Returns the position of a node in document order. The namespace nodes of an
+    /// element come after it and before its attributes (XPath 1.0, section 5).
     pub(crate) fn place(&self, node: usize) -> (usize, usize) {
         match node.checked_sub(self.nodes.len()) {
             None => (node, 0),
@@ -201,13 +202,13 @@ impl Content {
         }
     }
 
-    /// Whether a node is this one or below it. The attributes and namespaces
-    /// of an element are below it here.
+    /// Returns whether `other` is this node or below it. Here, the attributes and
+    /// namespaces of an element count as below it.
     pub(crate) fn has_within(&self, node: usize, other: usize) -> bool {
         node == other || !self.is_namespace(node) && (node..self.end(node)).contains(&self.place(other).0)
     }
 
-    /// Puts nodes in document order, each once.
+    /// Sorts nodes in document order, and removes duplicates.
     pub(crate) fn sort(&self, nodes: &mut Vec<usize>) {
         if nodes.len() < 2 {
             return;
@@ -219,9 +220,10 @@ impl Content {
         }
     }
 
-    /// The namespaces in scope at a node, by prefix: that which is declared
-    /// nearest counts, and `xmlns=""` takes one away (XPath 1.0, 5.4). `xml` is
-    /// always among them, and a node that is no element has none.
+    /// Returns the namespaces in scope at a node, sorted by prefix. The nearest
+    /// declaration of a prefix applies, and `xmlns=""` removes the default namespace
+    /// (XPath 1.0, 5.4). `xml` is always included. A node that isn't an element has no
+    /// namespaces.
     fn in_scope(&self, node: usize) -> Vec<(&str, &str)> {
         let Some(Kind::Element(_, scope)) = self.nodes.get(node).map(|node| &node.kind) else { return Vec::new() };
         let mut found = vec![("xml", XML)];
@@ -234,15 +236,15 @@ impl Content {
             }
             scope = here.around;
         }
-        // Stable, so the nearest stays the first of its prefix.
+        // The sort is stable, so the nearest declaration stays the first for its prefix.
         found.sort_by_key(|(prefix, _)| *prefix);
         found.dedup_by_key(|(prefix, _)| *prefix);
         found.retain(|(_, uri)| !uri.is_empty());
         found
     }
 
-    /// The namespace nodes of an element, by prefix. Finding them, or one of
-    /// them, takes as many steps as [`Content::scope_cost`] says.
+    /// Returns the namespace nodes of an element, sorted by prefix. Finding all or one of
+    /// them takes the number of steps that [`Content::scope_cost`] returns.
     pub(crate) fn namespace_nodes(&self, element: usize) -> impl Iterator<Item = usize> {
         let first = self.nodes.len() + element * self.widest;
         (0..self.in_scope(element).len()).map(move |number| first + number)
@@ -252,14 +254,14 @@ impl Content {
         self.scope_cost
     }
 
-    /// The prefix and the namespace that a namespace node stands for.
+    /// Returns the prefix and the namespace of a namespace node.
     pub(crate) fn namespace_node(&self, node: usize) -> Option<(&str, &str)> {
         let number = node.checked_sub(self.nodes.len())?;
         self.in_scope(number / self.widest).get(number % self.widest).copied()
     }
 
-    /// The prefix, the local part and the namespace of a node's name (XPath
-    /// 1.0, section 5), each empty when it has none.
+    /// Returns the prefix, the local part, and the namespace of a node's name (XPath 1.0,
+    /// section 5). Each is empty if the name doesn't have it.
     pub(crate) fn name(&self, node: usize) -> (&str, &str, &str) {
         match self.nodes.get(node).map(|node| &node.kind) {
             Some(Kind::Element(name, _) | Kind::Attribute(name, _)) => {
@@ -272,32 +274,35 @@ impl Content {
     }
 }
 
-/// The prefix and the namespace that are declared.
+/// Returns the prefix and the namespace of a declaration.
 fn declaration(one: &roxmltree::Namespace<'_>) -> (Text, Text) {
     (Text::new(one.name().unwrap_or_default()), Text::new(one.uri()))
 }
 
-/// The steps for looking through declarations: they are sorted by prefix.
+/// Returns the number of steps for searching declarations, which includes sorting them by
+/// prefix.
 fn cost(declared: &[(Text, Text)]) -> usize {
     declared.iter().map(|(prefix, _)| 2 + prefix.len() / 8).sum()
 }
 
-/// A list that mostly gets few more.
+/// Returns a list with one item, and space for a few more, which is usually enough.
 fn list(first: Text) -> Vec<Text> {
     let mut list = Vec::with_capacity(4);
     list.push(first);
     list
 }
 
-/// The start tag of an element, from its name on.
+/// Returns the text from the element's name to its first child, or through the end
+/// of the element if it has no children.
 fn start_tag<'a>(element: Node<'a, '_>) -> &'a str {
     let range = element.range();
     let end = element.first_child().map_or(range.end, |child| child.range().start);
     element.document().input_text().get(range.start + 1..end).unwrap_or_default()
 }
 
-/// The prefixes that a start tag declares. The text may stand in a value too,
-/// which does no harm: each is read no further than to the next colon.
+/// Returns the prefixes that a start tag seems to declare. An attribute value can also contain text
+/// that looks like a declaration, which can only keep a namespace in scope that nothing uses. Each
+/// match is read at most up to the next colon, so the scan takes linear time.
 fn declared_in(tag: &str) -> impl Iterator<Item = &str> {
     let after = tag.match_indices(':').filter(|(at, _)| tag[..*at].ends_with("xmlns"));
     after.filter_map(|(at, _)| tag[at + 1..].split([' ', '\t', '\r', '\n', '=', ':']).next())
@@ -307,30 +312,30 @@ struct Reader<'a> {
     nodes: Vec<ContentNode>,
     namespaces: HashMap<Text, u32>,
     uris: Vec<Text>,
-    /// The number of each namespace by the address the parser has it at, so
-    /// that each is read once and not for every node.
+    /// The number of each namespace by its address in the parser's memory, so that each
+    /// namespace is read once and not for every node.
     seen: HashMap<*const u8, (&'a str, u32)>,
-    /// The last of these: most names are in the namespace of the name before.
+    /// The last namespace. Most names have the same namespace as the name before.
     last_namespace: (&'a str, u32),
     prefixes: Vec<&'a str>,
-    /// The numbers of all but the first prefixes, which are looked for one by
-    /// one.
+    /// The numbers of all prefixes except the first few, which are searched one by one.
     prefix_numbers: HashMap<&'a str, u32>,
-    /// The last of these: most names have the prefix of the name before.
+    /// The last prefix. Most names have the same prefix as the name before.
     last_prefix: (&'a str, u32),
-    /// Whether a name with no prefix is in a namespace.
+    /// Whether a name without a prefix is in a namespace.
     uses_default: bool,
-    /// The prefixes that are declared below the one element, also those that
-    /// are around it with the same namespace.
+    /// The prefixes that `declared_in` finds in the content, including those that are declared
+    /// around it with the same namespace.
     declared: Declared<'a>,
     scopes: Vec<Scope>,
 }
 
-/// How many prefixes a content has before a table of them is made.
+/// The number of prefixes searched linearly before using a hash table for the rest.
 const FIRST_PREFIXES: usize = 8;
 
-/// Prefixes, each once. A value may have the text of any number of declarations,
-/// so all but the first are looked up and not searched for.
+/// Prefixes without duplicates. A value may contain any number of texts that look like
+/// declarations, so all prefixes except the first few are kept in a hash table and not
+/// searched one by one.
 #[derive(Default)]
 struct Declared<'a> {
     first: Vec<&'a str>,
@@ -357,13 +362,13 @@ impl<'a> Declared<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// The number of a prefix that a name has had.
+    /// Returns the number of a prefix, if a name has used it.
     fn prefix_number(&self, prefix: &str) -> Option<u32> {
         let first = self.prefixes.iter().take(FIRST_PREFIXES).position(|known| *known == prefix);
         first.map(|number| number as u32).or_else(|| self.prefix_numbers.get(prefix).copied())
     }
 
-    /// The number of a namespace.
+    /// Returns the number of a namespace, and adds the namespace if it's new.
     fn namespace(&mut self, uri: &'a str) -> u32 {
         if let Some((known, number)) = self.seen.get(&uri.as_ptr())
             && known.len() == uri.len()
@@ -380,9 +385,10 @@ impl<'a> Reader<'a> {
         number
     }
 
-    /// The name of a node, which `written` gives with all that comes after it.
+    /// Returns the name of a node. `written` supplies source text beginning at the
+    /// node's name so the reader can extract its prefix.
     fn name(&mut self, namespace: Option<&'a str>, local: &str, written: impl FnOnce() -> &'a str) -> Name {
-        // `xmlns=""` is no namespace, which the parser gives as an empty one.
+        // `xmlns=""` means no namespace. The parser returns it as an empty namespace.
         let Some(uri) = namespace.filter(|namespace| !namespace.is_empty()) else {
             return Name { namespace: NO_NAMESPACE, prefix: NO_PREFIX, local: Text::new(local) };
         };
@@ -390,7 +396,8 @@ impl<'a> Reader<'a> {
             self.last_namespace = (uri, self.namespace(uri));
         }
         let namespace = self.last_namespace.1;
-        // It is written as its local part, or as that after a prefix and ":".
+        // The name is written either as its local part alone, or as a prefix, ":", and
+        // the local part.
         let written = written();
         let after = written.strip_prefix(local).and_then(|rest| rest.bytes().next());
         let prefix = if !matches!(after, Some(b'=' | b'/' | b'>' | b' ' | b'\t' | b'\r' | b'\n')) {
@@ -415,17 +422,18 @@ impl<'a> Reader<'a> {
         Name { namespace, prefix, local: Text::new(local) }
     }
 
-    /// The number of the scope of an element, whose start tag this is, within
-    /// another. Most elements declare nothing.
+    /// Returns the number of an element's scope. `tag` is the start tag of the element,
+    /// and `around` is the scope around it. Most elements declare nothing.
     fn scope(&mut self, node: Node<'a, '_>, tag: &'a str, around: u32) -> u32 {
         if !tag.as_bytes().contains(&b'x') || !tag.contains("xmlns") {
             return around;
         }
         self.declared.extend(declared_in(tag));
-        // The parser lists what an element declares, then what is around it
-        // and still holds, in the order there. So what is left of the list
-        // once that is taken from its end is new. (The iterator itself, in
-        // roxmltree 0.21.3, gives the same from its end as from its start.)
+        // The parser lists the declarations of the element first, and then those around
+        // it that still apply, in the same order as for the parent. So the new
+        // declarations are what is left after removing the parent's from the end of the
+        // list. (The iterator itself, in roxmltree 0.21.3, returns the same items from
+        // its end as from its start.)
         let listed: Vec<_> = node.namespaces().collect();
         let outer: Vec<_> = node.parent().iter().flat_map(|parent| parent.namespaces()).collect();
         let mut count = listed.len();
@@ -444,12 +452,13 @@ impl<'a> Reader<'a> {
         self.scopes.len() as u32 - 1
     }
 
-    /// Recursive, which is safe: the reader has bounded the depth.
+    /// Adds a node and all nodes below it. This function is recursive, which is safe
+    /// because the reader has limited the depth.
     #[expect(clippy::disallowed_methods, reason = "each name is kept with its namespace")]
     fn add(&mut self, node: Node<'a, '_>, parent: usize, around: u32) {
-        // An empty CDATA section makes no node: "A text node always has at
-        // least one character of data" (XPath 1.0, 5.7). The parser has
-        // joined the texts that are next to each other.
+        // An empty CDATA section doesn't make a node: "A text node always has at least
+        // one character of data" (XPath 1.0, 5.7). The parser has already joined adjacent
+        // texts.
         if node.is_text() && node.text().unwrap_or_default().is_empty() {
             return;
         }
@@ -458,7 +467,7 @@ impl<'a> Reader<'a> {
         let text = node.document().input_text();
         let kind = if node.is_element() {
             let tag = start_tag(node);
-            // `read` sees to what the one element declares.
+            // `read` handles the declarations of the one element.
             if parent != 0 {
                 scope = self.scope(node, tag, around);
             }

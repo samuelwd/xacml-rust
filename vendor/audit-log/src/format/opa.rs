@@ -27,7 +27,8 @@ pub(super) fn event(record: &Record, service: &Service, console: bool) -> Option
             .map(|(name, value)| (name.clone(), value.as_str().into())),
     );
 
-    // An XACML or AuthZEN request has no input document, but the same facts.
+    // An XACML or AuthZEN request has no input document, so its subject,
+    // action, and resource become the input.
     let input = member("input").or_else(|| {
         let asked = Object::default()
             .set_some("subject", member("subject"))
@@ -38,7 +39,8 @@ pub(super) fn event(record: &Record, service: &Service, console: bool) -> Option
     let result = member("result").or_else(|| match record.text(&["decision", "effect"])? {
         "permit" => Some(true.into()),
         "deny" => Some(false.into()),
-        // In Rego, no result.
+        // In Rego, `undefined` means that there's no result. For `other`, the
+        // result isn't known.
         "undefined" | "other" => None,
         other => Some(other.into()),
     });
@@ -54,7 +56,8 @@ pub(super) fn event(record: &Record, service: &Service, console: bool) -> Option
     });
     let metrics = Object::default().set_some("timer_rego_query_eval_ns", member("duration_ns"));
 
-    // The ID that the caller got, which all records of a batch have.
+    // The ID that the server gave the caller, which all records of a batch share. If
+    // the record doesn't have it unchanged, the record's own ID is used.
     let own_id = record.id.to_string();
     let changed = ["masked", "cut"]
         .iter()
@@ -98,11 +101,13 @@ pub(super) fn event(record: &Record, service: &Service, console: bool) -> Option
     Some(Value::Object(event.0))
 }
 
-/// What OPA's event has no member for, under a name of our own.
+/// Returns the data that OPA's event has no member for. It's written under the
+/// custom name `audit_log`.
 fn rest(record: &Record) -> Object {
     let own = |name: &str| record.get(&[name]).cloned();
     let mut rest = Object::default().set_some("count", own("count"));
-    // As in OPA's own events, what is as usual isn't there.
+    // The outcome `success` is left out. OPA's events also leave out usual
+    // values.
     rest = rest.set_some(
         "outcome",
         own("outcome").filter(|outcome| outcome != "success"),
@@ -112,7 +117,7 @@ fn rest(record: &Record) -> Object {
     }
     let input = has_input(record);
     let decided = ["policies", "reasons", "obligations"];
-    // Without an input document these are the event's input.
+    // Without an input document, these three members are the event's input.
     let asked = ["subject", "action", "resource"];
     for name in decided
         .into_iter()
@@ -130,13 +135,15 @@ fn rest(record: &Record) -> Object {
     rest
 }
 
-/// Whether the decision was made about an input document.
+/// Returns whether the record has the decision's input document, or lists the whole
+/// document in `withheld`.
 fn has_input(record: &Record) -> bool {
     record.get(&["decision", "input"]).is_some()
         || places(record, "withheld").any(|place| place == "/decision/input")
 }
 
-/// OPA's name for a place.
+/// Returns OPA's name for a place in the record, or `None` if OPA's event has
+/// no such place.
 fn renamed(place: &str, has_input: bool) -> Option<String> {
     let rest = place.strip_prefix("/decision")?;
     let asked = ["/subject", "/action", "/resource"]
@@ -149,7 +156,8 @@ fn renamed(place: &str, has_input: bool) -> Option<String> {
     }
 }
 
-/// The places under the input and the result, by OPA's names for them.
+/// Returns the places below the input and the result from the given lists, with
+/// OPA's names.
 fn pointers(record: &Record, first: &str, more: &[&str]) -> Option<Value> {
     let input = has_input(record);
     let names = std::iter::once(first).chain(more.iter().copied());

@@ -1,11 +1,11 @@
-//! The combining algorithms of appendix C, as its pseudo-code has them.
+//! The combining algorithms of appendix C, implemented like its pseudocode.
 
 use crate::error::{BudgetExceeded, Status};
 use crate::model::{Combining, Effect};
 use crate::response::Duty;
 
-/// What an "Indeterminate" could have been, had there been no error (core
-/// spec 7.10).
+/// The decisions that an "Indeterminate" could have been without the error
+/// (core spec 7.10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Extent {
     Deny,
@@ -22,7 +22,8 @@ impl From<Effect> for Extent {
     }
 }
 
-/// The obligations and advice that go up with a decision (core spec 7.18).
+/// The obligations and advice that are passed up with a decision (core
+/// spec 7.18).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Duties {
     pub obligations: Vec<Duty>,
@@ -36,7 +37,7 @@ impl Duties {
     }
 }
 
-/// The value of a rule, a policy or a policy set.
+/// The result of evaluating a rule, a policy, or a policy set.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Verdict {
     Decided(Effect, Duties),
@@ -44,9 +45,9 @@ pub(crate) enum Verdict {
     Indeterminate(Extent, Box<Status>),
 }
 
-/// Combines the children that `order` names, in that order. `decide`
-/// evaluates one; `effect` gives a rule's effect, and `None` for a policy. A
-/// stopped evaluation ends it all.
+/// Combines the children that `order` names, in that order. `decide` evaluates
+/// one child. `effect` returns the effect of a rule, and `None` for a policy.
+/// If the evaluation of a child is stopped, the whole combination stops.
 pub(crate) fn combine(
     algorithm: Combining,
     order: impl Iterator<Item = Result<usize, BudgetExceeded>>,
@@ -61,7 +62,8 @@ pub(crate) fn combine(
         Combining::FirstApplicable => first_applicable(order, decide),
         Combining::LegacyDenyOverrides => legacy_overrides(Effect::Deny, order, decide, effect),
         Combining::LegacyPermitOverrides => legacy_overrides(Effect::Permit, order, decide, effect),
-        // Its own function, in the evaluator: it asks of targets first.
+        // The evaluator has a separate function for this algorithm, because it
+        // checks targets first.
         Combining::OnlyOneApplicable => Ok(Verdict::Indeterminate(
             Extent::Both,
             Box::new(Status::processing("only-one-applicable cannot combine rules")),
@@ -76,8 +78,8 @@ fn opposite(effect: Effect) -> Effect {
     }
 }
 
-/// Deny-overrides (C.2) and permit-overrides (C.4), which mirror each
-/// other: `strong` is the effect that wins.
+/// Deny-overrides (C.2) and permit-overrides (C.4), which mirror each other.
+/// `strong` is the effect that takes precedence.
 fn overrides(
     strong: Effect,
     order: impl Iterator<Item = Result<usize, BudgetExceeded>>,
@@ -118,8 +120,9 @@ fn overrides(
     Ok(Verdict::NotApplicable)
 }
 
-/// Deny-unless-permit (C.6) and permit-unless-deny (C.7): `wanted` if any
-/// child gives it, else the other, errors and all.
+/// Deny-unless-permit (C.6) and permit-unless-deny (C.7). The result is
+/// `wanted` if any child returns it. Otherwise, the result is the opposite
+/// effect, even if children are `Indeterminate`.
 fn unless(
     wanted: Effect,
     order: impl Iterator<Item = Result<usize, BudgetExceeded>>,
@@ -137,8 +140,9 @@ fn unless(
     Ok(Verdict::Decided(opposite(wanted), others))
 }
 
-/// First-applicable (C.8). It does not track the extent of an error, so C.1
-/// makes it "Indeterminate{DP}" to the algorithms above that do.
+/// First-applicable (C.8). This algorithm doesn't track the extent of an error,
+/// so according to C.1, algorithms that do track it treat the error as
+/// "Indeterminate{DP}".
 fn first_applicable(
     order: impl Iterator<Item = Result<usize, BudgetExceeded>>,
     decide: impl Fn(usize) -> Result<Verdict, BudgetExceeded>,
@@ -154,9 +158,10 @@ fn first_applicable(
     Ok(Verdict::NotApplicable)
 }
 
-/// The legacy deny-overrides (C.10) and permit-overrides (C.12). For rules
-/// the two mirror each other. For policies they do not: an error is "Deny"
-/// under deny-overrides, and under permit-overrides gives way to a "Deny".
+/// The legacy deny-overrides (C.10) and permit-overrides (C.12). For rules, the
+/// two mirror each other. For policies, they don't: under deny-overrides, an
+/// "Indeterminate" results in "Deny", and under permit-overrides, a "Deny"
+/// takes precedence over an "Indeterminate".
 fn legacy_overrides(
     strong: Effect,
     order: impl Iterator<Item = Result<usize, BudgetExceeded>>,
@@ -199,8 +204,9 @@ fn legacy_overrides(
 mod tests {
     use super::*;
 
-    /// `P`, `D`, `N` and the errors `p`, `d`, `b` (both), for children and
-    /// for the result.
+    /// Returns the verdict for a letter: `P`, `D`, `N`, or one of the errors
+    /// `p`, `d`, and `b` (both). The letters stand for children and for the
+    /// result.
     fn verdict(letter: char) -> Verdict {
         let error = |extent| Verdict::Indeterminate(extent, Box::new(Status::processing("")));
         match letter {

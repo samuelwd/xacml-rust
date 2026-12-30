@@ -1,10 +1,10 @@
-//! Reads the input as the arguments of the `xacml-rust` program, parted by zero
+//! Reads the input as the arguments of the `xacml-rust` program, separated by zero
 //! bytes.
 //!
-//! The target fails if reading them panics, if the help or the version is
-//! printed for anything but a request for it alone, or if an argument is passed
-//! over, taken twice, or taken for the value of another option.
-//! `fuzz/README.md` says how to run it.
+//! The target fails if reading the arguments panics, or if the help or version is
+//! printed although the arguments don't only ask for it. It also fails if an
+//! argument is ignored, used twice, or used as the value of another option.
+//! `fuzz/README.md` describes how to run it.
 
 #![no_main]
 
@@ -16,8 +16,8 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
 use arguments::{Command, Format, Misuse, Options};
 
-/// What an argument of one of these bytes stands for, which the fuzzer finds
-/// sooner than the words.
+/// The arguments that a single byte stands for. The fuzzer finds these bytes sooner
+/// than the words.
 const WORDS: [&str; 22] = [
     "check",
     "decide",
@@ -51,8 +51,8 @@ fn argument(bytes: &[u8]) -> OsString {
     word.map_or_else(|| OsString::from_vec(bytes.to_vec()), OsString::from)
 }
 
-/// The values of each option, one after the other, as a plain reading of the
-/// arguments has them. Those before the first option have no name.
+/// Returns the values of an option, in order, according to a simple reading of the
+/// arguments. The name of the values before the first option is empty.
 fn values<'a>(arguments: &'a [OsString], of: &str) -> Vec<&'a [u8]> {
     let mut name: &[u8] = b"";
     let mut found = Vec::new();
@@ -80,7 +80,8 @@ fn check(options: &Options, arguments: &[OsString], is_check: bool) {
     assert_eq!(usize::from(options.combine.is_some()), values(arguments, "--combine").len());
     assert_eq!(options.quiet, has("--quiet"));
     assert_eq!(matches!(options.format, Format::Json), has("--json"));
-    // No option is passed over, and each that takes a value has one.
+    // Each option is one that the command has, and an option that takes a value has
+    // at least one.
     for name in arguments.iter().filter(|one| one.len() > 1 && one.as_bytes()[0] == b'-') {
         let name = name.to_str().expect("an option that is known is text");
         let is_known = match name {

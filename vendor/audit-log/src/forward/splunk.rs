@@ -15,8 +15,8 @@ use crate::{Delivery, Format, Item, RecordId, Service, Transport, Trouble};
 /// Splunk's HTTP Event Collector, at `<url>/services/collector/event`.
 ///
 /// If indexer acknowledgment is on for the token, a record counts as sent once
-/// Splunk acknowledges it. Splunk doesn't drop doubles: search with
-/// `dedup id` for a record that was sent twice.
+/// Splunk acknowledges it. Splunk stores a record twice if it's sent twice. Add
+/// `dedup id` to a search to remove the copies.
 ///
 /// ```
 /// use audit_log::{Destination, Endpoint, Splunk};
@@ -35,7 +35,7 @@ pub struct Splunk {
 }
 
 impl Splunk {
-    /// An event collector, and the file that has its token.
+    /// Creates the settings for an event collector whose token is in a file.
     pub fn new(endpoint: Endpoint, token_file: impl Into<PathBuf>) -> Self {
         Splunk {
             endpoint: endpoint.credential("authorization", "Splunk ", token_file),
@@ -45,30 +45,30 @@ impl Splunk {
         }
     }
 
-    /// Sets the index. Without it, the token's setting holds.
+    /// Sets the index. By default, the token's settings determine it.
     pub fn index(mut self, index: impl Into<String>) -> Self {
         self.index = Some(index.into());
         self
     }
 
-    /// Sets the source. Without it, that's the name of the service.
+    /// Sets the source (the name of the service by default).
     pub fn source(mut self, source: impl Into<String>) -> Self {
         self.source = Some(source.into());
         self
     }
 
-    /// Sets the source type (`_json` without it).
+    /// Sets the source type (`_json` by default).
     pub fn source_type(mut self, source_type: impl Into<String>) -> Self {
         self.source_type = source_type.into();
         self
     }
 }
 
-/// How long to wait for an acknowledgment before the records are sent again, as
-/// Splunk recommends.
+/// How long to wait for an acknowledgment before the records are sent again. Splunk recommends this
+/// time.
 const PATIENCE: Duration = Duration::from_secs(300);
 
-/// A batch that Splunk took and hasn't acknowledged yet.
+/// A batch that Splunk received but hasn't acknowledged yet.
 struct Pending {
     ack: u64,
     first: RecordId,
@@ -81,9 +81,9 @@ pub(crate) struct Sender {
     client: Client,
     settings: Splunk,
     json: bool,
-    /// The members beside the time and the event.
+    /// The members of each event other than `time` and `event`.
     metadata: Map<String, Value>,
-    /// Splunk tells the acknowledgments of one sender from another's by this.
+    /// The ID by which Splunk keeps the acknowledgments of different senders apart.
     channel: String,
     pending: Option<Pending>,
 }
@@ -103,16 +103,18 @@ impl Sender {
         }
     }
 
-    /// What an answer that isn't a success means, by the code in it.
+    /// Returns what an answer means if it isn't a success, based on its status and the code in its
+    /// body.
     fn failure(answer: &Answer) -> Option<Delivery> {
         let body: Value = answer.json().unwrap_or_default();
         let failed = |trouble| Some(Delivery::Failed(trouble));
         match (answer.status, body["code"].as_u64()) {
-            // The token, the index, the channel, or the address is wrong, which is no
-            // fault of the records.
+            // The token, the index, the channel, or the address is wrong. The records aren't the
+            // cause.
             (400, Some(7 | 10 | 11 | 14)) => failed(Trouble::Settings),
-            // Splunk always gives a text and a code, 0 or that of a warning such as 24 (its
-            // queue is nearly full). The page of a proxy that answers in its place doesn't.
+            // An answer that Splunk has taken the records always has a text and a code. The code is
+            // 0, or that of a warning such as 24 (the queue is nearly full). A web page from a
+            // proxy has neither.
             (200..=299, code) if code.is_none() || !body["text"].is_string() => {
                 failed(Trouble::Answer)
             }
@@ -120,7 +122,7 @@ impl Sender {
         }
     }
 
-    /// Asks until the batch is acknowledged or the time is over.
+    /// Asks Splunk until it has acknowledged the batch or the time is up.
     fn confirm(&mut self, mut pending: Pending, timeout: Duration) -> Delivery {
         let end = after(timeout);
         let left = || end.saturating_duration_since(Instant::now());
@@ -140,7 +142,7 @@ impl Sender {
                         return Delivery::Taken;
                     }
                 }
-                // The question can be asked again.
+                // A failed request doesn't matter, because Splunk can be asked again.
                 Ok(_) | Err(_) => {}
             }
             if pending.since.elapsed() >= PATIENCE {
@@ -173,7 +175,8 @@ impl Transport for Sender {
     }
 
     fn send(&mut self, items: &[Item], timeout: Duration) -> Delivery {
-        // The same batch again: Splunk has it, and only its answer is missing.
+        // The same number of records and the same first ID mean that this is the same batch again.
+        // Splunk has it, and only the acknowledgment is missing.
         if let Some(pending) = self.pending.take()
             && items.len() == pending.records
             && items.first().map(Item::id) == Some(pending.first)
@@ -222,7 +225,7 @@ impl Transport for Sender {
             return failure;
         }
         let body: Value = answer.json().unwrap_or_default();
-        // A number or a text, by either name.
+        // Splunk returns the ID under one of two names, as a number or a text.
         let ack = [&body["ackId"], &body["ackID"]]
             .into_iter()
             .find(|ack| !ack.is_null());
@@ -262,9 +265,11 @@ mod tests {
         }
     }
 
-    /// A sender that waits for the acknowledgment of the record 1, with nothing at the address.
+    /// Creates a sender that waits for the acknowledgment of record 1. Nothing listens at its
+    /// address.
     fn waiting(since: Instant) -> Sender {
-        // Written once: another test would read it empty while this one writes it.
+        // The file is written once for all tests. If each test wrote it, another test could read
+        // the file while it's empty.
         static TOKEN: LazyLock<std::path::PathBuf> = LazyLock::new(|| {
             let name = format!("audit-log-token-{}", std::process::id());
             let token = std::env::temp_dir().join(name);
@@ -289,10 +294,10 @@ mod tests {
         let time = Duration::from_millis(100);
         let unconfirmed = Delivery::Again(Trouble::Unconfirmed, None);
         let mut sender = waiting(Instant::now());
-        // It asks again, and sends nothing.
+        // The sender asks for the acknowledgment again, and doesn't send the record.
         assert_eq!(sender.send(&[item(1)], time), unconfirmed);
         assert!(sender.pending.is_some());
-        // Another batch is sent.
+        // A different batch is sent.
         assert_ne!(sender.send(&[item(2)], time), unconfirmed);
         assert_ne!(
             waiting(Instant::now()).send(&[item(1), item(2)], time),
@@ -309,7 +314,7 @@ mod tests {
         let mut sender = waiting(long_ago);
         let unconfirmed = Delivery::Again(Trouble::Unconfirmed, None);
         assert_eq!(sender.send(&[item(1)], time), unconfirmed);
-        // The next attempt sends it.
+        // The next attempt sends the record.
         assert_ne!(sender.send(&[item(1)], time), unconfirmed);
     }
 }

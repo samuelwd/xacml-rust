@@ -1,6 +1,6 @@
-//! What the functions of core spec A.3 do to values. The types were checked
-//! when the policy was loaded; a mismatch here would be a fault of this
-//! engine, and gives "Indeterminate" rather than an answer.
+//! Applies the functions of core spec A.3 to values. The types were checked
+//! when the policy was loaded. A mismatch here would be a bug in this engine,
+//! and gives "Indeterminate" instead of a result.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -23,20 +23,21 @@ fn overflow(what: &'static str) -> Failure {
     Status::processing(what).into()
 }
 
-/// The text of a value in the form that functions of texts take: see
+/// Returns the text of a value in the form that string functions use: see
 /// [`Text::compared`].
 pub(crate) fn text(value: &Value) -> Result<&str, Failure> {
     value.as_text().map(|text| text.compared().as_str()).ok_or_else(mismatch)
 }
 
-/// Counts what comparing two texts from one end reads.
+/// Counts the steps for comparing two texts from one end.
 fn compared(a: &str, b: &str, budget: &Budget) -> Result<(), Failure> {
     Ok(budget.steps(a.len().min(b.len()) / 256)?)
 }
 
-/// Counts what reading a value from a text takes, in time and in memory. Two
-/// types keep more than their text: each part of an X.500 name is two texts of
-/// their own, which may be of one letter, and so are the two of an address.
+/// Counts the steps for parsing a value from a text, for both time and memory.
+/// Two types keep more than their text: each part of an X.500 name is stored as
+/// two separate texts, which may have only one letter each, and so are the
+/// local part and the domain of an email address.
 pub(crate) fn count_parsing(data: DataType, text: &str, budget: &Budget) -> Result<(), Failure> {
     budget.text(text)?;
     Ok(budget.steps(match data {
@@ -60,8 +61,8 @@ pub(crate) fn boolean(value: &Value) -> Result<bool, Failure> {
     if let Value::Boolean(value) = value { Ok(*value) } else { Err(mismatch()) }
 }
 
-/// Applies a function to single values: any but the regular expressions, for
-/// which the evaluator keeps what it compiled.
+/// Applies a function to single values. Regular expressions aren't included,
+/// because the evaluator keeps the compiled patterns.
 pub(crate) fn scalar(function: &Scalar, arguments: &[&Value], budget: &Budget) -> Result<Value, Failure> {
     match (function, arguments) {
         (Scalar::Equal(_), [a, b]) => {
@@ -83,7 +84,8 @@ pub(crate) fn scalar(function: &Scalar, arguments: &[&Value], budget: &Budget) -
         (Scalar::Concatenate | Scalar::UriConcatenate, _) => {
             let mut whole = String::new();
             for part in arguments {
-                // As it is written, for nothing is compared here.
+                // Uses the text as it was written, because nothing is compared
+                // here.
                 let part = part.as_text().ok_or_else(mismatch)?;
                 budget.text(part)?;
                 whole.push_str(part);
@@ -118,7 +120,7 @@ fn unary(function: Scalar, value: &Value, budget: &Budget) -> Result<Value, Fail
         // Core spec 7.5 sets round-half-even.
         Scalar::Round => Ok(Value::Double(double(value)?.round_ties_even())),
         Scalar::Floor => Ok(Value::Double(double(value)?.floor())),
-        // Only the ends are stripped, as A.3.3 says.
+        // Strips white space only at the ends, as A.3.3 says.
         Scalar::NormalizeSpace => {
             let text = text(value)?;
             budget.text(text)?;
@@ -139,8 +141,8 @@ fn unary(function: Scalar, value: &Value, budget: &Budget) -> Result<Value, Fail
             Ok(Value::Double(value.to_double()))
         }
         Scalar::FromString(data) => {
-            // White space around a value is not part of its lexical form,
-            // but XML Schema collapses it before reading, as here.
+            // White space around a value isn't part of its lexical form, but
+            // XML Schema collapses it before parsing, and so does this code.
             let text = value.as_text().ok_or_else(mismatch)?;
             count_parsing(data, text, budget)?;
             Value::parse(data, text).map_err(|error| Status::syntax(error).into())
@@ -178,7 +180,7 @@ fn binary(function: Scalar, a: &Value, b: &Value, budget: &Budget) -> Result<Val
             Ok(Value::Boolean(b.contains(a)))
         }
         (Scalar::X500NameMatch, Value::X500Name(end), Value::X500Name(name)) => {
-            // Its parts are texts of their own.
+            // The parts of a name are separate texts.
             budget.bytes(a.weight().min(b.weight()))?;
             Ok(Value::Boolean(end.ends(name)))
         }
@@ -256,11 +258,13 @@ fn fold_doubles(operation: Arithmetic, arguments: &[&Value]) -> Result<f64, Fail
     Ok(total)
 }
 
-/// Positions count characters from 0; an end of -1 is the end of the text. No
-/// text has a position that does not fit 64 bits, which is `None` here.
+/// Returns part of a text. Positions count characters from 0, and an end of -1
+/// means the end of the text. A position is `None` if it doesn't fit in 64
+/// bits, because no text is that long.
 fn substring(data: DataType, text: &str, start: Option<i64>, end: Option<i64>) -> Result<Value, Failure> {
     let bounds = || Failure::from(Status::processing("a substring outside its text"));
-    // The byte offset of a character position; one past the last is allowed.
+    // Returns the byte offset of a character position. The position after the
+    // last character is allowed.
     let offset = |position: Option<i64>| -> Option<usize> {
         let position = usize::try_from(position?).ok()?;
         text.char_indices().map(|(at, _)| at).chain([text.len()]).nth(position)
@@ -274,8 +278,8 @@ fn substring(data: DataType, text: &str, start: Option<i64>, end: Option<i64>) -
     Ok(Value::string(part))
 }
 
-/// The logical functions over values already found, for a higher-order
-/// function that names one.
+/// Applies a logical function to values that are already evaluated, for a
+/// higher-order function that names it.
 pub(crate) fn logic(function: Logic, arguments: &[&Value]) -> Result<Value, Failure> {
     let all = |values: &[&Value], wanted: bool| -> Result<bool, Failure> {
         for value in values {
@@ -301,8 +305,8 @@ pub(crate) fn logic(function: Logic, arguments: &[&Value]) -> Result<Value, Fail
     Ok(Value::Boolean(result))
 }
 
-/// A.3.5: asking for more than there are arguments is an error. So, here, is
-/// asking for fewer than none.
+/// A.3.5 makes it an error if `n` exceeds the number of Boolean arguments
+/// following `n`. This engine also treats a negative `n` as an error.
 pub(crate) fn check_n_of(wanted: &Integer, given: usize) -> Result<usize, Failure> {
     match wanted.to_i64().and_then(|wanted| usize::try_from(wanted).ok()) {
         Some(wanted) if wanted <= given => Ok(wanted),
@@ -310,23 +314,24 @@ pub(crate) fn check_n_of(wanted: &Integer, given: usize) -> Result<usize, Failur
     }
 }
 
-/// Whether the bag holds the value, by the type's `equal`.
+/// Returns whether the bag contains the value, according to the type's `equal`.
 pub(crate) fn is_in(value: &Value, bag: &[Value], budget: &Budget) -> Result<bool, Failure> {
     Ok(bag_index::is_in(value, bag, budget)?)
 }
 
-/// A bag as an argument. The request's own come with what was kept of
-/// searches in them.
+/// A bag as an argument. A bag of the request also has the data kept from
+/// earlier searches in it.
 #[derive(Clone, Copy)]
 pub(crate) struct Bag<'b> {
     pub values: &'b [Value],
     pub kept: Option<(&'b Searched, &'b Cell<u8>)>,
 }
 
-/// Whether the second bag holds all the values of the first (`wanted` true),
-/// or none of them (`wanted` false).
+/// Returns whether the second bag contains all values of the first (`wanted` is
+/// true), or none of them (`wanted` is false).
 fn each_is_in(first: &[Value], second: Bag<'_>, wanted: bool, budget: &Budget) -> Result<bool, Failure> {
-    // A search in nothing counts for nothing, so there is none for each value.
+    // Searching an empty bag takes no steps, so this returns without a search
+    // for each value.
     if second.values.is_empty() {
         return Ok(!wanted || first.is_empty());
     }
@@ -341,7 +346,7 @@ fn each_is_in(first: &[Value], second: Bag<'_>, wanted: bool, budget: &Budget) -
     Ok(true)
 }
 
-/// The bag functions that give a truth value from two bags.
+/// Applies the bag functions that return a Boolean for two bags.
 pub(crate) fn compare_bags(
     function: BagFunction,
     first: Bag<'_>,
@@ -354,8 +359,8 @@ pub(crate) fn compare_bags(
             Ok(each_is_in(first.values, second, true, budget)? && each_is_in(second.values, first, true, budget)?)
         }
         BagFunction::AtLeastOneMemberOf => {
-            // It is the same either way about, and searching a long bag of the
-            // request for a few values is the quicker.
+            // The result is the same in either order, and it's faster to search
+            // a long bag of the request for a few values.
             let turn = !budget.plain_bags
                 && first.kept.is_some()
                 && bag_index::is_long(first.values)
@@ -367,7 +372,7 @@ pub(crate) fn compare_bags(
     }
 }
 
-/// The values of all the bags, each once, in the order they come in.
+/// Returns the values of all bags without duplicates, in their original order.
 pub(crate) fn union<B: Deref<Target = [Value]>>(
     bags: impl IntoIterator<Item = Result<B, Failure>>,
     budget: &Budget,
@@ -381,9 +386,10 @@ pub(crate) fn union<B: Deref<Target = [Value]>>(
     Ok(all.into_values())
 }
 
-/// The values of the first bag that the second holds too, each once.
+/// Returns the values of the first bag that are also in the second, without
+/// duplicates.
 pub(crate) fn intersection(first: &[Value], second: Bag<'_>, budget: &Budget) -> Result<Vec<Value>, Failure> {
-    // As in `each_is_in`.
+    // As in `each_is_in`, there's no search in an empty bag.
     if second.values.is_empty() {
         return Ok(Vec::new());
     }
@@ -453,7 +459,8 @@ mod tests {
         }
     }
 
-    /// What reads or copies a long text takes steps in proportion.
+    /// Functions that read or copy a long text take steps in proportion to its
+    /// length.
     #[test]
     fn long_texts_count() {
         let long = "a".repeat(100_000);
@@ -477,13 +484,13 @@ mod tests {
             (Scalar::NormalizeSpace, vec![&string], 100_000 / 16),
             (Scalar::NormalizeToLowerCase, vec![&string], 100_000 / 16),
             (Scalar::FromString(DataType::AnyUri), vec![&string], 100_000 / 16),
-            // Its parts are split and written anew.
+            // The parts of a name are split and written again.
             (Scalar::FromString(DataType::X500Name), vec![&Value::string(&format!("cn={long}"))], 400_000),
             (Scalar::FromString(DataType::X500Name), vec![&"a=b".into()], 28),
             (Scalar::FromString(DataType::Rfc822Name), vec![&Value::string(&format!("a@{long}"))], 50_000),
             (Scalar::FromString(DataType::Rfc822Name), vec![&"a@b".into()], 17),
             (Scalar::StringFrom(DataType::HexBinary), vec![&bytes], 50_000 / 16),
-            // The text of each is new, and has its own memory if it is long.
+            // Each text is new, and has its own memory if it's long.
             (Scalar::StringFrom(DataType::DateTime), vec![&moment], 29 / 4),
             (Scalar::StringFrom(DataType::DayTimeDuration), vec![&time], 29 / 4),
             (Scalar::StringFrom(DataType::Double), vec![&Value::Double(-1.797_693_134_862_315_7e-300)], 24 / 4),

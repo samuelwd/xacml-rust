@@ -22,7 +22,8 @@ services:
       XACML_SERVER_TLS_KEY: /keys/tls.key
       XACML_SERVER_TOKENS: /keys/tokens
       XACML_SERVER_WATCH_INTERVAL: 2
-      # Those of a file in deploy/sizes. Without a value here, they aren't set unless Compose has them.
+      # The values of a file in deploy/sizes. A variable without a value here is only set if Compose
+      # has it.
       XACML_SERVER_THREADS:
       XACML_SERVER_CONNECTIONS:
       XACML_SERVER_QUEUE:
@@ -33,9 +34,10 @@ services:
       - pdp-keys:/keys:ro
     networks: [decisions]
     mem_limit: ${SERVER_MEMORY:-2g}
-    # The server has a thread for each, at most 4 by default. More threads need more memory.
+    # The server has one thread for each CPU, at most 4 by default. More threads need more memory.
     cpus: ${SERVER_CPUS:-2}
-    # Longer than --shutdown-timeout for requests and at least 5 seconds for an audit log.
+    # Longer than the server needs: --shutdown-timeout for requests, and at least 5 more seconds for
+    # an audit log.
     stop_grace_period: 15s
     depends_on:
       keys:
@@ -59,7 +61,7 @@ services:
       pdp:
         condition: service_healthy
 
-  # Makes a certificate and a token at the first start. In production, mount your own.
+  # Creates a certificate and a token at the first start. In production, mount your own.
   keys:
     <<: *restricted
     image: *python
@@ -71,7 +73,8 @@ services:
       - pdp-keys:/pdp
       - app-keys:/app
 
-# The PDP can't be reached from outside, and reaches nothing itself.
+# The PDP is only on the internal network, with the app. It can't be reached from outside, and
+# reaches nothing outside.
 networks:
   decisions:
     internal: true

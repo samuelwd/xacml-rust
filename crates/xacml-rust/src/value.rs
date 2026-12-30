@@ -81,15 +81,16 @@ pub enum Value {
 #[derive(Debug, Clone)]
 pub struct XPathValue {
     pub(crate) text: Text,
-    /// The category whose `<Content>` it selects from.
+    /// The category whose `<Content>` the expression selects from.
     pub(crate) category: Text,
-    /// The prefixes it uses, with their namespaces.
+    /// The prefixes in the expression, with their namespaces.
     pub(crate) namespaces: Vec<(Text, Text)>,
     pub(crate) path: XPath,
 }
 
 impl XPathValue {
-    /// `find` gives the namespace of a prefix where the expression stands.
+    /// Creates a value. `find` returns the namespace of a prefix at the place
+    /// of the expression.
     pub(crate) fn new(
         text: &str,
         category: &str,
@@ -97,7 +98,8 @@ impl XPathValue {
         mut find: impl FnMut(&str) -> Option<Text>,
         parts: &mut Parts,
     ) -> Result<Self, String> {
-        // Only the prefixes it uses are kept, for writing it out.
+        // Only the prefixes that the expression uses are kept, to write them
+        // with the expression.
         let mut namespaces: Vec<(Text, Text)> = Vec::new();
         let mut find = |prefix: &str| {
             if let Some(known) = namespaces.iter().find(|known| known.0 == prefix) {
@@ -112,15 +114,16 @@ impl XPathValue {
         Ok(XPathValue { text: trim(text).into(), category: category.into(), namespaces, path })
     }
 
-    /// An expression for one of the nodes that this one selects: a path of
-    /// positions from the top, which takes no more steps than there are above
-    /// the node, and which either version reads alike.
+    /// Returns an expression for one of the nodes that this expression selects.
+    /// It's a path of positions from the root, with at most one step for each
+    /// level above the node. A namespace node is selected by its prefix. The
+    /// path means the same in both XPath versions.
     pub(crate) fn to_node(&self, content: &Content, node: usize, budget: &Budget) -> Result<Self, Failure> {
         let (path, text) = XPath::to_node(content, node, budget)?;
         Ok(XPathValue { text: text.into(), category: self.category.clone(), namespaces: Vec::new(), path })
     }
 
-    /// Returns the expression as it was written.
+    /// Returns the expression as it was written, without white space around it.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -131,13 +134,14 @@ impl XPathValue {
     }
 }
 
-/// Takes the white space of XML from both ends.
+/// Removes XML white space from both ends.
 pub(crate) fn trim(text: &str) -> &str {
     text.trim_matches(SPACE)
 }
 
-/// The same for an X.500 name. A space at its end is a part of it after a `\`
-/// (RFC 2253, 2.4), unless that itself is what another `\` stands before.
+/// Like [`trim`], for an X.500 name. A space at the end belongs to the name if
+/// there is a `\` before it (RFC 2253, 2.4), unless that `\` is itself escaped
+/// by another one.
 fn trim_name(text: &str) -> &str {
     let trimmed = trim(text);
     let escapes = trimmed.bytes().rev().take_while(|byte| *byte == b'\\').count();
@@ -145,7 +149,7 @@ fn trim_name(text: &str) -> &str {
     longer.filter(|longer| escapes % 2 == 1 && longer.ends_with(' ')).unwrap_or(trimmed)
 }
 
-/// The white space of XML, which is not all that Unicode calls space.
+/// The white space characters of XML. Unicode has more.
 pub(crate) const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
 fn parse_double(text: &str) -> Option<f64> {
@@ -155,7 +159,8 @@ fn parse_double(text: &str) -> Option<f64> {
         "NaN" => return Some(f64::NAN),
         _ => {}
     }
-    // Rust also reads words such as "infinity", which XML Schema does not.
+    // Rust also accepts words such as "infinity", which XML Schema doesn't
+    // allow.
     let numeric = |byte: u8| byte.is_ascii_digit() || matches!(byte, b'.' | b'+' | b'-' | b'e' | b'E');
     text.bytes().all(numeric).then(|| text.parse().ok())?
 }
@@ -171,20 +176,22 @@ fn parse_base64(text: &str) -> Option<Arc<[u8]>> {
     base64::engine::general_purpose::STANDARD.decode(compact).ok().map(Arc::from)
 }
 
-/// XML Schema lets nearly any text be an anyURI; space and control
-/// characters within it are refused here.
+/// Returns whether a text is accepted as an `anyURI`. XML Schema allows nearly
+/// any text. White space and control characters inside the text are refused
+/// here.
 fn valid_uri(text: &str) -> bool {
     !text.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
-/// Whether a text that [`valid_uri`] lets through is also written as RFC 3986
-/// says, for what makes a new URI out of a part of one. A character that no
-/// URI holds counts as escaped, which is how XML Schema reads it (part 2,
-/// 3.2.17).
+/// Returns whether a text that [`valid_uri`] accepts also follows the main
+/// syntax rules of RFC 3986. This is for functions that create a new URI from a
+/// part of another one. A character that isn't allowed in a URI counts as
+/// escaped, as in XML Schema (part 2, 3.2.17). IPv6 addresses and user
+/// information aren't fully checked.
 pub(crate) fn is_well_formed_uri(text: &str) -> bool {
     let (rest, fragment) = text.split_once('#').unwrap_or((text, ""));
     let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
-    // A scheme, or a first part with no colon in it (4.2).
+    // The text starts with a scheme, or its first segment has no colon (4.2).
     let rest = match rest.split_once('/').map_or(rest, |(first, _)| first).split_once(':') {
         Some((scheme, _)) => {
             let letters = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
@@ -199,7 +206,8 @@ pub(crate) fn is_well_formed_uri(text: &str) -> bool {
         Some(rest) => rest.split_at(rest.find('/').unwrap_or(rest.len())),
         None => ("", rest),
     };
-    // Brackets are for an address of version 6 or of one to come (3.2.2).
+    // Brackets are only for IPv6 addresses and those of future versions
+    // (3.2.2).
     let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     let (host, port) = match host.strip_prefix('[') {
         Some(host) => {
@@ -221,8 +229,8 @@ pub(crate) fn is_well_formed_uri(text: &str) -> bool {
         && escaped(text)
 }
 
-/// `IPvFuture` of RFC 3986, 3.2.2: `v`, a hexadecimal number, a dot and what
-/// that version says.
+/// `IPvFuture` of RFC 3986, 3.2.2: `v`, a hexadecimal version number, a dot,
+/// and the address in the format of that version.
 fn is_future_address(host: &str) -> bool {
     let Some((version, address)) = host.strip_prefix(['v', 'V']).and_then(|rest| rest.split_once('.')) else {
         return false;
@@ -272,13 +280,15 @@ impl Value {
         Self::read(data_type, text, &mut Parts::unlimited())
     }
 
-    /// Reads a value of a document, whose values have so many parts left.
+    /// Parses a value of a document. `parts` limits how many more parts the
+    /// values of the document can have.
     #[inline]
     pub(crate) fn read(data_type: DataType, text: &str, parts: &mut Parts) -> Result<Self, InvalidValue> {
         if data_type == DataType::String {
             return Ok(Value::string(text));
         }
-        // Whether space around the text means anything is the type's to say.
+        // A custom type decides itself whether white space around the text
+        // matters.
         if let DataType::Custom(custom) = data_type {
             return custom.parse(text);
         }
@@ -334,18 +344,19 @@ impl Value {
         }
     }
 
-    /// The `type-equal` function of each type (core spec A.3.1). Values of
-    /// two types are never equal, and types with no such function
-    /// (`ipAddress`, `dnsName`, `xpathExpression`) compare as unequal: the
-    /// loader lets no policy ask.
+    /// The `type-equal` function of each data type (core spec A.3.1). Values of
+    /// two types are never equal. Types without such a function (`ipAddress`,
+    /// `dnsName`, `xpathExpression`) are never equal here either, because the
+    /// loader refuses policies that compare them.
     #[inline]
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            // `anyURI-equal` compares the two as strings.
+            // `anyURI-equal` compares two URIs as strings.
             (Value::String(a), Value::String(b)) | (Value::AnyUri(a), Value::AnyUri(b)) => a.same(b),
             (Value::Boolean(a), Value::Boolean(b)) => a == b,
             (Value::Integer(a), Value::Integer(b)) => a == b,
-            // IEEE 754: NaN equals nothing, 0 equals -0.
+            // As defined in IEEE 754, NaN isn't equal to anything, and 0 is
+            // equal to -0.
             (Value::Double(a), Value::Double(b)) => a == b,
             (Value::HexBinary(a), Value::HexBinary(b)) | (Value::Base64Binary(a), Value::Base64Binary(b)) => a == b,
             (Value::DayTimeDuration(a), Value::DayTimeDuration(b)) => a == b,
@@ -360,8 +371,9 @@ impl Value {
         }
     }
 
-    /// Hashes two values that are the [`same`](Value::same) alike. Whatever
-    /// that function passes over must be passed over here too.
+    /// Hashes the value. Two values that are the [`same`](Value::same) must
+    /// have the same hash, so any difference that `same` ignores must also be
+    /// ignored here.
     pub(crate) fn hash_same<H: Hasher>(&self, state: &mut H) {
         match self {
             Value::String(text) | Value::AnyUri(text) | Value::IpAddress(text) | Value::DnsName(text) => {
@@ -369,7 +381,8 @@ impl Value {
             }
             Value::Boolean(value) => value.hash(state),
             Value::Integer(value) => value.hash(state),
-            // Adding 0 makes 0 of -0, which equals it, and changes nothing else.
+            // Adding 0 changes -0 to 0, which is equal to it, and changes no
+            // other value.
             Value::Double(value) => (value + 0.0).to_bits().hash(state),
             Value::Time(value) => value.utc().hash(state),
             Value::Date(value) => value.utc().hash(state),
@@ -380,17 +393,18 @@ impl Value {
             Value::X500Name(name) => name.hash_same(state),
             Value::Rfc822Name(name) => name.hash_same(state),
             Value::XPathExpression(path) => path.text.hash(state),
-            // Only its type knows which are the same, so no bag of these gets
-            // an index.
+            // Only the custom type knows which values are equal, so bags of
+            // them never get an index.
             Value::Custom(_) => {}
         }
     }
 
-    /// The order of the comparison functions (core spec A.3.6 and A.3.8).
-    /// `None` when neither comes first, as with NaN.
+    /// Returns the order that the comparison functions use (core spec A.3.6 and
+    /// A.3.8). Returns `None` if the values have no order, such as with NaN.
     pub(crate) fn order(&self, other: &Self) -> Option<Ordering> {
         match (self, other) {
-            // Comparing UTF-8 bytes gives the order of the code points.
+            // The order of the UTF-8 bytes is the same as the order of the code
+            // points.
             (Value::String(a), Value::String(b)) => Some(a.compared().cmp(b.compared())),
             (Value::Integer(a), Value::Integer(b)) => Some(a.cmp(b)),
             (Value::Double(a), Value::Double(b)) => a.partial_cmp(b),
@@ -401,8 +415,8 @@ impl Value {
         }
     }
 
-    /// The text of a value whose text is kept as it was written. To compare
-    /// or cut it, see [`Text::compared`].
+    /// Returns the text of a value that is stored as it was written. To compare
+    /// the text or take a part of it, see [`Text::compared`].
     pub(crate) fn as_text(&self) -> Option<&Text> {
         match self {
             Value::String(text) | Value::AnyUri(text) | Value::IpAddress(text) | Value::DnsName(text) => Some(text),
@@ -413,30 +427,34 @@ impl Value {
         }
     }
 
-    /// About how many bytes comparing with this value reads. Asked of both values
-    /// of each pair of two long bags, which a call would be a good part of.
+    /// Returns approximately how many bytes a comparison with this value reads.
+    /// This is called for both values of each pair when two long bags are
+    /// compared, so it's inlined to save the cost of a call.
     #[inline(always)]
     pub(crate) fn weight(&self) -> usize {
         match self {
             Value::String(text) | Value::AnyUri(text) => text.len(),
             Value::HexBinary(bytes) | Value::Base64Binary(bytes) => bytes.len(),
-            // Each of its parts is a text of its own, which may be of one byte.
+            // Each part of the name is a separate text, which can be a single
+            // byte.
             Value::X500Name(name) => 16 * name.as_str().len(),
             Value::Rfc822Name(name) => name.as_str().len(),
             Value::Integer(value) => value.weight(),
-            // How it compares is not known: byte by byte, say.
+            // It isn't known how a custom type compares values. It could
+            // compare them byte by byte.
             Value::Custom(value) => value.size().saturating_mul(16),
             _ => 0,
         }
     }
 }
 
-/// The longest text that is made from a date, a number, a duration or a
-/// Boolean, in bytes. Longer than most, but a text takes some room besides.
+/// Maximum length in bytes of the text of a date, time, double, duration,
+/// Boolean, or integer that fits an `i64`. Most of these texts are shorter, but
+/// every text also takes some additional space.
 const LONGEST_MADE: usize = 40;
 
 impl Value {
-    /// About how many bytes hashing this value reads.
+    /// Returns approximately how many bytes are read to hash this value.
     pub(crate) fn size(&self) -> usize {
         match self {
             Value::HexBinary(bytes) | Value::Base64Binary(bytes) => bytes.len(),
@@ -447,7 +465,8 @@ impl Value {
         }
     }
 
-    /// About how many bytes the text of this value has in a response.
+    /// Returns the approximate length of this value's text in a response, in
+    /// bytes.
     pub(crate) fn written(&self) -> usize {
         match self {
             Value::XPathExpression(path) => {
@@ -489,7 +508,8 @@ impl fmt::Display for Value {
             Value::DayTimeDuration(value) => write!(f, "{value}"),
             Value::YearMonthDuration(value) => write!(f, "{value}"),
             Value::HexBinary(bytes) => {
-                // Some at a time, for each `write_str` takes as long as many.
+                // The digits are written in chunks, because one call of
+                // `write_str` takes as long as many digits.
                 let digit = |half: u8| char::from(b"0123456789ABCDEF"[usize::from(half)]);
                 bytes.chunks(256).try_for_each(|some| {
                     let digits: String = some.iter().flat_map(|byte| [digit(byte >> 4), digit(byte & 15)]).collect();
@@ -568,7 +588,8 @@ mod tests {
         }
     }
 
-    /// Every bag is made of these, and every search goes over them.
+    /// Bags consist of values, and searches read them one by one, so a value
+    /// must stay small.
     #[test]
     fn a_value_is_small() {
         assert_eq!(size_of::<Value>(), 32);

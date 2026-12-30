@@ -1,4 +1,5 @@
-//! What `record_and_wait` says: `Ok` only if the record is kept somewhere.
+//! Tests that `record_and_wait` only returns `Ok` if a destination has stored the
+//! record.
 
 use std::time::{Duration, Instant};
 
@@ -74,7 +75,7 @@ fn without_a_destination_that_can_say_so_nothing_is_confirmed() {
         .unwrap();
     let waited = log.logger().record_and_wait(event(1), LONG);
     assert_eq!(waited, Err(Refused::Unconfirmed));
-    // It's written nevertheless.
+    // The record is written nevertheless.
     assert_eq!(log.shutdown(LONG).records, 0);
     assert_eq!((receiver.taken().len(), gate.records().len()), (1, 1));
 }
@@ -124,7 +125,8 @@ fn a_record_that_finds_the_log_full_is_not_confirmed() {
         for _ in 0..20 {
             logger.record(event(number)).unwrap();
         }
-        // One whose type the catalog doesn't have is refused, also if there's no room.
+        // An event whose type isn't in the catalog is refused, even if there's no
+        // room.
         let unknown = logger.record(Event::new("some.thing.else"));
         assert_eq!(unknown, Err(Refused::Undeclared));
         match logger.record_and_wait(event(number), LONG) {

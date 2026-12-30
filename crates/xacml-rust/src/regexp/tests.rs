@@ -1,6 +1,7 @@
-//! The translation is held to a matcher of its own, which knows only the
-//! grammar of XML Schema part 2, appendix F: it writes patterns out of its
-//! productions, and says what they match by the tables beside them.
+//! Compares the translated patterns with an independent matcher, which is based
+//! only on the grammar of XML Schema part 2, appendix F, and the anchors `^`
+//! and `$` of XPath. The tests generate patterns from the productions of the
+//! grammar, and calculate the expected matches from the same productions.
 
 use std::collections::BTreeSet;
 
@@ -37,10 +38,11 @@ fn classes_mean_what_xml_schema_says() {
     assert!(matches("^[-a]+$", "a-") && matches("^[a-]+$", "a-") && matches("^[a&&b]+$", "&ab"));
     assert!(matches(r"^\p{Lu}\i\c*$", "Ab-1"));
     assert!(matches(r"^[\w\-]+$", "a-b") && matches(r"^\S+$", "a\u{a0}"));
-    // What is subtracted is taken from the negated group (F.1).
+    // The subtraction applies to the negated group (F.1).
     assert!(!matches("^[^a-z-[0-9]]+$", "123") && matches("^[^a-z-[0-9]]+$", "ABC"));
     assert!(matches("^[a-z-[b-y-[m]]]+$", "amz") && !matches("^[a-z-[b-y-[m]]]+$", "c"));
-    // An escaped character does not start the class again.
+    // An escaped `[` or `^` is an ordinary character, also at the start of a
+    // range.
     assert!(matches(r"^[\[-a]$", "_") && matches(r"^[\^-z]+$", "abc") && !matches(r"^[\^-z]+$", "-"));
 }
 
@@ -115,7 +117,8 @@ fn what_the_grammar_does_not_have_is_refused() {
     assert!(compile(&"a".repeat(MAX_PATTERN)).is_ok() && compile(&"a".repeat(MAX_PATTERN + 1)).is_err());
 }
 
-/// The characters that a `SingleCharEsc` names, but for the three below.
+/// The characters in XML Schema's `SingleCharEsc` production, plus XPath's
+/// `$`, except for tab, newline, and carriage return.
 const ESCAPED: &str = r"\|.?*+(){}-[]^$";
 
 fn characters() -> Vec<char> {
@@ -127,13 +130,13 @@ fn escaped(character: char) -> Option<String> {
         '\t' => Some(r"\t".into()),
         '\n' => Some(r"\n".into()),
         '\r' => Some(r"\r".into()),
-        // XPath's own, beside those of XML Schema.
+        // `\$` is an addition of XPath. The others are also in XML Schema.
         other => ESCAPED.contains(other).then(|| format!("\\{other}")),
     }
 }
 
-/// Every range, by the rules on `s-e` in F.1: plain and escaped ends, in a
-/// negated class or not, with something subtracted or not.
+/// Tests every range against the rules for `s-e` in F.1: with plain and escaped
+/// ends, with and without negation, and with and without a subtraction.
 #[test]
 fn every_range_is_read_as_the_specification_has_it() {
     let characters = characters();
@@ -148,12 +151,12 @@ fn every_range_is_read_as_the_specification_has_it() {
                 for negated in [false, true] {
                     let plain_start = is_plain.then_some(start);
                     let plain_end = is_end_plain.then_some(end);
-                    // What the class holds and whether it is negated; `None`
-                    // when no production makes it.
+                    // The characters in the class and whether the class is
+                    // negated, or `None` if no production allows the pattern.
                     let expected: Option<(Vec<char>, bool)> = match (plain_start, plain_end) {
                         (_, Some('\\' | '[' | ']')) | (Some('[' | ']'), _) => None,
-                        // `[^-e]` is a negated class of two characters, and
-                        // in `[\-e]` the backslash is about the `-`.
+                        // `[^-e]` is a negated class of two characters. In `[\-e]`,
+                        // the backslash escapes the `-`.
                         (Some('^'), _) if !negated => Some((vec!['-', end], true)),
                         (Some('\\'), _) => Some((vec!['-', end], negated)),
                         (Some('-'), _) | (_, Some('-')) => None,
@@ -185,15 +188,16 @@ fn every_range_is_read_as_the_specification_has_it() {
     assert!(valid > 20_000, "{valid}");
 }
 
-/// The names that the other language has classes for, between colons.
+/// The names of the POSIX classes in the `regex` syntax, which are written
+/// between colons.
 const POSIX: [&str; 14] = [
     "alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "word",
     "xdigit",
 ];
 
-/// In XML Schema such a name in a class is the characters that it is written
-/// with (F.1). In the language that patterns are written in here it is a class
-/// of its own.
+/// In XML Schema, `[:name:]` is a class of the characters that it's written
+/// with (F.1). In the `regex` syntax, such a name inside a class is a class of
+/// its own.
 #[test]
 fn a_name_between_colons_is_its_characters() {
     for name in POSIX {
@@ -213,17 +217,18 @@ fn a_name_between_colons_is_its_characters() {
     }
 }
 
-/// Two characters of ASCII beside each other, in a class and out of one. No
-/// two are syntax, but those of the grammar: such as `&&`, `--` and `~~`,
-/// which the other language has, `(?` and `\b`.
+/// Tests pairs of characters, inside and outside a class. Characters that are
+/// syntax there in the XML Schema grammar are left out, and no others can have
+/// a special meaning. The `regex` syntax has more, such as `&&`, `--`, `~~`,
+/// `(?`, and `\b`.
 #[test]
 fn no_two_characters_are_syntax_of_the_other_language() {
     let characters: Vec<char> = ('\u{1}'..='\u{7f}').chain(['\u{85}', '\u{2028}']).collect();
     let mut read = 0;
     for &first in &characters {
         for &second in &characters {
-            // A class of an `a` and the two, which may not be an end or a
-            // start of anything there.
+            // The class contains `a` and both characters. Characters that could
+            // start or end a class, a range, or an escape are left out.
             if ![first, second].iter().any(|one| r"[]\-".contains(*one)) {
                 let compiled = compile(&format!("^[a{first}{second}]$")).unwrap();
                 for one in [first, second, 'a', 'd', 'w', ':', '&', '~', '^', '7', ' ', 'B'] {
@@ -242,7 +247,7 @@ fn no_two_characters_are_syntax_of_the_other_language() {
         }
     }
     assert!(read > 15_000, "{read}");
-    // An escape is one of the grammar's, or none.
+    // Every escape that isn't in the grammar is an error.
     for letter in '\u{1}'..='\u{7f}' {
         let known = r"\|.?*+(){}-[]^$nrtsSiIcCdDwW".contains(letter);
         assert_eq!(compile(&format!("\\{letter}")).is_ok(), known, "{letter:?}");
@@ -251,7 +256,7 @@ fn no_two_characters_are_syntax_of_the_other_language() {
     }
 }
 
-/// The productions, each with what it matches.
+/// The productions of the grammar. `ends` returns what each one matches.
 enum Node {
     One(char),
     Class(Group),
@@ -276,7 +281,7 @@ enum Item {
     Digit {
         negated: bool,
     },
-    /// Between two colons, as the other language names a class.
+    /// A name between two colons, which would be a class in the `regex` syntax.
     Name(&'static str),
 }
 
@@ -330,7 +335,7 @@ impl Group {
                 }
             };
             match item {
-                // A `-` is itself at either end of the group.
+                // A `-` at the start or end of the group stands for itself.
                 Item::Range(start, end) if start == end => {
                     one(*start, *start == '-' && (at == 0 || at + 1 == self.items.len()));
                 }
@@ -415,7 +420,7 @@ impl Node {
         }
     }
 
-    /// Where what this matches from `at` can end.
+    /// Returns every position where a match that starts at `at` can end.
     fn ends(&self, text: &[char], at: usize) -> BTreeSet<usize> {
         let one = |fits: &dyn Fn(char) -> bool| text.get(at).filter(|one| fits(**one)).map(|_| at + 1);
         match self {
@@ -432,7 +437,8 @@ impl Node {
                     now = again(&now);
                 }
                 let mut found = now.clone();
-                // More times than there are characters add nothing.
+                // More repetitions than there are characters can't add a new
+                // end.
                 for _ in *least..most.unwrap_or(least + text.len() + 1) {
                     now = again(&now);
                     found.extend(&now);
@@ -468,12 +474,15 @@ fn whole_patterns_match_what_their_productions_say() {
     assert!(found.iter().all(|times| *times > 10_000), "{found:?}");
 }
 
-/// So many characters of three bytes, each so far from the last.
+/// Returns up to `count` characters of three or four bytes each, with the
+/// distance `apart` between their code points. Leaves out code points that
+/// aren't characters.
 fn wide(count: u32, apart: u32) -> String {
     (0..count).filter_map(|at| char::from_u32(0x3400 + apart * at)).collect()
 }
 
-/// The budget and the limit for all patterns of a load go by what is reckoned.
+/// Tests that the estimated memory of a pattern is close to what the engine
+/// needs. The budget and the memory limit of a load are based on the estimate.
 #[test]
 fn a_pattern_is_reckoned_to_take_what_it_does() {
     let patterns = [
@@ -536,13 +545,14 @@ fn all_patterns_of_a_load_have_one_limit() {
         (0..count).find_map(|at| patterns.load(&format!("{at}[^{at}]").as_str().into()).err())
     };
     assert_eq!(load(&mut patterns, 100), None);
-    // As if very many had been compiled.
+    // Simulates that very many patterns have been compiled.
     patterns.memory = MAX_TOGETHER;
     assert_eq!(load(&mut patterns, 100), None, "they are known");
     assert!(load(&mut patterns, 101).is_some());
 }
 
-/// What the engine says a pattern takes counts when it was reckoned at less.
+/// Tests that the memory use that the engine reports is counted if the estimate
+/// was too low.
 #[test]
 fn the_true_size_of_a_pattern_counts() {
     let pattern: String = (0..500_u32).filter_map(|at| char::from_u32(0x1_0003 + 1021 * at)).collect();
@@ -557,7 +567,8 @@ fn the_true_size_of_a_pattern_counts() {
     let mut patterns = Patterns::of_a_load();
     patterns.load(&pattern).unwrap();
     assert!(patterns.memory > true_size, "{}", patterns.memory);
-    // One too large takes the time of the largest, and leaves nothing behind.
+    // A pattern that is too large counts as much as the largest allowed
+    // pattern, because the attempt takes as much time. The pattern isn't kept.
     let mut patterns = Patterns::of_a_load();
     let large = |at: usize| patterns.load(&format!("[{}]{{30}}{at}", wide(1200, 2)).as_str().into()).unwrap_err().0;
     let refused: Vec<LoadErrorKind> = (0..200).map(large).collect();
@@ -569,8 +580,8 @@ fn the_true_size_of_a_pattern_counts() {
     assert!(budget.used() as usize > MAX_COMPILED / 4);
 }
 
-/// Matching builds up memory, which is kept for the next match only while all
-/// the patterns together have room.
+/// Tests the limit for the caches that matches leave for later matches. A cache
+/// is only kept while all patterns together are within the limit.
 #[test]
 fn what_matches_leave_behind_has_a_limit() {
     let mut random = Random(3);
@@ -592,7 +603,8 @@ fn what_matches_leave_behind_has_a_limit() {
     let sum = compiled.iter().map(kept).sum::<usize>();
     assert_eq!(sum, patterns.room.used.load(Ordering::Relaxed), "all that is kept is counted, and no more");
     assert!((1 << 19..=1 << 20).contains(&sum), "{sum}");
-    // From several threads at once each has its own, under the same limit.
+    // Threads that match at the same time each use their own cache, under the
+    // same limit.
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| compiled.iter().for_each(|pattern| assert!(!finds(pattern, &text[..2000]))));
@@ -603,8 +615,9 @@ fn what_matches_leave_behind_has_a_limit() {
     assert!(sum <= 1 << 20, "{sum}");
 }
 
-/// The engine keeps a table of states and groups that remember what they matched,
-/// which takes gigabytes for thousands of both. So none of ours remembers.
+/// Tests that groups don't capture. For capturing groups, the engine keeps a
+/// table of states and groups, which takes gigabytes if there are thousands of
+/// both.
 #[test]
 fn groups_take_no_memory_of_their_own() {
     let filled = |piece: &str| piece.repeat(MAX_PATTERN / piece.len());

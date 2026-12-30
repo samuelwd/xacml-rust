@@ -1,5 +1,6 @@
 #!/bin/sh
-# Starts the Compose example as its first lines say, asks for decisions, and removes it.
+# Starts the Compose example as its first lines describe, asks for decisions, and removes the
+# example.
 set -eu
 cd "$(dirname "$0")/../.."
 compose() { docker compose --project-name "xacml-example-test-$$" --file deploy/compose/compose.yaml "$@"; }
@@ -17,7 +18,8 @@ finish() {
 trap finish EXIT
 status() { curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:8000/report?user=$1"; }
 is() { [ "$2" = "$3" ] || { echo "FAILED: $1: $2, not $3" >&2; exit 1; }; echo "ok: $1"; }
-# arenas <container>: the setting of glibc that the server's process has. The image has no shell to ask.
+# arenas <container>: prints glibc's arena setting of the server process. The image has no shell to
+# ask.
 arenas() {
   docker run --rm --network none --cap-add SYS_PTRACE --pid "container:$1" \
     "$(sed -n 's/.*image: &python //p' deploy/compose/compose.yaml)" \

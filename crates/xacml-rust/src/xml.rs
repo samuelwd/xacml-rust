@@ -1,5 +1,5 @@
-//! Reading XML documents within limits, and the small helpers both the
-//! policy and the request reader use.
+//! Parses XML documents within limits. Also has the helper functions that the
+//! readers for policies and requests share.
 
 use std::collections::HashMap;
 
@@ -14,21 +14,23 @@ use crate::text::Text;
 use crate::value::trim;
 use crate::xpath::Version;
 
-/// The namespace of a XACML 3.0 document (core spec B.1).
+/// The namespace of XACML 3.0 documents (core spec B.1).
 pub(crate) const XACML: &str = "urn:oasis:names:tc:xacml:3.0:core:schema:wd-17";
 pub(crate) const XML: &str = "http://www.w3.org/XML/1998/namespace";
-/// The namespace of what a document says of its schema.
+/// The namespace of attributes that refer to a document's schema.
 pub(crate) const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
-/// The deepest that elements may nest, whatever [`Limits`] says.
+/// Maximum depth of nested elements, even if [`Limits`] allows more.
 pub(crate) const DEEPEST: usize = 400;
-/// The deepest that expressions and policies may, which are read, evaluated
-/// and freed by functions that call themselves. A thread's stack of 2 MiB
-/// holds that many with no optimisation, and not many more.
+/// Maximum depth of nested expressions and policies, even if [`Limits`] allows
+/// more. Recursive functions load, evaluate, and free them. A thread with a
+/// stack of 2 MiB can handle this depth without compiler optimizations, but not
+/// much more.
 pub(crate) const DEEPEST_EXPRESSION: usize = 100;
 
-/// The longest namespace name, in bytes. The parser compares the whole names
-/// of two namespaces for each pair of attributes with one local name.
+/// Maximum length of a namespace name, in bytes. For each pair of attributes
+/// with the same local name, the parser compares the whole names of their
+/// namespaces.
 pub(crate) const LONGEST_NAMESPACE: usize = 1024;
 
 /// Limits on an XML or JSON document.
@@ -101,7 +103,7 @@ impl Limits {
         Limits { document_bytes: 4 << 20, nodes: 200_000, attributes: 128, ..Limits::policies() }
     }
 
-    /// With no depth past the deepest that is safe.
+    /// Lowers the depth limits to the maximum that is safe for the stack.
     pub(crate) fn within_the_stack(mut self) -> Self {
         self.depth = self.depth.min(DEEPEST);
         self.expression_depth = self.expression_depth.min(DEEPEST_EXPRESSION);
@@ -109,8 +111,8 @@ impl Limits {
     }
 }
 
-/// Parses a document. A DTD is refused, so no entity can be declared and
-/// nothing outside the document is ever read.
+/// Parses a document. A DTD is an error. A document can therefore not declare
+/// entities, and nothing outside the document is ever read.
 pub(crate) fn parse<'t>(text: &'t str, limits: &Limits) -> Result<Document<'t>, LoadError> {
     if text.len() > limits.document_bytes {
         let message = format!("a document of {} bytes, over the limit of {}", text.len(), limits.document_bytes);
@@ -128,25 +130,29 @@ pub(crate) fn parse<'t>(text: &'t str, limits: &Limits) -> Result<Document<'t>, 
     })
 }
 
-/// Reads through the tags of a document before the parser does, and gives the
+/// Checks the tags of a document before the parser reads it, and returns the
 /// number of attributes.
 ///
-/// The parser compares each attribute with all others of its element, and
-/// copies the list of namespaces in force for each element that adds one, so
-/// both must be known to be few, and the names of namespaces short. It does so
-/// as it reads, long before it knows that a tag has no end, so each limit is
-/// looked at within the tag. It reads from the start as this does and stops at
-/// the first fault. Where this loses its way, in what is not XML, the parser
-/// has stopped, so what is not understood here is left to it.
+/// The parser compares each attribute with all others of its element. It also
+/// copies the list of namespaces in scope for each element that declares one.
+/// The number of attributes and namespaces and the length of namespace names
+/// must therefore be limited before parsing.
+///
+/// The parser does this work while it reads a tag, even if the tag never ends.
+/// This function therefore checks each limit inside the tag, too. Both read
+/// from the start, and the parser stops at the first error. If this function
+/// misreads text that isn't valid XML, the parser has already stopped before
+/// that text. Anything that this function doesn't understand is therefore left
+/// to the parser.
 fn check_tags(text: &str, limits: &Limits) -> Result<usize, LoadError> {
     let refuse = |at: usize, message: String| {
         let line = 1 + text.as_bytes()[..at].iter().filter(|byte| **byte == b'\n').count();
         Err(LoadError { line: u32::try_from(line).ok(), ..LoadError::new(LoadErrorKind::Limit, message) })
     };
-    // Where the next of these begins, from `at` on.
+    // These return the index of the next occurrence at or after `at`.
     let find = |at: usize, wanted: &str| Some(at + text.get(at..)?.find(wanted)?);
     let find_one = |at: usize, wanted: char| Some(at + text.get(at..)?.find(wanted)?);
-    // For each element that is open, the declarations in force within it.
+    // For each open element, the number of namespace declarations in scope.
     let mut open: Vec<usize> = Vec::new();
     let mut all = 0;
     let mut at = 0;
@@ -185,25 +191,27 @@ fn check_tags(text: &str, limits: &Limits) -> Result<usize, LoadError> {
     Ok(all)
 }
 
-/// What [`check_tags`] has to know of a start tag.
+/// What [`check_tags`] needs to know about a start tag.
 struct Tag {
     attributes: usize,
-    /// Those around it too.
+    /// The number of namespace declarations in scope, including those of the
+    /// elements around the tag.
     namespaces: usize,
-    /// Whether it is a whole element.
+    /// Whether the tag is an empty element.
     is_empty: bool,
-    /// Where its `>` is.
+    /// The index of its `>`.
     end: usize,
 }
 
 impl Tag {
-    /// Reads the tag that starts here, under elements with so many
-    /// namespaces. `None` when it has no end, and an error at the first thing
-    /// in it that is over a limit.
+    /// Reads the tag that starts at `start`. `namespaces` is the number of
+    /// declarations on the elements around it. Returns `None` if the tag has no
+    /// end, and an error as soon as a limit is exceeded.
     fn read(text: &str, start: usize, namespaces: usize, limits: &Limits) -> Result<Option<Self>, String> {
         let bytes = text.as_bytes();
         let mut tag = Tag { attributes: 0, namespaces, is_empty: false, end: start + 1 };
-        // Where the last value ended, after which the next name stands.
+        // The index from which to look for the next name: the start of the tag,
+        // and later the end of the last value.
         let mut name = tag.end;
         let mut declares = false;
         loop {
@@ -243,33 +251,33 @@ impl Tag {
     }
 }
 
-/// Where the next of some bytes is, from `at` on.
+/// Returns the index of the next byte in `stops`, at or after `at`.
 fn next<const N: usize>(bytes: &[u8], mut at: usize, stops: [u8; N]) -> Option<usize> {
     loop {
         at += plain(&bytes[at..], stops);
         if stops.contains(bytes.get(at)?) {
             return Some(at);
         }
-        // A line end, or the like.
+        // A control character that isn't in `stops`, such as a line end.
         at += 1;
     }
 }
 
-/// The nodes of a document that was read within these limits, its attributes
-/// too.
+/// Returns the number of nodes of a document that was parsed with these limits,
+/// including its attributes.
 pub(crate) fn count_nodes(document: &Document<'_>, limits: &Limits) -> usize {
     let attributes = check_tags(document.input_text(), limits).unwrap_or(usize::MAX);
     document.descendants().count().saturating_add(attributes)
 }
 
-/// The namespaces of a document, each copied once. A long one may be in force
-/// at very many elements, which would each read or copy all of it. The parser
-/// keeps each of them once, so its address tells it from the others.
+/// The namespaces of a document. Each one is only copied once, because a long
+/// namespace can be in scope at very many elements. The parser also stores each
+/// namespace once, so its address identifies it.
 pub(crate) struct Namespaces<'a> {
     texts: HashMap<*const u8, (&'a str, Text)>,
     limits: Limits,
-    /// The parts that the values of the document may still have, `None` until
-    /// one has any.
+    /// How many more parts the values of the document can have. It's `None`
+    /// until a value with parts is read.
     parts: Option<Parts>,
 }
 
@@ -278,9 +286,9 @@ impl<'a> Namespaces<'a> {
         Namespaces { texts: HashMap::new(), limits, parts: None }
     }
 
-    /// Takes the parts that are left, which [`Namespaces::put_parts`] puts
-    /// back. Each counts as a node, so there may be as many as the nodes of
-    /// the document leave of their limit.
+    /// Takes the remaining parts. The caller returns them with
+    /// [`Namespaces::put_parts`]. Each part counts as a node, so the limit is
+    /// what the nodes of the document leave of the limit for nodes.
     pub fn take_parts(&mut self, node: Node<'_, '_>) -> Parts {
         self.parts.take().unwrap_or_else(|| {
             let nodes = count_nodes(node.document(), &self.limits);
@@ -288,8 +296,8 @@ impl<'a> Namespaces<'a> {
         })
     }
 
-    /// Puts parts back, or those of another document, `None` for one that is
-    /// new. Gives those that were there.
+    /// Sets the remaining parts, and returns the previous ones. Pass the parts
+    /// of another document to switch to that document, or `None` for a new one.
     pub fn put_parts(&mut self, parts: Option<Parts>) -> Option<Parts> {
         std::mem::replace(&mut self.parts, parts)
     }
@@ -305,7 +313,7 @@ impl<'a> Namespaces<'a> {
         }
     }
 
-    /// The namespace of a prefix at an element.
+    /// Returns the namespace of a prefix at an element.
     pub fn of_prefix(&mut self, node: Node<'a, '_>, prefix: &str) -> Option<Text> {
         node.lookup_namespace_uri(Some(prefix)).map(|uri| self.share(uri))
     }
@@ -320,13 +328,13 @@ pub(crate) fn syntax(node: Node<'_, '_>, message: impl Into<Text>) -> LoadError 
     fail(node, LoadErrorKind::Syntax, message)
 }
 
-/// The element's local name for a message, whatever its namespace.
+/// Returns the element's local name for a message, whatever its namespace is.
 #[expect(clippy::disallowed_methods, reason = "a message decides nothing")]
 pub(crate) fn label<'a>(node: Node<'a, '_>) -> &'a str {
     node.tag_name().name()
 }
 
-/// The element's local name, when it is a XACML element.
+/// Returns the element's local name if it's a XACML element.
 #[expect(clippy::disallowed_methods, reason = "it looks at the namespace")]
 pub(crate) fn name<'a>(node: Node<'a, '_>) -> Result<&'a str, LoadError> {
     match node.tag_name().namespace() {
@@ -339,7 +347,8 @@ pub(crate) fn name<'a>(node: Node<'a, '_>) -> Result<&'a str, LoadError> {
     }
 }
 
-/// The child elements of an element that may hold nothing else but space.
+/// Returns the child elements of an element that can't contain text other than
+/// white space.
 pub(crate) fn elements<'a, 'i>(node: Node<'a, 'i>) -> Result<Vec<Node<'a, 'i>>, LoadError> {
     let mut found = Vec::new();
     for child in node.children() {
@@ -352,34 +361,36 @@ pub(crate) fn elements<'a, 'i>(node: Node<'a, 'i>) -> Result<Vec<Node<'a, 'i>>, 
     Ok(found)
 }
 
-/// The value of the attribute that is in no namespace, as the schema has all
-/// of XACML's (`attributeFormDefault="unqualified"`). An attribute with a
-/// prefix is another one, whatever its local name (Namespaces in XML 1.0,
-/// 6.2), even when the prefix is that of XACML's namespace.
+/// Returns the value of an attribute without a namespace. The schema defines
+/// all attributes of XACML that way (`attributeFormDefault="unqualified"`). An
+/// attribute with a prefix is a different attribute even if it has the same
+/// local name (Namespaces in XML 1.0, 6.2). This is also the case if the prefix
+/// stands for XACML's namespace.
 #[expect(clippy::disallowed_methods, reason = "it looks at the namespace")]
 pub(crate) fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes().find(|one| one.namespace().is_none() && one.name() == name).map(|one| one.value())
 }
 
-/// The `xml:id` of an `<Attributes>`, the one attribute of another namespace
-/// that the schema names.
+/// Returns the `xml:id` of an `<Attributes>` element. It's the only attribute
+/// with a namespace that the schema defines.
 #[expect(clippy::disallowed_methods, reason = "it names the namespace")]
 pub(crate) fn xml_id<'a>(node: Node<'a, '_>) -> Option<&'a str> {
     node.attribute((XML, "id"))
 }
 
-/// Whether this is `xsi:schemaLocation` or `xsi:noNamespaceSchemaLocation`,
-/// which any element may have (XML Schema part 1, 2.6.3) and which only say
-/// where a schema is.
+/// Returns whether an attribute is `xsi:schemaLocation` or
+/// `xsi:noNamespaceSchemaLocation`. These are allowed on every element (XML
+/// Schema part 1, 2.6.3), and only say where a schema is.
 pub(crate) fn is_schema_hint(namespace: &str, local: &str) -> bool {
     namespace == XSI && matches!(local, "schemaLocation" | "noNamespaceSchemaLocation")
 }
 
-/// Refuses an attribute the schema does not give this element: it may mean
-/// something to its author that this engine would pass over. That goes for
-/// attributes of other namespaces too. In the schema of core spec B.1 only
-/// `<AttributeValue>` has an `anyAttribute`, and only `<Attributes>` an
-/// `xml:id`, which is `"xml:id"` here.
+/// Returns an error for any attribute that the schema doesn't allow on this
+/// element. The author of the document may expect such an attribute to have an
+/// effect, so it must not be ignored. This includes attributes with other
+/// namespaces. In the schema of core spec B.1, only `<AttributeValue>` has an
+/// `anyAttribute`, and only `<Attributes>` has an `xml:id`, which is written as
+/// `"xml:id"` in `allowed`.
 pub(crate) fn only_attributes(node: Node<'_, '_>, allowed: &[&str]) -> Result<(), LoadError> {
     refuse_attribute(node, |namespace, local| match namespace {
         None => !allowed.contains(&local),
@@ -388,14 +399,16 @@ pub(crate) fn only_attributes(node: Node<'_, '_>, allowed: &[&str]) -> Result<()
     })
 }
 
-/// Refuses what no attribute of an `<AttributeValue>` may say, which the
-/// schema lets have any others: that it is of another type than the schema's,
-/// or has no value (`xsi:type`, `xsi:nil`).
+/// Checks the attributes of an `<AttributeValue>`. The schema allows any other
+/// attribute there, but this function refuses those in the `xsi` namespace,
+/// except for schema hints. `xsi:type` and `xsi:nil` would say that the element
+/// has a different type than in the schema, or no value.
 pub(crate) fn any_attributes(node: Node<'_, '_>) -> Result<(), LoadError> {
     refuse_attribute(node, |namespace, local| namespace == Some(XSI) && !is_schema_hint(XSI, local))
 }
 
-/// Refuses the first attribute that is wrong, by its namespace and name.
+/// Returns an error for the first attribute for which `is_wrong` returns
+/// `true`.
 #[expect(clippy::disallowed_methods, reason = "it gives the namespace on")]
 fn refuse_attribute(node: Node<'_, '_>, is_wrong: impl Fn(Option<&str>, &str) -> bool) -> Result<(), LoadError> {
     let Some(wrong) = node.attributes().find(|one| is_wrong(one.namespace(), one.name())) else { return Ok(()) };
@@ -415,14 +428,15 @@ pub(crate) fn required_boolean(node: Node<'_, '_>, attribute: &str) -> Result<bo
     }
 }
 
-/// The `DataType` of an element: a built-in one, or one of `types`.
+/// Returns the `DataType` of an element, which is a built-in type or one of
+/// `types`.
 pub(crate) fn data_type(node: Node<'_, '_>, types: &[CustomType]) -> Result<DataType, LoadError> {
     let uri = required(node, "DataType")?;
     find_type(types, uri)
         .ok_or_else(|| fail(node, LoadErrorKind::Unsupported, format!("the data type {uri:?} is not known")))
 }
 
-/// All the text of an element that may hold no other element.
+/// Returns the text of an element that can't contain other elements.
 pub(crate) fn text_only(node: Node<'_, '_>) -> Result<String, LoadError> {
     let mut text = String::new();
     for child in node.children() {
@@ -436,8 +450,8 @@ pub(crate) fn text_only(node: Node<'_, '_>) -> Result<String, LoadError> {
     Ok(text)
 }
 
-/// `<PolicyDefaults>`, `<PolicySetDefaults>` or `<RequestDefaults>`: gives
-/// the XPath version that is declared.
+/// Reads `<PolicyDefaults>`, `<PolicySetDefaults>`, or `<RequestDefaults>`.
+/// Returns the declared XPath version.
 pub(crate) fn defaults(node: Node<'_, '_>) -> Result<Option<Version>, LoadError> {
     only_attributes(node, &[])?;
     let children = elements(node)?;
@@ -452,11 +466,11 @@ pub(crate) fn defaults(node: Node<'_, '_>) -> Result<Option<Version>, LoadError>
     found.map(Some).map_err(|error| fail(version, error.kind, error.message))
 }
 
-/// The XPath version with this name.
+/// Returns the XPath version for an identifier.
 pub(crate) fn xpath_version(uri: &str) -> Result<Version, LoadError> {
     match uri {
-        // The second is how XACML 2.0's own schema and the conformance suite
-        // write the first.
+        // The second form is how the schema of XACML 2.0 and the conformance
+        // suite write the first one.
         "http://www.w3.org/TR/1999/REC-xpath-19991116" | "http://www.w3.org/TR/1999/Rec-xpath-19991116" => {
             Ok(Version::One)
         }
@@ -465,13 +479,13 @@ pub(crate) fn xpath_version(uri: &str) -> Result<Version, LoadError> {
     }
 }
 
-/// XML 1.0, production 2.
+/// Returns whether XML allows this character (XML 1.0, production 2).
 pub(crate) fn is_xml(character: char) -> bool {
     matches!(character, '\t' | '\n' | '\r' | ' '..='\u{FFFD}' | '\u{10000}'..)
 }
 
-/// How a byte is written in XML, when not as itself, in content and in
-/// attributes alike.
+/// Returns the escaped form of a byte if it needs one. The same form is used in
+/// content and in attributes.
 #[inline]
 fn escaped(byte: u8) -> Option<&'static str> {
     Some(match byte {
@@ -486,7 +500,7 @@ fn escaped(byte: u8) -> Option<&'static str> {
     })
 }
 
-/// Gives the text in pieces, escaped for XML.
+/// Escapes a text for XML, and passes it to `write` in pieces.
 pub(crate) fn escape(text: &str, mut write: impl FnMut(&str)) {
     let mut from = 0;
     for (at, byte) in text.bytes().enumerate() {
@@ -499,7 +513,7 @@ pub(crate) fn escape(text: &str, mut write: impl FnMut(&str)) {
     write(&text[from..]);
 }
 
-/// How many bytes the text has once it is escaped.
+/// Returns the length of the escaped text in bytes.
 pub(crate) fn escaped_length(text: &str) -> usize {
     text.len() + text.bytes().map(|byte| escaped(byte).map_or(0, |instead| instead.len() - 1)).sum::<usize>()
 }

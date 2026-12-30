@@ -8,7 +8,7 @@ metadata:
   labels:
     app.kubernetes.io/name: xacml-rust-server
     app.kubernetes.io/instance: xacml-rust-server
-    app.kubernetes.io/version: "0.1.1"
+    app.kubernetes.io/version: "0.1.2"
 spec:
   podSelector:
     matchLabels:
@@ -32,7 +32,7 @@ metadata:
   labels:
     app.kubernetes.io/name: xacml-rust-server
     app.kubernetes.io/instance: xacml-rust-server
-    app.kubernetes.io/version: "0.1.1"
+    app.kubernetes.io/version: "0.1.2"
 spec:
   maxUnavailable: 1
   selector:
@@ -49,7 +49,7 @@ metadata:
   labels:
     app.kubernetes.io/name: xacml-rust-server
     app.kubernetes.io/instance: xacml-rust-server
-    app.kubernetes.io/version: "0.1.1"
+    app.kubernetes.io/version: "0.1.2"
 spec:
   type: ClusterIP
   selector:
@@ -70,7 +70,7 @@ metadata:
   labels:
     app.kubernetes.io/name: xacml-rust-server
     app.kubernetes.io/instance: xacml-rust-server
-    app.kubernetes.io/version: "0.1.1"
+    app.kubernetes.io/version: "0.1.2"
 spec:
   replicas: 2
   selector:
@@ -87,7 +87,7 @@ spec:
       labels:
         app.kubernetes.io/name: xacml-rust-server
         app.kubernetes.io/instance: xacml-rust-server
-        app.kubernetes.io/version: "0.1.1"
+        app.kubernetes.io/version: "0.1.2"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -95,10 +95,10 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        # Can read the mounted Secrets.
+        # This group can read the mounted Secrets.
         fsGroup: 65532
-        # Otherwise the group can write the files of a volume that is mounted again, and the server
-        # refuses its audit log and spools there.
+        # Otherwise, the group can write the files of a volume that is mounted again, and the server
+        # then refuses its audit log and spools there.
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
@@ -115,7 +115,7 @@ spec:
           matchLabelKeys: [pod-template-hash]
       containers:
         - name: server
-          image: "registry.example.com/xacml-rust-server:0.1.1"
+          image: "registry.example.com/xacml-rust-server:0.1.2"
           imagePullPolicy: IfNotPresent
           env:
             - name: XACML_SERVER_TLS_CERT
@@ -133,9 +133,9 @@ spec:
           ports:
             - name: decisions
               containerPort: 8080
-          # These ask the admin listener, also if it's only on the loopback address of the pod.
-          # With on_full "stop" in the audit log, a receiver that is down makes the pod not ready,
-          # and never restarts it.
+          # The probes connect to the admin listener, even if it only listens on the loopback
+          # address of the pod. With on_full "stop" in the audit log, a receiver that is down makes
+          # the pod not ready (with a spool, only once the spool is full), but never restarts it.
           startupProbe:
             exec:
               command: [/xacml-rust-server, --health-check, live]
@@ -166,7 +166,7 @@ spec:
               cpu: 250m
               memory: 256Mi
           volumeMounts:
-            # Whole folders: a file that is mounted with subPath never changes.
+            # Mounts whole folders, because a file that is mounted with subPath is never updated.
             - name: policies
               mountPath: /policies
               readOnly: true

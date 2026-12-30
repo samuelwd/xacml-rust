@@ -1,4 +1,7 @@
-"""A receiver of the audit log for kubernetes.sh: writes the ID of each decision to a file of the path's name."""
+"""Receives the audit log for kubernetes.sh, and appends the ID of each decision's record to a file.
+
+A POST request with the right token to /spooled adds to /tmp/spooled, and one to /direct to /tmp/direct.
+"""
 
 import gzip
 import http.server

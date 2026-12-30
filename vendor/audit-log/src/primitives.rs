@@ -1,10 +1,8 @@
-//! Everything cryptographic that this library asks of others: SHA-256, HMAC-SHA-256,
-//! and random numbers. No other file of it calls such a library, but for the TLS of the
-//! features `http` and `syslog-tls`.
+//! The only module that calls cryptography libraries, for SHA-256, HMAC-SHA-256, and random
+//! numbers. The exception is TLS, in the features `http` and `syslog-tls`.
 //!
-//! There are two implementations with the same functions: RustCrypto's crates with the
-//! feature `digests`, and an OpenSSL FIPS module with `fips`. The callers handle the
-//! errors of the second. With the first there can be none.
+//! Two implementations have the same functions: `digests` uses the RustCrypto crates, and
+//! `fips` uses an OpenSSL FIPS module. Only the functions of `fips` can return an error.
 
 #[cfg(all(feature = "digests", not(feature = "fips")))]
 mod digests;
@@ -31,7 +29,7 @@ use none::Why;
 #[cfg(not(any(feature = "digests", feature = "fips")))]
 pub(crate) use none::{MacKey, Scatter, ready, sha256};
 
-/// The FIPS module can't be used, and why.
+/// The error that the FIPS module can't be used, with the reason.
 #[derive(Debug, Clone)]
 pub(crate) struct Unready(Why);
 
@@ -45,7 +43,8 @@ impl std::error::Error for Unready {}
 
 #[cfg(feature = "http")]
 impl Unready {
-    /// For the destinations with TLS, which no build with the FIPS module has.
+    /// Panics. For code that is only built with TLS, which excludes the feature `fips`, so an
+    /// [`Unready`] can't exist there.
     pub fn never(self) -> ! {
         unreachable!("{self}")
     }
@@ -57,14 +56,15 @@ impl From<Unready> for io::Error {
     }
 }
 
-/// Whether an operation on a file failed because the FIPS module can't be used, and not
-/// because of the file.
+/// Returns the [`Unready`] in an `io::Error` if a file operation failed because of the FIPS
+/// module, and `None` if it failed for another reason.
 pub(crate) fn unready(error: &io::Error) -> Option<Unready> {
     error.get_ref()?.downcast_ref().cloned()
 }
 
-/// A number that spreads the attempts of many senders. It has no security function, and
-/// comes from the standard library in both builds.
+/// Returns a random number for the delay between retries, so that many senders don't retry
+/// at the same time. It has no security function, so it comes from the standard library in
+/// both builds.
 pub(crate) fn jitter() -> u64 {
     use std::hash::{BuildHasher as _, RandomState};
     RandomState::new().hash_one(0)
@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn digests_are_sha_256() {
-        // The examples of FIPS 180-4 that NIST publishes, and the digest of nothing.
+        // The digest of an empty message, and NIST's published examples for FIPS 180-4.
         let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
         for (message, digest) in [
             (
@@ -106,8 +106,8 @@ mod tests {
 
     #[test]
     fn macs_are_hmac_sha_256() {
-        // RFC 4231, test cases 1, 3, 4, 6, and 7. The key of case 2 is shorter than any
-        // that this crate takes, and case 5 has a part of a MAC.
+        // RFC 4231, test cases 1, 3, 4, 6, and 7. The key of case 2 is too short for the FIPS
+        // module, and case 5 truncates the MAC.
         let long = "This is a test using a larger than block-size key and a larger than \
                     block-size data. The key needs to be hashed before being used by the \
                     HMAC algorithm.";
@@ -143,8 +143,8 @@ mod tests {
         }
     }
 
-    /// The other implementation in the same process: this crate's tests have the
-    /// RustCrypto crates in both builds.
+    /// Compares the implementation of this build with the RustCrypto crates, which are
+    /// dependencies of the tests in both builds.
     #[test]
     fn both_implementations_agree() {
         use hmac::{KeyInit as _, Mac as _};

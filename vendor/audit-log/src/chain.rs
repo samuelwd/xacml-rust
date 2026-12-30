@@ -11,29 +11,30 @@ use crate::disk;
 use crate::event::{Event, to_hex};
 use crate::primitives::{self, Unready, sha256};
 
-/// Before the bytes of a line, so that a hash of the chain is a hash of nothing else.
+/// Hashed before the bytes of each line, so that the input of a chain's hash differs from the input
+/// of a hash that was made for another purpose.
 const DOMAIN: &[u8] = b"audit-log chain 1\n";
 const BEFORE_HASH: &str = ",\"hash\":\"";
 const AFTER_HASH: &str = "\"}}";
-/// A line that's longer isn't one of ours. The longest record is 1 MiB.
+/// The length above which a line can't have been written by this crate. The longest record is 1
+/// MiB.
 pub(crate) const LONGEST_LINE: usize = (1 << 20) + 4096;
 
-/// The state of a chain after a line: how many lines it has and the hash of the last.
+/// The state of a hash chain after a line: the line's number and its hash.
 ///
-/// Keep checkpoints where whoever can write the log can't change them, and give
-/// them to [`verify`]. As a text it's `<sequence>:<hash>`, from which it can be read
-/// with `parse`.
+/// Keep checkpoints where nobody who can write the log can change them, and pass them to
+/// [`verify`]. The text form is `<sequence>:<hash>`, which `parse` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Checkpoint {
-    /// The number of the last line. The first line of a chain is 1.
+    /// The number of the last line. The first line of a chain has the number 1.
     pub sequence: u64,
     /// The hash of the last line, in hexadecimal.
     pub hash: String,
 }
 
 impl Checkpoint {
-    /// Before the first line.
+    /// Returns the state before the first line.
     pub(crate) fn start() -> Self {
         Checkpoint {
             sequence: 0,
@@ -41,7 +42,7 @@ impl Checkpoint {
         }
     }
 
-    /// The event that tells the other destinations of it.
+    /// Returns the event that reports this checkpoint to the other destinations.
     pub(crate) fn event(self, destination: String) -> Event {
         Event::new(own::CHECKPOINT)
             .detail("destination", destination)
@@ -56,7 +57,7 @@ impl fmt::Display for Checkpoint {
     }
 }
 
-/// A text that isn't `<sequence>:<hash>`.
+/// The error for a text that isn't `<sequence>:<hash>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CheckpointError;
@@ -94,17 +95,18 @@ fn digest(bytes: &[u8]) -> Result<String, Unready> {
     Ok(to_hex(&sha256(&[DOMAIN, bytes])?))
 }
 
-/// Appends a record, a JSON object, as the line after `last`, and moves `last` on. If its
-/// hash can't be made, neither has changed.
+/// Appends a record, which is a JSON object, to `out` as the line that follows `last`, and
+/// sets `last` to the new line. On an error, `out` and `last` are unchanged.
 pub(crate) fn append(
     out: &mut Vec<u8>,
     record: &[u8],
     last: &mut Checkpoint,
 ) -> Result<(), Unready> {
     let start = out.len();
-    // The highest number isn't reached: a log doesn't start with it.
+    // A log doesn't start with a chain that has reached the highest number. If the chain reaches
+    // that number while the log runs, the lines after it have the same number.
     let sequence = last.sequence.saturating_add(1);
-    // Without its last brace, so that the chain is one more member.
+    // Leaves out the record's closing brace, so that `chain` becomes its last member.
     out.extend_from_slice(record.strip_suffix(b"}").unwrap_or(record));
     out.extend_from_slice(
         format!(",\"chain\":{{\"seq\":{sequence},\"prev\":\"{}\"", last.hash).as_bytes(),
@@ -118,7 +120,7 @@ pub(crate) fn append(
     Ok(())
 }
 
-/// What a line says of itself, if its own hash is right.
+/// The `chain` member of a line.
 pub(crate) struct Link {
     pub sequence: u64,
     pub previous: String,
@@ -134,7 +136,8 @@ impl From<Link> for Checkpoint {
     }
 }
 
-/// A line's bytes that its hash covers, and the hash that it has.
+/// Splits a line into the bytes that its hash covers and the hash. Returns `None` if the line
+/// doesn't end in a hash.
 fn cut(line: &[u8]) -> Option<(&[u8], String)> {
     let rest = line.strip_suffix(AFTER_HASH.as_bytes())?;
     let (rest, hash) = rest.split_at_checked(rest.len().checked_sub(64)?)?;
@@ -145,10 +148,11 @@ fn cut(line: &[u8]) -> Option<(&[u8], String)> {
     Some((covered, hash.to_owned()))
 }
 
-/// The chain's member at the end of what a hash covers.
+/// Parses the `chain` member at the end of the bytes that a hash covers.
 fn link(covered: &[u8], hash: String) -> Option<Link> {
     const MEMBER: &[u8] = b",\"chain\":{\"seq\":";
-    // The last one: a text in the record can't hold a bare quote.
+    // The `chain` member is the last match. A string in the record can't contain `MEMBER`,
+    // because its quotes would be escaped.
     let at = covered
         .windows(MEMBER.len())
         .rposition(|window| window == MEMBER)?;
@@ -164,8 +168,9 @@ fn link(covered: &[u8], hash: String) -> Option<Link> {
     })
 }
 
-/// What a line says of itself, if its hash is right. An error says nothing of the line:
-/// its hash couldn't be checked.
+/// Checks the hash of a line, and returns the line's `chain` member or the problem with the line.
+/// The outer error means that the FIPS module couldn't compute the hash. The line can still be
+/// right.
 pub(crate) fn read(line: &[u8]) -> Result<Result<Link, Problem>, Unready> {
     let Some((covered, hash)) = cut(line) else {
         return Ok(Err(Problem::NoChain));
@@ -176,7 +181,7 @@ pub(crate) fn read(line: &[u8]) -> Result<Result<Link, Problem>, Unready> {
     Ok(link(covered, hash).ok_or(Problem::NoChain))
 }
 
-/// What a line of [`append`]'s says of itself. Its hash was made just before.
+/// Returns the `chain` member of a line that [`append`] just made, without checking its hash.
 pub(crate) fn appended(line: &[u8]) -> Option<Link> {
     let (covered, hash) = cut(line)?;
     link(covered, hash)
@@ -186,24 +191,25 @@ pub(crate) fn appended(line: &[u8]) -> Option<Link> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Problem {
-    /// It has no chain member at its end, or it's too long to be a line of a log.
+    /// The line has no `chain` member at its end, or is too long to be a line of a log.
     NoChain,
-    /// Its hash isn't that of its bytes: the line was changed.
+    /// The line's hash doesn't match its bytes: the line was changed.
     Changed,
-    /// It isn't the next number: lines were removed, added, repeated, or moved.
+    /// The line doesn't have the next number: lines were removed, added, repeated, or moved.
     Sequence {
-        /// The number that comes next.
+        /// The number that should come next.
         expected: u64,
-        /// The number that it has.
+        /// The number that the line has.
         found: u64,
     },
-    /// Its `prev` isn't the hash of the line before, although its number is the
-    /// next: a line was exchanged with its hash made anew.
+    /// The line has the next number, but its `prev` isn't the hash of the line before it: a line
+    /// was replaced, and its hash was computed again.
     Previous,
-    /// It ends without a line break: a write that was cut short.
+    /// The line has no line break at its end: a write was cut short.
     Unfinished,
-    /// Its hash isn't the one that a checkpoint has for its number: everything up
-    /// to here may have been rewritten.
+    /// The line's hash isn't the hash that a checkpoint has for the same number, or the `prev` of
+    /// the first line isn't the hash that a checkpoint has for the line before it. Every line up to
+    /// the checkpoint may have been rewritten.
     Checkpoint,
 }
 
@@ -236,22 +242,21 @@ pub enum VerifyError {
         /// What is wrong.
         problem: Problem,
     },
-    /// Every line is right, but the chain ends before a checkpoint: lines at the
-    /// end were removed.
+    /// Every line is right, but the chain ends before a checkpoint: lines at the end were removed.
     #[non_exhaustive]
     EndsBefore {
-        /// The last line.
+        /// The last line that was found.
         last: Checkpoint,
-        /// The first checkpoint after it.
+        /// The first checkpoint after the last line.
         checkpoint: Checkpoint,
     },
-    /// A checkpoint is older than the first line of the first file, so it can't be
-    /// checked. Give the older files too, or leave it out.
+    /// A checkpoint precedes the first available line by more than one line, so it can't be
+    /// checked. Pass the older files too, or leave the checkpoint out.
     BeforeFirst(Checkpoint),
     /// A file can't be read.
     Io(PathBuf, io::Error),
-    /// The OpenSSL FIPS module can't be used, and why. It says nothing of the files. Only
-    /// a build with the feature `fips` returns it.
+    /// The OpenSSL FIPS module can't be used, so the hashes couldn't be checked. The text has
+    /// the reason. Only a build with the feature `fips` returns this.
     Fips(String),
 }
 
@@ -296,30 +301,31 @@ impl std::error::Error for VerifyError {
     }
 }
 
-/// What [`verify`] found right.
+/// The result of [`verify`] if the chain is right.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Verified {
-    /// How many lines.
+    /// The number of lines.
     pub lines: u64,
-    /// The number of the first line. Above 1, the lines before it aren't in these
-    /// files: they were in older ones, or somebody removed them.
+    /// The number of the first line. If it's above 1, the lines before it aren't in these files:
+    /// they're in older files, or somebody removed them.
     pub first: u64,
     /// The last line.
     pub last: Checkpoint,
-    /// How many of the checkpoints were met.
+    /// How many of the given checkpoints matched the chain.
     pub checkpoints: usize,
 }
 
-/// Verifies the hash chain through files, in any order, for example a log and the
-/// files that it was rotated into.
+/// Verifies the hash chain through files, given in any order, for example a log and the
+/// files that it was rotated into. Returns `None` if the files have no lines and no
+/// checkpoint is given.
 ///
-/// It finds a line that was changed, removed, added, repeated, or moved, and names
-/// the first. The files alone can't show that lines at the end were removed, or that
-/// everything was rewritten, from the first line or from some line on, with hashes
-/// made anew. Checkpoints that were kept elsewhere show both, for the lines up to the
-/// last checkpoint. Lines that are missing at the beginning are no error, as old files
-/// may have been deleted: see [`Verified::first`].
+/// It finds a line that was changed, removed, added, repeated, or moved, and returns
+/// the first problem. The files alone can't show that lines at the end were removed, or
+/// that lines were rewritten up to the end with new hashes. Checkpoints that were kept
+/// elsewhere show both, for the lines up to the last checkpoint. Missing lines at the
+/// beginning aren't an error, because old files may have been deleted: see
+/// [`Verified::first`].
 ///
 /// ```no_run
 /// use audit_log::{Checkpoint, verify};
@@ -333,9 +339,11 @@ pub struct Verified {
 ///
 /// # Errors
 ///
-/// The first problem, or a file can't be read. A log that is being written can end
-/// in [`Problem::Unfinished`]: try again. With the feature `fips`, also
-/// [`VerifyError::Fips`], before a file is opened if the module isn't there.
+/// Returns the first problem in the chain, or an error if a file can't be read. A log
+/// that is being written can end in [`Problem::Unfinished`]. In that case, try again.
+///
+/// With the feature `fips`, also returns [`VerifyError::Fips`] if the OpenSSL FIPS module
+/// can't be used. This is checked before a file is opened, and again for each line.
 pub fn verify(
     files: &[impl AsRef<Path>],
     checkpoints: &[Checkpoint],
@@ -346,7 +354,8 @@ pub fn verify(
         let path = file.as_ref();
         let io = |error| VerifyError::Io(path.to_owned(), error);
         let mut reader = Lines::open(path).map_err(io)?;
-        // By its first line, or by the first that can be read if that one is broken.
+        // Files are sorted by the number of their first line. If the first lines are broken, that
+        // number is computed from the first line that can be read.
         let (mut number, mut first) = (0, None);
         while let Some(line) = reader.next().map_err(io)? {
             if let Ok(link) = read(line.bytes)? {
@@ -398,7 +407,8 @@ pub fn verify(
                 {
                     return Err(VerifyError::BeforeFirst((*old).clone()));
                 }
-                // One of the line just before the first is met by its `prev`.
+                // A checkpoint of the line just before the first line is checked against the first
+                // line's `prev`.
                 while let Some(old) =
                     waiting.next_if(|checkpoint| checkpoint.sequence == last.sequence)
                 {
@@ -447,7 +457,7 @@ pub fn verify(
     }))
 }
 
-/// The lines of a file, without holding one that is longer than any of ours.
+/// Reads the lines of a file, and never holds more than [`LONGEST_LINE`] bytes of a line.
 struct Lines {
     reader: BufReader<File>,
     line: Vec<u8>,
@@ -479,7 +489,8 @@ impl Lines {
         if ended {
             self.line.pop();
         }
-        // One that is too long comes in pieces, of which the first has no chain.
+        // A line that is too long is returned in pieces, which count as complete lines. A piece
+        // without a `chain` member at its end then fails with [`Problem::NoChain`].
         Ok(Some(Line {
             bytes: &self.line,
             ended: ended || read as u64 == limit,

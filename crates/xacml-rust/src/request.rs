@@ -1,4 +1,4 @@
-//! A decision request: built in Rust, or read from XACML's XML (core spec
+//! A decision request, which is built in Rust or parsed from XML (core spec
 //! 5.42 to 5.46).
 
 use std::fmt;
@@ -48,14 +48,14 @@ pub struct Attribute {
     /// [`Outcome::attributes`](crate::Outcome::attributes) (`IncludeInResult`).
     pub include_in_result: bool,
     data_type: DataType,
-    /// These never change once the attribute is made, as `searched` holds
-    /// where each of them is.
+    /// The values must not change once the attribute is complete, because
+    /// `searched` can hold their positions.
     values: Values,
     searched: Searched,
 }
 
-/// The values of an attribute. Most have one, which then needs no list. With
-/// more the list has them all.
+/// The values of an attribute. Most attributes have a single value, which needs
+/// no list. If there are more, all of them are in the list.
 #[derive(Clone)]
 struct Values {
     one: Option<Value>,
@@ -63,14 +63,14 @@ struct Values {
 }
 
 impl Values {
-    /// The list to add values to.
+    /// Returns the list, to add values to it.
     fn list(&mut self) -> &mut Vec<Value> {
         self.list.extend(self.one.take());
         &mut self.list
     }
 }
 
-// How it is kept, and how often it was searched, is no part of what it says.
+// Leaves out how the values are stored, and the index for searches.
 impl fmt::Debug for Attribute {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Attribute")
@@ -229,7 +229,7 @@ impl Request {
         Self::read(text, limits, &[])
     }
 
-    /// Reads a document whose values may be of these types too.
+    /// Parses a document. Its values can also have the data types in `types`.
     pub(crate) fn read(text: &str, limits: &Limits, types: &[CustomType]) -> Result<Self, Status> {
         match quick::read(text, limits, types) {
             Some(request) => Ok(request),
@@ -248,7 +248,7 @@ impl Request {
     }
 }
 
-/// The status of a request that could not be read.
+/// Returns the status for a request that can't be read.
 pub(crate) fn refused(error: LoadError) -> Status {
     let code = match error.kind {
         LoadErrorKind::Unsupported | LoadErrorKind::Limit => StatusCode::ProcessingError,
@@ -257,7 +257,7 @@ pub(crate) fn refused(error: LoadError) -> Status {
     Status::new(code, format!("the request was refused: {error}"))
 }
 
-/// What an `<Attribute>` says of itself, before its values.
+/// The properties of an `<Attribute>` except its values.
 pub(crate) struct Named {
     pub id: Text,
     pub issuer: Option<Text>,
@@ -265,12 +265,13 @@ pub(crate) struct Named {
 }
 
 impl Named {
-    /// As [`Named::add`], leaving `values` empty for the next attribute.
+    /// Like [`Named::add`], but leaves `values` empty so that it can be reused
+    /// for the next attribute.
     pub fn add_all(self, values: &mut Vec<Value>, out: &mut Vec<Attribute>) {
         if values.len() < 2 || !are_of_one_type(values) {
             return self.add_each(values.drain(..), out);
         }
-        // A list that is long is kept as it is, a shorter one copied.
+        // A long list is kept without copying it. A shorter one is copied.
         let mut own = Vec::new();
         if values.len() > 64 {
             std::mem::swap(&mut own, values);
@@ -281,20 +282,22 @@ impl Named {
         self.add_list(own, out);
     }
 
-    /// Adds one attribute for each type among the values, in their order.
+    /// Adds one attribute for each data type among the values, in the order of
+    /// the values.
     pub fn add(self, values: impl IntoIterator<Item = Value>, out: &mut Vec<Attribute>) {
         let mut values = values.into_iter();
         let (Some(first), second) = (values.next(), values.next()) else { return };
         let Some(second) = second else { return self.add_each([first], out) };
-        // Nearly always they are of one type. It is quickest to write them
-        // all to where they will stay, and only then to look.
+        // The values nearly always have the same type. It's fastest to write
+        // all of them to their final place first, and to compare the types
+        // afterwards.
         let mut list = Vec::with_capacity(2 + values.size_hint().0.min(1 << 16));
         list.extend([first, second]);
         list.extend(values);
         if are_of_one_type(&list) { self.add_list(list, out) } else { self.add_each(list, out) }
     }
 
-    /// Adds two values or more, all of one type.
+    /// Adds an attribute with two or more values, which all have the same type.
     fn add_list(self, list: Vec<Value>, out: &mut Vec<Attribute>) {
         let Named { id, issuer, include_in_result } = self;
         let data_type = list[0].data_type();
@@ -328,7 +331,8 @@ fn are_of_one_type(values: &[Value]) -> bool {
     })
 }
 
-/// Reads any request document, by way of a tree. [`quick`] reads most.
+/// Reads any request document by building a tree. [`quick`] reads most
+/// documents without one.
 pub(crate) fn read(text: &str, limits: &Limits, types: &[CustomType]) -> Result<Request, LoadError> {
     let document = parse(text, limits)?;
     let root = document.root_element();
@@ -347,7 +351,8 @@ pub(crate) fn read(text: &str, limits: &Limits, types: &[CustomType]) -> Result<
     let mut xpath = None;
     for (at, child) in children.into_iter().enumerate() {
         match name(child)? {
-            // For the XPaths of the request (core spec 5.43).
+            // The XPath version for the expressions in the request (core spec
+            // 5.43).
             "RequestDefaults" if at == 0 => xpath = defaults(child)?,
             "Attributes" => request.groups.push(read_attributes(child, xpath, &mut namespaces, types)?),
             "MultiRequests" if at == last => {
@@ -426,8 +431,9 @@ fn read_attribute<'a>(
         }
         any_attributes(child)?;
         let value = literal(child, data_type(child, types)?, xpath, namespaces);
-        // A value of the wrong form is a syntax error whatever its type
-        // (B.8); an XPath this engine cannot read is not.
+        // A value with an invalid format is a syntax error for every data type
+        // (B.8). An XPath expression that this engine doesn't support isn't a
+        // syntax error.
         values.push(value.map_err(|error| fail(child, error.kind, error.message))?);
     }
     if values.is_empty() {
@@ -452,14 +458,16 @@ mod tests {
         assert_eq!(Attribute::new("a", vec![]), None);
     }
 
-    /// Lists of every kind, long and short: each attribute has the values of
-    /// one type, in their order, and the attributes are in the order of their
-    /// first values. Both ways of adding a list must have it so.
+    /// Tests long and short lists with random mixes of four data types. Each
+    /// attribute must have the values of one type in their original order, and
+    /// the attributes must be in the order of their first values. Both
+    /// functions that add a list must do this.
     #[test]
     fn a_list_of_any_types_is_told_apart() {
         let mut random = Random(7);
         for round in 0..2000 {
-            // Often of one type but for a value or two, wherever they are.
+            // Often, all values have the same type except for one or two at any
+            // position.
             let count = random.below(random.0 as usize % 100 + 1);
             let mixed = 1 + random.below(4) * random.below(30);
             let values: Vec<Value> = (0..count)
@@ -478,7 +486,7 @@ mod tests {
                 }
             }
             let named = || Named { id: "a".into(), issuer: Some("i".into()), include_in_result: true };
-            // One that is there already keeps its values.
+            // An attribute that is already there must keep its values.
             let mut ways = [(); 2].map(|()| vec![Attribute::new("a", vec!["before".into()]).unwrap()]);
             named().add(values.iter().cloned(), &mut ways[0]);
             let mut taken = values.clone();

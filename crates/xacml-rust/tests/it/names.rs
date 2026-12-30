@@ -1,6 +1,6 @@
-//! Names of people and hosts in a request, held to a name in a policy. The
-//! expected answers are those that AuthzForce Core gives to the same policy
-//! and request, unless a line says otherwise.
+//! Tests names of people and hosts in a request that are compared with a name in a
+//! policy. The expected results are those of AuthzForce Core for the same policy
+//! and request, unless a comment says otherwise.
 
 use xacml_rust::{DataType, Decision, Request, Value, category};
 
@@ -18,8 +18,9 @@ fn uri(kind: &str) -> String {
     }
 }
 
-/// What a policy with one rule says of the name in a request. It has the
-/// effect when `function` holds for `wanted` and the name, else the other.
+/// Returns the decision of a policy with one rule for a request with this name. The
+/// rule applies if `function` is true for `wanted` and the name. If it's false, the
+/// decision is the opposite effect. An invalid name gives "Indeterminate".
 fn decide(effect: &str, function: &str, wanted: (&str, &str), name: (&str, &str)) -> Decision {
     let subject = category::SUBJECT;
     let of_type = uri(name.0);
@@ -40,10 +41,10 @@ fn decide(effect: &str, function: &str, wanted: (&str, &str), name: (&str, &str)
     let decision = |response: xacml_rust::Response| response.results[0].decision;
     let pdp = load(&policy("p", other, &rule)).unwrap_or_else(|error| panic!("{wanted:?}: {error}"));
     let quick = decision(pdp.respond_to_xml(&request).unwrap());
-    // The complete reader says the same as the quick one.
+    // The general parser must give the same decision as the fast one.
     let commented = request.replacen("<Attributes", "<!-- --><Attributes", 1);
     assert_eq!(decision(pdp.respond_to_xml(&commented).unwrap()), quick, "{name:?}");
-    // And so does a request that is built.
+    // A request that is built in Rust must also give the same decision.
     if let Ok(value) = Value::parse(DataType::from_uri(&of_type).unwrap(), name.1) {
         let built = Request::new().with(subject, "who", [value]);
         assert_eq!(pdp.decide(&built).unwrap().decision, quick, "{name:?}");
@@ -53,8 +54,8 @@ fn decide(effect: &str, function: &str, wanted: (&str, &str), name: (&str, &str)
     quick
 }
 
-/// RFC 2821, 4.1.2: what is no mailbox is no `rfc822Name` (core spec A.2),
-/// so nobody is let in for the end of it.
+/// RFC 2821, 4.1.2: a text that isn't a mailbox isn't an `rfc822Name` (core spec
+/// A.2). A policy can't permit it because of the way it ends.
 #[test]
 fn what_is_no_mail_address_is_in_no_domain() {
     for (name, expected) in [
@@ -76,7 +77,8 @@ fn what_is_no_mail_address_is_in_no_domain() {
     }
     for (name, expected) in [
         ("a@good.com", PERMIT),
-        // AuthzForce looks for the first `@`, which here is in the local part.
+        // The first `@` is part of the quoted local part. AuthzForce gives another
+        // result here.
         ("\"a@evil.com\"@good.com", PERMIT),
         ("<evil.com>@good.com", ERROR),
         ("a,b;c@good.com", ERROR),
@@ -90,8 +92,8 @@ fn what_is_no_mail_address_is_in_no_domain() {
     }
 }
 
-/// RFC 2253, 2.4: `#` and the BER encoding of the value is the same name as
-/// the value written plainly, and another one than the text `\\#...`.
+/// RFC 2253, 2.4: `#` followed by the BER encoding of a value is the same name as
+/// the plain value. It's a different name from the text `\#...`.
 #[test]
 fn a_name_in_hexadecimal_is_the_same_name() {
     let name = |effect, wanted, name| decide(effect, "x500Name-equal", ("x500Name", wanted), ("x500Name", name));
@@ -115,7 +117,7 @@ fn a_name_in_hexadecimal_is_the_same_name() {
         ("cn=a", "cn=#0401FF", false),
         ("cn=a", "cn=#3003020101", false),
         ("cn=a", "cn=#0500", false),
-        // AuthzForce takes the first two for other names than `cn=a`.
+        // In AuthzForce, the next two are different names from `cn=a`.
         ("cn=a", "cn=#160161", true),
         ("cn=a", "cn=#1e020061", true),
         ("dc=a", "dc=#160161", true),
@@ -139,7 +141,8 @@ fn a_name_in_hexadecimal_is_the_same_name() {
         "cn=#1f810161",
         "cn=#30030201",
         "cn=#3080",
-        // AuthzForce takes these for other names than `cn=a`.
+        // In AuthzForce, these are different names from `cn=a`. Here they are
+        // invalid.
         "cn=#0c01ff",
         "cn=#1401e9",
         "cn=#2c030c0161",
@@ -150,8 +153,8 @@ fn a_name_in_hexadecimal_is_the_same_name() {
     }
 }
 
-/// RFC 2253, 2.4 writes a space at the end of a value after a `\\`, also when
-/// it is the last one of the name. Outer spaces make no difference (A.3.1).
+/// RFC 2253, 2.4: a space at the end of a value is written after a `\`, even at the
+/// end of the name. Outer spaces make no difference (A.3.1).
 #[test]
 fn a_name_can_end_in_an_escaped_space() {
     let name = |wanted, name| decide("Deny", "x500Name-equal", ("x500Name", wanted), ("x500Name", name));
@@ -164,19 +167,19 @@ fn a_name_can_end_in_an_escaped_space() {
         ("cn=a\\\\", "cn=a\\\\ ", DENY),
         ("cn=a\\\\", "cn=a\\\\\\ ", DENY),
         ("cn=b", "cn=a\\ ", PERMIT),
-        // A `\\` before the end or a line break escapes nothing.
+        // A `\` before the end or a line break is an error.
         ("cn=a", "cn=a\\", ERROR),
         ("cn=a", "cn=a\\\n ", ERROR),
     ] {
         assert_eq!(name(wanted, given), expected, "{wanted:?} {given:?}");
     }
-    // A space that is no part of the name is not repeated.
+    // A space that isn't part of the name isn't written again.
     for (given, kept) in [(" cn=a\\  ", "cn=a\\ "), ("cn=a\\\\ ", "cn=a\\\\"), ("cn=a ", "cn=a")] {
         assert_eq!(Value::parse(DataType::X500Name, given).unwrap().to_string(), kept);
     }
 }
 
-/// RFC 2396, 3.2.2: the last label of a host name begins with a letter.
+/// RFC 2396, 3.2.2: the last label of a host name starts with a letter.
 #[test]
 fn a_host_name_does_not_end_in_a_number() {
     let any = |name| decide("Permit", "dnsName-regexp-match", ("string", "."), ("dnsName", name));

@@ -3,8 +3,9 @@
 //! `octetcounting/parser_test.go` (their cases are in `tests/fixtures/ported`).
 //! Copyright (c) 2018 Leonardo Di Donato, MIT License.
 //!
-//! That is a parser, and this crate only writes. So the cases check the strict reader
-//! below, and the reader then checks everything that this crate writes.
+//! go-syslog is a parser, and this crate only writes messages. So the cases check the
+//! strict parser in this file, and the parser then checks everything that this crate
+//! writes.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,10 +18,10 @@ use serde_json::Value;
 use crate::common::{LONG, wait};
 use crate::server::listen;
 
-/// The priority, the five fields after the version, and the text.
+/// The priority, the five fields after the version, and the text of a message.
 type Parts<'t> = (u32, Vec<&'t [u8]>, &'t [u8]);
 
-/// The parts of a message, or `None` if RFC 5424, section 6, doesn't allow it.
+/// Returns the parts of a message, or `None` if RFC 5424, section 6, doesn't allow it.
 fn message(text: &[u8]) -> Option<Parts<'_>> {
     let text = text.strip_prefix(b"<")?;
     let (priority, rest) = split(text, b'>')?;
@@ -53,7 +54,7 @@ fn message(text: &[u8]) -> Option<Parts<'_>> {
     match rest {
         [] => Some((value, fields, rest)),
         [b' ', text @ ..] => {
-            // A text that begins with a mark is UTF-8.
+            // A text that begins with a byte order mark must be UTF-8.
             let marked = text.strip_prefix(b"\xef\xbb\xbf");
             marked
                 .is_none_or(|text| std::str::from_utf8(text).is_ok())
@@ -68,7 +69,8 @@ fn split(text: &[u8], at: u8) -> Option<(&[u8], &[u8])> {
     Some((&text[..at], &text[at + 1..])).filter(|(first, _)| !first.is_empty())
 }
 
-/// `2003-10-11T22:14:15.003Z`, with at most six digits of a second.
+/// Checks a time such as `2003-10-11T22:14:15.003Z`, with at most six decimal places
+/// for the seconds.
 fn timestamp(text: &[u8]) -> bool {
     let digits = |at: std::ops::Range<usize>, least: u32, most: u32| {
         let text = text
@@ -133,7 +135,8 @@ fn timestamp(text: &[u8]) -> bool {
     }
 }
 
-/// What stands after the structured data.
+/// Returns the text after the structured data, or `None` if the structured data isn't
+/// valid.
 fn structured(text: &[u8]) -> Option<&[u8]> {
     if let [b'-', rest @ ..] = text {
         return Some(rest);
@@ -148,7 +151,7 @@ fn structured(text: &[u8]) -> Option<&[u8]> {
     let (mut rest, mut seen) = (text, Vec::new());
     while let [b'[', inside @ ..] = rest {
         let length = name(inside)?;
-        // An element of a name stands once.
+        // Each element name can only occur once.
         if seen.contains(&&inside[..length]) {
             return None;
         }
@@ -161,7 +164,7 @@ fn structured(text: &[u8]) -> Option<&[u8]> {
                 match value.get(at)? {
                     b'"' => break,
                     b']' => return None,
-                    // Another character after it means the backslash itself.
+                    // A backslash before any other character is a regular character.
                     b'\\'
                         if value
                             .get(at + 1)
@@ -180,7 +183,8 @@ fn structured(text: &[u8]) -> Option<&[u8]> {
     (rest.len() < text.len()).then_some(rest)
 }
 
-/// The messages of a stream (RFC 5425, section 4.3), and whether it ends after one.
+/// Returns the messages of a stream (RFC 5425, section 4.3), and whether the stream
+/// ends after a complete message.
 fn frames(mut text: &[u8]) -> (Vec<&[u8]>, bool) {
     let mut found = Vec::new();
     while !text.is_empty() {
@@ -209,7 +213,7 @@ fn cases(text: &str) -> Vec<Value> {
     file["cases"].as_array().unwrap().clone()
 }
 
-/// An input, whose bytes the fixture has as Latin-1.
+/// Returns the input of a case. The fixture stores its bytes as Latin-1.
 fn input(case: &Value) -> Vec<u8> {
     case["input"]
         .as_str()
@@ -219,7 +223,7 @@ fn input(case: &Value) -> Vec<u8> {
         .collect()
 }
 
-/// `rfc5424/machine_test.go`, the 141 cases whose input is a literal.
+/// The 141 cases of `rfc5424/machine_test.go` whose input is a literal.
 #[test]
 fn machine_parse() {
     let cases = cases(include_str!("../fixtures/ported/rfc5424.json"));
@@ -234,13 +238,14 @@ fn machine_parse() {
     assert_eq!(others, DIFFERENT, "{others:#?}");
 }
 
-/// Where the RFC says something else than the case.
+/// The cases in which the RFC requires a different result.
 const DIFFERENT: [&str; 1] = [
-    // A backslash before another character is a regular one (section 6.3.3).
+    // Only a quote, a backslash, and `]` can be escaped. A backslash before any other
+    // character is a regular character (section 6.3.3).
     "<29>8 2016-01-15T01:00:43Z hn S - - [meta escape=\"\\n\"] 127.0.0.1 - - 1452819643 \"GET\"",
 ];
 
-/// `octetcounting/parser_test.go`, the 19 cases with no bound of their own.
+/// The 19 cases of `octetcounting/parser_test.go` that don't set a limit of their own.
 #[test]
 fn octet_counting() {
     let cases = cases(include_str!("../fixtures/ported/octetcounting.json"));
@@ -248,7 +253,8 @@ fn octet_counting() {
     for case in &cases {
         let text = input(case);
         let messages = case["messages"].as_array().unwrap();
-        // go-syslog reads over a line break after a frame. RFC 5425 has none there.
+        // go-syslog skips a line break after a frame. RFC 5425 doesn't allow one
+        // there.
         let line_break = case["descr"] == "1st ok/2nd ok/LF/3rd ok";
         let good =
             messages.iter().take_while(|good| **good == true).count() - usize::from(line_break);
@@ -261,7 +267,7 @@ fn octet_counting() {
     }
 }
 
-/// Everything that this crate writes, whatever it's given, is read by the same reader.
+/// The parser accepts everything that this crate writes, whatever the event contains.
 #[test]
 fn all_that_is_written_can_be_parsed() {
     let hostile = [
@@ -324,7 +330,8 @@ fn all_that_is_written_can_be_parsed() {
             for one in messages {
                 let (priority, fields, _) = message(one).unwrap();
                 assert_eq!((priority, fields[4]), (110, b"test.text.hold".as_slice()));
-                // A receiver that splits at line breaks gets the same messages.
+                // No message contains a line break or a NUL, at which some receivers
+                // would split it.
                 assert!(
                     !one.contains(&b'\n') && !one.contains(&0),
                     "{format:?} {number}"

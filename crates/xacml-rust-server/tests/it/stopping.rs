@@ -1,4 +1,4 @@
-//! The end of a server, and what it leaves in its log.
+//! Tests how the server stops, and what its log contains.
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
@@ -15,7 +15,8 @@ fn requests_that_run_are_finished() {
     let mut idle = server.connect();
     let entry = message("GET", "/", &[], b"");
     assert_eq!(exchange(&mut idle, &entry).expect("an answer").status, 200);
-    // The server asks for the body, so it has the request, and can't finish it.
+    // The server asks for the body, which shows that it has the request. It
+    // can't finish the request without the body.
     let mut running = server.connect();
     let body = with_string("a", false);
     let whole = message("POST", "/pdp", &[("Content-Type", XML), ("Expect", "100-continue")], body.as_bytes());
@@ -38,7 +39,8 @@ fn requests_that_run_are_finished() {
     assert!(server.end().success());
 }
 
-/// A load balancer has time to notice that it isn't ready.
+/// During the delay, a load balancer has time to notice that the server isn't
+/// ready.
 #[test]
 fn new_connections_are_accepted_during_the_delay() {
     let mut server = Server::start(&folder_with(&permits()), &["--shutdown-delay", "600"]);
@@ -55,14 +57,15 @@ fn new_connections_are_accepted_during_the_delay() {
     assert!(server.end().success());
 }
 
-/// A client that keeps its connection moves to another server during the delay,
-/// so that no request of it meets the end of this one.
+/// During the shutdown delay, the server closes each persistent connection after
+/// its next response so the client can reconnect through a load balancer.
 #[test]
 fn open_connections_end_with_their_next_answer_during_the_delay() {
     let mut server = Server::start(&folder_with(&permits()), &["--shutdown-delay", "600"]);
     let body = with_string("a", false);
     let decision = message("POST", "/pdp", &[("Content-Type", XML)], body.as_bytes());
-    // The answers that leave a connection open as long as the server runs.
+    // Requests whose answers leave the connection open while the server runs
+    // normally.
     let requests = [
         (200, decision.clone()),
         (200, message("GET", "/", &[], b"")),
@@ -99,7 +102,7 @@ fn a_request_that_takes_too_long_does_not_hold_the_server() {
     server.signal("TERM");
     assert!(server.end().success());
     server.wait_for_log("open connections are closed connections=1");
-    // No answer, and so no decision.
+    // The client got no answer, and therefore no decision.
     assert!(client.join().expect("the client").is_err());
 }
 
@@ -111,7 +114,7 @@ fn the_log_has_nothing_of_a_request_or_policy() {
     server.decide("<Request secret-value=\"1\"");
     server.post(&[("Content-Type", "secret/value")], b"secret-value");
     let log = server.log();
-    // That the policies are loaded, and the two addresses.
+    // One line for the loaded policies, and one for each of the two addresses.
     assert_eq!(log.lines().count(), 3, "{log}");
     assert!(!log.contains("secret") && !log.contains("urn:"), "{log}");
 }

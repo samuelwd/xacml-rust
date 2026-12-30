@@ -1,4 +1,4 @@
-//! What goes over HTTP, and what happens when the receiver is slow, dead, or wrong.
+//! Tests of the HTTP requests, and of receivers that are slow, down, or faulty.
 
 use std::fs;
 use std::sync::Mutex;
@@ -144,7 +144,7 @@ fn every_answer_that_is_no_success() {
 
 #[test]
 fn a_record_that_a_filter_blocks_holds_up_no_other() {
-    // A web application firewall or a proxy in front of the receiver, over one record alone.
+    // A web application firewall or a proxy in front of the receiver blocks a single record.
     for status in [302, 403, 404, 500, 502, 503, 507, 520, 0] {
         let server = Http::new(None, move |_, request| {
             if !request.body.contains("<script>") {
@@ -232,7 +232,7 @@ fn a_receiver_that_is_not_there() {
     assert_eq!(log.shutdown(Duration::from_millis(300)).records, 3);
 }
 
-/// Keeps everything that the HTTP library writes to `log`.
+/// Stores everything that the HTTP library writes to `log`.
 struct Lines(Mutex<String>);
 
 static LINES: Lines = Lines(Mutex::new(String::new()));
@@ -277,7 +277,7 @@ fn credentials_come_from_files_and_stay_out_of_every_text() {
         Some("Basic dXNlcjpwYXNzdzByZA==")
     );
 
-    // One that is gone is told, and the records wait.
+    // A missing file is reported, and the records wait.
     fs::remove_file(&token).unwrap();
     give(&log, 1);
     wait("the failure", || log.status().destinations[0].failing);
@@ -292,7 +292,7 @@ fn credentials_come_from_files_and_stay_out_of_every_text() {
 
     let lines = LINES.0.lock().unwrap().clone();
     assert!(lines.contains("POST"), "the library wrote nothing");
-    // The library writes the bytes that it sends, 16 on a line.
+    // The library logs the bytes that it sends, 16 on each line.
     let bytes: String = lines
         .lines()
         .filter_map(|line| line.get(line.len().checked_sub(16)?..))
@@ -326,11 +326,11 @@ fn certificates_are_verified() {
     let right = Http::new(Some(own.server("localhost", false)), |_, _| ok(""));
     assert_eq!(trouble(&right, Some(&own)), None);
     assert_eq!(right.seen().len(), 1);
-    // Another authority, and another name.
+    // The certificate is from another authority, or for another name.
     assert_eq!(trouble(&right, Some(&strangers)), Some(Trouble::Tls));
     let wrong = Http::new(Some(own.server("other.example", false)), |_, _| ok(""));
     assert_eq!(trouble(&wrong, Some(&own)), Some(Trouble::Tls));
-    // One that speaks no TLS.
+    // This server doesn't use TLS.
     let plain = Http::new(None, |_, _| ok(""));
     assert!(trouble(&plain, Some(&own)).is_some());
     assert_eq!(
@@ -362,7 +362,7 @@ fn a_client_certificate() {
     log.shutdown(Duration::from_millis(100));
     assert_eq!(server.seen().len(), 1);
 
-    // The key of another certificate.
+    // The key belongs to another certificate.
     certificates.issue("other", "other.example");
     let mixed = builder().to(Destination::http(with("other"))).start();
     assert!(matches!(mixed, Err(StartError::Settings(..))), "{mixed:?}");

@@ -1,6 +1,6 @@
-//! An HTTP server for XACML 3.0 decisions, as OASIS's
-//! [REST Profile of XACML 3.0 Version 1.1](https://docs.oasis-open.org/xacml/xacml-rest/v1.1/os/xacml-rest-v1.1-os.html)
-//! defines it. `docs/server.md` has the settings and the paths.
+//! An HTTP server for XACML 3.0 decisions, as defined in OASIS's [REST Profile of XACML 3.0 Version
+//! 1.1](https://docs.oasis-open.org/xacml/xacml-rest/v1.1/os/xacml-rest-v1.1-os.html).
+//! `docs/server.md` describes the settings and the paths.
 
 mod audit;
 mod auth;
@@ -47,9 +47,10 @@ use crate::load::{Files, Part};
 use crate::server::{Server, Side};
 use crate::socket::{Address, UnixSocket};
 
-/// Open connections to the admin listener, at most.
+/// The maximum number of open connections to the admin listener.
 const ADMIN_CONNECTIONS: usize = 32;
-/// The files that are open beside the connections of clients, at most.
+/// The number of open files, in addition to the connections of clients, that the process's limit
+/// must allow for.
 const OTHER_FILES: usize = 100;
 
 fn main() -> ExitCode {
@@ -76,26 +77,26 @@ fn main() -> ExitCode {
 }
 
 fn run(config: Config) -> Result<(), String> {
-    // Only Linux has this file.
+    // This file exists only on Linux.
     check_open_files(&std::fs::read_to_string("/proc/self/limits").unwrap_or_default(), config.connections)?;
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        // As many for the network as for decisions. The allocator keeps memory for each
-        // thread, so one for each of 64 cores takes much more.
+        // Uses no more threads for the network than for decisions. The allocator keeps memory for
+        // each thread, so a thread for each of 64 cores would take much more.
         .worker_threads(config.threads.min(cores))
-        // One for each decision, and for each part one for a load and one to look for
-        // changes, as each of them can hang.
+        // One thread for each decision, and two for each part: one for a load, and one to check for
+        // changes, because both can hang.
         .max_blocking_threads(config.threads + 2 * Part::ALL.len())
-        // Policies nest up to a depth that a stack of 2 MiB holds.
+        // The limit on the nesting of policies assumes a stack of at least 2 MiB.
         .thread_stack_size(4 << 20)
         .build()
         .map_err(|error| format!("the threads can't be started: {error}"))?;
-    // Before the policies are loaded, as that is an event too.
+    // The audit log starts before the policies are loaded, because the load is an event too.
     let settings = config.audit.as_ref().map(AuditSettings::read).transpose()?;
     let (audit, log) = settings.map(|settings| audit::start(settings, &config)).transpose()?.unzip();
     let result = runtime.block_on(serve(config, audit));
-    // A decision that still runs is of a client that is gone.
+    // The clients of decisions that still run are gone.
     runtime.shutdown_background();
     if let Some(log) = log {
         log.end();
@@ -103,11 +104,12 @@ fn run(config: Config) -> Result<(), String> {
     result
 }
 
-/// Without a file for each connection, clients could keep a removed token valid:
-/// neither the admin listener nor a reload could open one either.
+/// Refuses a limit on open files that is too low for the connections. Otherwise, clients could keep
+/// a removed token valid by holding all files open, because the admin listener and a reload need
+/// files too.
 fn check_open_files(limits: &str, connections: usize) -> Result<(), String> {
     let line = limits.lines().find_map(|line| line.strip_prefix("Max open files"));
-    // The first number is the limit in use. It can be `unlimited`.
+    // The first number is the current limit. It can be `unlimited`.
     let limit = line.and_then(|line| line.split_whitespace().next()?.parse::<usize>().ok());
     let needed = connections + OTHER_FILES;
     match limit.filter(|limit| *limit < needed) {
@@ -121,11 +123,13 @@ fn check_open_files(limits: &str, connections: usize) -> Result<(), String> {
 
 async fn serve(config: Config, audit: Option<Audit>) -> Result<(), String> {
     let on = |kind| signal(kind).map_err(|error| format!("a signal can't be handled: {error}"));
-    // Before the load, or a SIGHUP during it would end the process.
+    // Signals are handled from before the load. Otherwise, a SIGHUP during the load would end the
+    // process.
     let (mut hangup, mut terminate, mut interrupt) =
         (on(SignalKind::hangup())?, on(SignalKind::terminate())?, on(SignalKind::interrupt())?);
     let (config, seen, files) = tokio::task::spawn_blocking(move || {
-        // Before the load, so a change during it is one.
+        // The state of the files is taken before the load, so that a change during the load is
+        // noticed.
         let seen: Vec<_> = Part::of(&config).map(|part| Seen::now(&config, part)).collect();
         let files = Files::load(&config);
         (config, seen, files)
@@ -136,7 +140,8 @@ async fn serve(config: Config, audit: Option<Audit>) -> Result<(), String> {
         audit::report_failed_start(audit.as_ref(), part, &failure);
         failure.to_string()
     })?;
-    // Clients behind a proxy or NAT have one address, and must share what that has.
+    // Clients behind a proxy or NAT share one address, so they must share the connections of that
+    // address.
     let of_address = match config.listen {
         Address::Tcp(_) => config.connections.min(config.connections_per_address),
         Address::Unix(_) => config.connections,
@@ -152,11 +157,13 @@ async fn serve(config: Config, audit: Option<Audit>) -> Result<(), String> {
 
     let (stop, stopped) = watch::channel(false);
     let decisions = start(&server, Side::Decisions, &config.listen, Arc::clone(&connections), stopped).await?;
-    // It says that the server is stopping until the process ends.
+    // Keep the admin listener available to report shutdown while decision connections drain.
     let (stop_admin, admin_stopped) = watch::channel(false);
     let admin = match &config.admin {
         Some(address) => {
-            // No limit for an address: a new one always takes the place of the oldest.
+            // The admin listener has no per-address limit. When full, it displaces the oldest
+            // unprotected connection from the address with the most unprotected connections.
+            // A connection waiting for a reload is protected.
             let connections = Connections::new(ADMIN_CONNECTIONS, None, ADMIN_CONNECTIONS);
             Some(start(&server, Side::Admin, address, connections, admin_stopped).await?)
         }
@@ -174,14 +181,16 @@ async fn serve(config: Config, audit: Option<Audit>) -> Result<(), String> {
     loop {
         tokio::select! {
             _ = hangup.recv() => {
-                // The load writes its own line, and this one goes on to the next signal.
+                // The load runs in the background and reports its own result, so this loop can
+                // receive the next signal.
                 tokio::spawn(Arc::clone(&server).reload());
             }
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
         }
     }
-    // From here on it isn't ready. Whoever sends requests gets time to notice.
+    // From here on, the server reports that it isn't ready. The delay gives clients and load
+    // balancers time to notice.
     server.is_stopping.store(true, Relaxed);
     server.events.report(&Event::Stops);
     tokio::select! {
@@ -190,7 +199,7 @@ async fn serve(config: Config, audit: Option<Audit>) -> Result<(), String> {
         _ = interrupt.recv() => {}
     }
     let _ = stop.send(true);
-    // No connection comes after this.
+    // After this, the decision listener accepts no new connection.
     let _ = decisions.await;
     if timeout(config.shutdown_timeout, connections.end()).await.is_err() {
         server.events.report(&Event::CutOff { connections: connections.running() });
@@ -202,7 +211,7 @@ async fn serve(config: Config, audit: Option<Audit>) -> Result<(), String> {
     Ok(())
 }
 
-/// Listens on an address, and says where.
+/// Starts to listen on an address, and reports the address.
 async fn start(
     server: &Arc<Server>,
     side: Side,
@@ -217,7 +226,7 @@ async fn start(
     Ok(match address {
         Address::Tcp(wanted) => {
             let listener = TcpListener::bind(wanted).await.map_err(cannot)?;
-            // With the port that it got, if it asked for any.
+            // Reports the actual port, in case the settings asked for any free port.
             says(format!("{scheme}://{}{path}", listener.local_addr().map_err(cannot)?));
             tokio::spawn(listen::listen(Arc::clone(server), side, listener, connections, stop))
         }
@@ -233,7 +242,7 @@ async fn start(
     })
 }
 
-/// Says what the settings leave open.
+/// Logs a warning for each protection that the settings leave out.
 fn warn_of_exposure(config: &Config) {
     let address = &config.listen;
     let asks_who = config.tokens.is_some() || config.tls.as_ref().is_some_and(|files| files.client_ca.is_some());
@@ -248,7 +257,7 @@ fn warn_of_exposure(config: &Config) {
     }
 }
 
-/// Asks a server with the same settings for its health, for a container.
+/// Asks a running server with the same settings for its health. Containers use this.
 fn check_health(config: &Config, health: Health) -> Result<(), String> {
     let address = match &config.admin {
         Some(address) => address,

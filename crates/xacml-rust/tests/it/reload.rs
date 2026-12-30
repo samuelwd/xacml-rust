@@ -1,4 +1,4 @@
-//! Policies that are replaced while they are asked.
+//! Tests policies that are replaced while decisions are made.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Barrier, Mutex};
@@ -11,13 +11,13 @@ use xacml_rust::{
 
 use crate::support::{policy, rule, set, subject};
 
-/// Gives a root and two policies that all have the number of the load as their
-/// version, so that a mixture of two loads can be seen.
+/// Provides a root and two policies whose version is the number of the load, so
+/// that a mixture of two loads can be detected.
 #[derive(Default)]
 struct Numbered {
     loads: AtomicU64,
     current: AtomicU64,
-    /// Whether a load is under way, and whether two ever were.
+    /// Whether a load is running, and whether two loads ever ran at the same time.
     loading: AtomicBool,
     overlapped: AtomicBool,
     fails: AtomicBool,
@@ -57,7 +57,8 @@ impl PolicyProvider for Provider {
     }
 }
 
-/// The version of all that decided, which must be one.
+/// Returns the version of the policies that applied, which must be the same for all
+/// of them.
 fn version(pdp: &Pdp) -> u64 {
     let mut request = Request::new();
     request.return_policy_ids = true;
@@ -74,13 +75,13 @@ fn numbered() -> (Arc<Numbered>, ReloadablePdp) {
     (state, pdp)
 }
 
-/// From many threads: each decision goes by the policies of one load, none goes
-/// back to an older one, and none waits for the end of a reload.
+/// Many threads make decisions. Each decision uses the policies of a single load.
+/// No thread goes back to an older load, and none waits for a reload to end.
 #[test]
 fn threads_go_on_deciding_while_the_policies_change() {
     const RELOADS: u64 = 100;
     let (state, pdp) = numbered();
-    // The last load that `reload` came back from.
+    // The number of the last load whose `reload` has returned.
     let (done, finished) = (AtomicU64::new(1), AtomicBool::new(false));
     let decisions = AtomicUsize::new(0);
     thread::scope(|scope| {
@@ -109,7 +110,8 @@ fn threads_go_on_deciding_while_the_policies_change() {
     assert_eq!((version(&pdp.current()), state.loads.load(SeqCst)), (RELOADS, RELOADS));
 }
 
-/// Reloads at once come one after the other, and the last has the newest.
+/// Concurrent reloads run one after the other, and the last one has the newest
+/// policies.
 #[test]
 fn reloads_at_once_are_in_order() {
     let (state, pdp) = numbered();
@@ -138,7 +140,7 @@ fn a_reload_that_fails_changes_nothing() {
     assert!(error.message.contains("no connection"), "{error}");
     assert!(Arc::ptr_eq(&before, &pdp.current()));
     state.fails.store(false, SeqCst);
-    // A provider that panics ends its own reload, and not the next.
+    // If a provider panics, only that reload fails, and the next one works.
     state.panics.store(true, SeqCst);
     assert!(thread::scope(|scope| scope.spawn(|| pdp.reload()).join().is_err()));
     assert_eq!(version(&pdp.current()), 1);
@@ -150,7 +152,7 @@ fn a_reload_that_fails_changes_nothing() {
     assert!(old.upgrade().is_none(), "nothing keeps the old policies");
 }
 
-/// Waits within a decision until it is told to go on.
+/// A provider that blocks during a decision until the test lets it continue.
 struct Waits(Arc<(Barrier, Barrier)>);
 
 impl AttributeProvider for Waits {
@@ -169,7 +171,7 @@ impl ResourceHierarchy for Children {
     }
 }
 
-/// The effect changes with each load, and the settings do not.
+/// The effect changes with each load, but the settings stay the same.
 #[test]
 fn a_decision_ends_with_the_policies_that_it_began_with() {
     struct Changes(Mutex<Vec<&'static str>>);

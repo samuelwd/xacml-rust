@@ -1,7 +1,7 @@
-//! The requests that are evaluated or wait for it: how many there are, how many
-//! of each client, and who gets the next thread. Clients that wait have it in
-//! turn, so one that sends many slow requests holds up its own. If there are 3 or
-//! more threads, one that has all but one gets no other while others wait.
+//! Limits the requests that are being evaluated or wait for a thread, in total and for each
+//! client, and decides which request gets the next thread. Waiting clients take turns, so a
+//! client that sends many slow requests delays mostly its own. With 3 or more threads, a
+//! client that has all but one thread gets no more while other clients wait.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -10,52 +10,54 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::Notify;
 
 pub(crate) struct Turns<C: Eq + Hash + Clone> {
-    /// At most, those that wait too.
+    /// The maximum number of requests, including those that wait.
     places: usize,
     state: Mutex<State<C>>,
 }
 
 struct State<C> {
-    /// The requests that are here.
+    /// The number of current requests.
     taken: usize,
-    /// Threads. While there are some, nobody waits.
+    /// The number of free threads. While there are any, no request waits.
     free: usize,
-    /// A client with so many threads goes behind the others that wait.
+    /// A client with this many threads is passed over while other clients wait.
     most_of_client: usize,
     next: u64,
     clients: HashMap<C, OfClient>,
-    /// The clients with a request that waits, the next one first.
+    /// The clients with waiting requests, in order. The first client below the thread limit
+    /// gets the next thread, or the first client if none is below the limit.
     order: VecDeque<C>,
 }
 
-/// The requests of a client.
+/// The requests of one client.
 #[derive(Default)]
 struct OfClient {
     taken: usize,
-    /// Those that wait, by their number.
+    /// The waiting requests, with their numbers.
     waiting: VecDeque<(u64, Arc<Notify>)>,
 }
 
 impl OfClient {
-    /// How many it has now.
+    /// Returns the number of threads that the client has.
     fn threads(&self) -> usize {
         self.taken - self.waiting.len()
     }
 }
 
-/// Why a request can't wait.
+/// The reason that a request can't wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Busy {
     Full,
-    /// The client has as many as it may.
+    /// The client has the maximum number of requests for one client.
     TooManyOfClient,
 }
 
 impl<C: Eq + Hash + Clone> State<C> {
-    /// Gives a free thread to the next request, or keeps it.
+    /// Gives a free thread to the next waiting request, or marks the thread as free.
     fn give(&mut self) {
         let has_few = |client| self.clients.get(client).is_some_and(|of| of.threads() < self.most_of_client);
-        // Two clients can never both have too many, so this looks at two at most.
+        // Two clients can't both have reached the limit, so this looks at no more than two
+        // clients.
         let first = self.order.iter().position(has_few).unwrap_or(0);
         let next = self.order.remove(first).and_then(|client| {
             let of_client = self.clients.get_mut(&client)?;
@@ -71,7 +73,7 @@ impl<C: Eq + Hash + Clone> State<C> {
         }
     }
 
-    /// Forgets a request, which may have a thread or still wait for one.
+    /// Removes a request, which may have a thread or still wait for one.
     fn leave(&mut self, client: &C, number: u64) {
         let Some(of_client) = self.clients.get_mut(client) else { return };
         self.taken -= 1;
@@ -92,9 +94,9 @@ impl<C: Eq + Hash + Clone> State<C> {
 }
 
 impl<C: Eq + Hash + Clone> Turns<C> {
-    /// For so many threads, and so many requests that wait for one.
+    /// Returns the state for this many threads, and this many requests that can wait for one.
     pub fn new(threads: usize, queue: usize) -> Arc<Self> {
-        // Of 2, one left for others would be half of them.
+        // With 2 threads, keeping one for others would take half of them from a single client.
         let most_of_client = if threads >= 3 { threads - 1 } else { threads };
         let (clients, order) = (HashMap::new(), VecDeque::new());
         let state = State { taken: 0, free: threads, most_of_client, next: 0, clients, order };
@@ -105,7 +107,8 @@ impl<C: Eq + Hash + Clone> Turns<C> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for a thread, unless there are too many requests, or `most` of this client.
+    /// Waits for a thread. Returns an error if there are too many requests in total, or
+    /// already `most` of this client.
     pub async fn take(self: &Arc<Self>, client: C, most: usize) -> Result<Turn<C>, Busy> {
         let (turn, thread) = {
             let mut state = self.state();
@@ -139,8 +142,8 @@ impl<C: Eq + Hash + Clone> Turns<C> {
     }
 }
 
-/// The place of a request, and its thread. Both are given back when this is
-/// dropped, also while it waits, as when its client is seen to hang up.
+/// The place of a request, and its thread. Dropping it frees both. That also works for a
+/// request that still waits, for example if its client disconnects.
 pub(crate) struct Turn<C: Eq + Hash + Clone> {
     turns: Arc<Turns<C>>,
     client: C,
@@ -171,7 +174,7 @@ mod tests {
         }
     }
 
-    /// Asks for a turn that is there at once, or that is refused.
+    /// Requests a turn that must be granted or refused at once.
     fn take(turns: &Arc<Turns<char>>, client: char, most: usize) -> Taken {
         poll(&mut (pin!(turns.take(client, most)) as Waiting<'_>)).unwrap()
     }
@@ -193,7 +196,7 @@ mod tests {
         }
         let mut order = Vec::new();
         while order.len() < all.len() {
-            // The thread goes to one of them alone.
+            // Only one of the waiting requests gets the thread.
             drop(running);
             let mut next = all.iter_mut().filter(|(name, _)| !order.contains(name));
             let (name, turn) = next.find_map(|(name, waits)| Some((*name, poll(waits)?))).unwrap();
@@ -205,7 +208,8 @@ mod tests {
         assert!(is_empty(&turns, 1));
     }
 
-    /// The others end each request before they send the next, and it goes behind all who wait.
+    /// Each client queues its next request while its current request still holds the thread.
+    /// The new request goes behind all clients already waiting.
     #[test]
     fn who_comes_back_waits_for_its_turn() {
         let turns = Turns::new(1, 9);
@@ -228,9 +232,9 @@ mod tests {
         assert!(is_empty(&turns, 1));
     }
 
-    /// So many threads, a client that has them all with slow requests and one more that
-    /// waits, and three others. Who gets the threads as one slow request and then the quick
-    /// ones end: the slow client is before the others in the order.
+    /// Returns the order in which clients get a thread. One client has all `threads` threads
+    /// with slow requests and one more request that waits, ahead of three other clients. First
+    /// one slow request ends, and then each quick one.
     fn beside_slow_requests(threads: usize) -> Vec<char> {
         let turns = Turns::new(threads, 9);
         let mut slow: Vec<_> = (0..threads).map(|_| take(&turns, 's', 99).unwrap()).collect();
@@ -258,7 +262,8 @@ mod tests {
         for threads in [3, 4, 16] {
             assert_eq!(beside_slow_requests(threads), ['a', 'b', 'c', 's'], "{threads} threads");
         }
-        // With so few, that would be half of the threads or all.
+        // With only 1 or 2 threads, keeping one for others would take all or half of them, so
+        // the slow client gets its turn.
         for threads in [1, 2] {
             assert_eq!(beside_slow_requests(threads), ['s', 'a', 'b', 'c'], "{threads} threads");
         }
@@ -275,7 +280,7 @@ mod tests {
         }
         assert!(turns.state().order.is_empty() && turns.state().taken == 1);
         {
-            // It has its turn and goes before it learns of that.
+            // The request gets a thread, but is dropped before it's polled again.
             let mut gone = pin!(turns.take('c', 9));
             assert!(poll(&mut (gone.as_mut() as Waiting<'_>)).is_none());
             drop(running);
@@ -297,7 +302,7 @@ mod tests {
             assert!(poll(&mut other).is_none());
             assert_eq!([refused('a'), refused('b')], [Some(Busy::TooManyOfClient), Some(Busy::Full)]);
         }
-        // One that runs counts like one that waits.
+        // A running request counts toward the client's share, like a waiting one.
         let mut second: Waiting<'_> = pin!(turns.take('a', 2));
         assert!(poll(&mut second).is_none());
         drop(running);

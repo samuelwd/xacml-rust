@@ -70,7 +70,7 @@ pub fn json_shape(name: &str) -> Shape {
                 r#""Action":[{all}],"Resource":[{{"Attribute":[{{"AttributeId":"a","IncludeInResult":true,"Value":"{long}"}}]}}]"#
             ))
         }
-        // One more is refused for its nodes.
+        // One more value would exceed the limit on nodes.
         "JSON: as many long exponents as may be" => {
             attribute(&format!(r#""IncludeInResult":true,"Value":[{}]"#, list(390, "1e4095")))
         }

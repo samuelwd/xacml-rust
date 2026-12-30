@@ -4,8 +4,8 @@
 //! `src/test/java/HttpEventCollectorUnitTest.java`. Copyright Splunk Inc., Apache License
 //! 2.0.
 //!
-//! Its three loggers (Log4j, Logback, and Java's own) go to one sender, so that each case
-//! is here once. The others need a running Splunk.
+//! The library's three loggers (Log4j, Logback, and Java's own) use the same sender, so
+//! each case is only here once. The library's other tests need a running Splunk.
 
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ fn start(server: &Http, change: impl FnOnce(Destination) -> Destination) -> Audi
         .to(change(to))
         .start()
         .unwrap();
-    // The token is read again before each request.
+    // The token file must stay, because it's read again before each request.
     std::mem::forget(folder);
     log
 }
@@ -65,8 +65,8 @@ fn simple() {
 /// `log4j_simple_with_errorCallback`, `java_util_logger_error_handler`
 #[test]
 fn error_handler() {
-    // Differs: there's no callback. The state of the destination has a code, never the
-    // text that came.
+    // Differs: there's no callback. The destination's status has a code for the error,
+    // but never the text of the answer.
     let error = json!({"text": "error", "code": 4}).to_string();
     let server = Http::new(None, move |_, _| Reply::Status(403, "", error.clone()));
     let log = start(&server, |to| to);
@@ -94,7 +94,7 @@ fn java_util_logger_resend() {
 
 #[test]
 fn java_util_logger_resend_max_retries() {
-    // Differs: it goes on until the receiver takes it.
+    // Differs: the record is sent again until the receiver takes it.
     let server = Http::new(None, |number, _| {
         if number < 10 {
             Reply::Status(503, "", String::new())
@@ -126,7 +126,7 @@ fn java_util_logger_batching() {
 
 #[test]
 fn java_util_logger_batching_default_size() {
-    // Differs: 1 MiB in place of 10 KiB.
+    // Differs: the default is 1 MiB instead of 10 KiB.
     let server = Http::new(None, |_, _| success());
     let log = start(&server, |to| to.queue(100_000, 1 << 26));
     let text: &'static str = String::leak("x".repeat(4000));
@@ -145,7 +145,7 @@ fn java_util_logger_batching_default_size() {
 
 #[test]
 fn java_util_logger_batching_default_interval() {
-    // Differs: half a second in place of ten.
+    // Differs: the default is half a second instead of ten seconds.
     let server = Http::new(None, |_, _| success());
     let folder = Folder::new();
     std::fs::write(folder.path("token"), "TOKEN").unwrap();

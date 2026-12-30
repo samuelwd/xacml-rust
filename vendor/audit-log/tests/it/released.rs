@@ -1,8 +1,9 @@
-//! What release 0.1.0 wrote is read, and written again byte by byte: a file with a
-//! hash chain and hashed values, and a spool.
+//! Compatibility with version 0.1.0: a file with a hash chain and hashed values, and a spool.
+//! The tests read and continue the files that 0.1.0 wrote, and check that the current code
+//! writes the same bytes.
 //!
-//! `tests/fixtures/released` was written by this test at the commit of 0.1.0, with
-//! `AUDIT_LOG_WRITE=1`.
+//! The files in `tests/fixtures/released` were written by these tests at the commit of 0.1.0,
+//! with `AUDIT_LOG_WRITE=1`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +24,7 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A log whose records are the same in each run.
+/// Starts a log with fixed settings, so that its records are the same in each run.
 fn log(to: Destination) -> AuditLog {
     let privacy = Privacy::new()
         .hash_key(HashKey::new(KEY).unwrap())
@@ -55,7 +56,8 @@ fn give(log: &AuditLog, numbers: std::ops::RangeInclusive<u8>) {
     }
 }
 
-/// Compares files with those that 0.1.0 wrote, or writes them.
+/// Compares a file with the one that 0.1.0 wrote. With `AUDIT_LOG_WRITE` set, replaces the
+/// stored file instead.
 #[track_caller]
 fn same(written: &Path, name: &str) {
     let bytes = fs::read(written).unwrap();
@@ -90,7 +92,7 @@ fn a_chain_of_0_1_0_verifies_and_goes_on() {
     let folder = Folder::new();
     let path = folder.path("audit.log");
     for name in ["audit.log", "audit.log.head"] {
-        // Not `copy`, which would take the mode along.
+        // `fs::copy` would also copy the file mode of the fixture.
         fs::write(folder.path(name), fs::read(fixture(name)).unwrap()).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
         fs::set_permissions(folder.path(name), mode).unwrap();
@@ -111,7 +113,8 @@ mod spool {
     use super::*;
     use crate::common::wait;
 
-    /// Takes so many records, one at a time, and keeps their IDs.
+    /// Accepts a set number of records, one at a time, and stores the first byte of their IDs.
+    /// After that, answers that the receiver can't be reached.
     #[derive(Clone)]
     struct Taker(Arc<Mutex<(usize, Vec<u8>)>>);
 

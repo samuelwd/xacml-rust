@@ -1,4 +1,4 @@
-//! The log's thread: makes records of events and gives them to the destinations.
+//! The log's thread, which makes records from events and queues them for the destinations.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,17 +16,18 @@ use crate::record::{Record, Recorder};
 use crate::status::hold;
 use crate::{Event, Format, Outcome, RecordId};
 
-/// How often the log's thread looks for events while there are some now and then.
+/// How often the log's thread checks for events while it's awake.
 const LOOK: Duration = Duration::from_millis(5);
-/// How long it goes on looking before it sleeps until it's woken.
+/// How long the thread stays awake after the last event.
 const AWAKE: Duration = Duration::from_millis(500);
-/// How long it sleeps at most, for what it does by itself.
+/// The longest sleep, and the interval between two runs of `chores`.
 const ASLEEP: Duration = Duration::from_millis(500);
-/// For how long repeated events are counted into one record.
+/// How long repeated events are counted into one record.
 const REPEATS: Duration = Duration::from_secs(60);
-/// How many different ones are told apart, and the bytes of their events.
+/// How many different repeated events are counted separately, and how many bytes they may use.
 const MOST_REPEATS: (usize, usize) = (1024, 4 << 20);
-/// How often a destination is told of dropped records.
+/// The shortest time between two reports of the records that one destination dropped. The report at
+/// the shutdown doesn't wait for it.
 const TELL: Duration = Duration::from_secs(10);
 
 struct Repeated {
@@ -36,7 +37,7 @@ struct Repeated {
     last: SystemTime,
 }
 
-/// Ends the log for the application if its thread panics.
+/// Closes the log for the application if its thread panics.
 struct Guard(Arc<Shared>);
 
 impl Drop for Guard {
@@ -47,18 +48,20 @@ impl Drop for Guard {
     }
 }
 
-/// What the thread has.
+/// The state of the log's thread.
 pub(crate) struct Worker {
     shared: Arc<Shared>,
     recorder: Recorder,
     repeated: HashMap<Vec<u8>, Repeated>,
-    /// The bytes of those events.
+    /// The bytes that the events in `repeated` use.
     repeated_bytes: usize,
-    /// When each destination was last told of dropped records.
+    /// When the dropped records of each destination were last reported.
     told: Vec<Option<Instant>>,
-    /// Of how many records that each lost each of the others was told.
+    /// `told_others[loser][other]` is how many records lost by the destination `loser` were
+    /// reported to the destination `other`.
     told_others: Vec<Vec<u64>>,
-    /// Records went out without a hash, as none can be made.
+    /// Whether a record was written with `[unhashed]`, and the FIPS module hasn't worked
+    /// since.
     unhashed: bool,
 }
 
@@ -96,8 +99,8 @@ impl Worker {
                 busy = Instant::now();
                 continue;
             }
-            // `closed` is read first: an event that got in before it was set is in
-            // `waiting` by then.
+            // `closed` is read before `waiting`. An event that was accepted before `closed`
+            // was set has already increased `waiting`.
             if self.shared.closed.load(Ordering::SeqCst)
                 && self.shared.waiting.load(Ordering::SeqCst) == 0
             {
@@ -109,7 +112,8 @@ impl Worker {
                 thread::park_timeout(LOOK);
             } else {
                 self.shared.idle.store(true, Ordering::SeqCst);
-                // One that came before the line above didn't wake this thread.
+                // An event that arrived before `idle` was set may not have woken this thread, so
+                // `waiting` is checked again.
                 if self.shared.waiting.load(Ordering::SeqCst) == 0 {
                     thread::park_timeout(ASLEEP);
                 }
@@ -118,7 +122,8 @@ impl Worker {
         }
     }
 
-    /// Makes a record, and tells the destinations if it lacks a hash.
+    /// Makes a record. If a value couldn't be hashed, also stores the error in the state of
+    /// every destination.
     fn record(&mut self, event: &Event, id: RecordId, time: SystemTime) -> Record {
         let record = self.recorder.record(event, id, time);
         if let Some(unready) = self.recorder.unhashed.take() {
@@ -143,11 +148,12 @@ impl Worker {
             promised,
             except,
         } = message;
-        // One that a caller waits for is written by itself: counted, it would be safe only
-        // a minute later.
+        // An event that a caller waits for is written immediately. If it were counted, it
+        // would only be written up to a minute later.
         let counted = event.is_counted() && ack.is_none() && !self.is_first(&event, time);
         let record = (!counted).then(|| self.record(&event, id, time));
-        // An input holds memory until here.
+        // Frees the event's memory, such as its input, before the queue's byte count is
+        // lowered.
         drop(event);
         self.shared
             .waiting_bytes
@@ -164,8 +170,8 @@ impl Worker {
         self.shared.waiting.fetch_sub(1, Ordering::SeqCst);
     }
 
-    /// Whether an event is the first of its kind in this minute. The others are
-    /// counted.
+    /// Returns whether an event must be written by itself, because it's the first of several equal
+    /// events within a minute or can't be counted. Counts it otherwise.
     fn is_first(&mut self, event: &Event, time: SystemTime) -> bool {
         let mut key = event.sameness();
         let mut weight = event.weight() + key.len();
@@ -173,8 +179,9 @@ impl Worker {
         let full =
             self.repeated.len() >= MOST_REPEATS.0 || self.repeated_bytes + weight > MOST_REPEATS.1;
         if full && !self.repeated.contains_key(&key) {
-            // Someone who comes under many names can't fill the memory, and can't hide what
-            // succeeded among what was refused.
+            // The table is full. Failures with a new key are counted together by type, so a
+            // caller who uses many names can't fill the memory. Other events are written one
+            // by one, so a flood of failures can't hide a success.
             if event.outcome != Outcome::Failure {
                 return true;
             }
@@ -201,9 +208,11 @@ impl Worker {
         true
     }
 
-    /// What it does by itself: the counted repetitions, and the dropped records.
+    /// Does the periodic work: writes the counted repetitions, and reports the dropped
+    /// records.
     fn chores(&mut self, last: bool) {
-        // Looked for here, as no event comes that would show it while all are refused.
+        // `OnFull::Stop` can refuse every event while values can't be hashed. No event would
+        // then show that the FIPS module works again, so the module is checked here.
         if self.unhashed && primitives::ready().is_ok() {
             self.unhashed = false;
             self.tell_hashes(None);
@@ -239,7 +248,8 @@ impl Worker {
         }
     }
 
-    /// Tells every destination of the records that one of them lost.
+    /// Reports the records that the destination `index` lost to every destination whose format has
+    /// a form for the report. If a queue has no room, that report stays due.
     fn tell_drops(&mut self, index: usize, last: bool) {
         let shared = Arc::clone(&self.shared);
         let loser = &shared.destinations[index];
@@ -255,7 +265,8 @@ impl Worker {
             if owed == 0 || !line.state.tells_itself {
                 continue;
             }
-            // Where its own format can't say it, another one tells in its place.
+            // If the losing destination's format can't express the report, the report to
+            // another destination counts instead.
             let tells = if itself {
                 owed
             } else if loser.state.tells_itself {
@@ -289,15 +300,16 @@ impl Worker {
         }
     }
 
-    /// Ends the files with a hash chain first, one after another, so that the other
-    /// destinations learn where each ends. Otherwise the lines of a short run could be
-    /// removed or made anew, and nothing would show it.
+    /// Closes the files with a hash chain first, one after another, and sends the last checkpoint
+    /// of each to the destinations that are still open. Without it, the lines of a short run could
+    /// be removed or rewritten without being detected.
     fn last_checkpoints(&mut self, receiver: &Receiver<Message>) {
         let shared = Arc::clone(&self.shared);
         let Some(until) = shared.until.get().copied() else {
             return;
         };
-        // A file that can't be written leaves half of the time to the receivers.
+        // Waiting for the files takes at most half of the time, so the receivers have the other
+        // half.
         let most = Instant::now() + until.saturating_duration_since(Instant::now()) / 2;
         for line in shared.destinations.iter().filter(|line| line.state.chained) {
             let open = |other: &&Line| !other.state.ended.load(Ordering::SeqCst);
@@ -309,7 +321,8 @@ impl Worker {
             while !line.state.ended.load(Ordering::SeqCst) && Instant::now() < most {
                 thread::sleep(Duration::from_millis(1));
             }
-            // What it had to tell meanwhile.
+            // Handles the events that the file's thread sent before it ended, such as a
+            // recovery.
             while let Ok(message) = receiver.try_recv() {
                 self.take(message);
             }
@@ -332,8 +345,9 @@ impl Worker {
         }
     }
 
-    /// A record in the format of a destination, and as long as that one takes. What is left
-    /// out then is named in the record's `cut`.
+    /// Returns a record in the format of a destination, or `None` if the format has no form
+    /// for it. If the record is longer than the destination allows, members are removed and
+    /// named in the record's `cut`.
     fn render(&self, record: &Record, line: &Line) -> Option<Arc<[u8]>> {
         let service = &self.recorder.service;
         let mut out = Vec::with_capacity(1024);
@@ -350,7 +364,9 @@ impl Worker {
         Some(out.into())
     }
 
-    /// Gives a record to every destination, in its format.
+    /// Queues a record for every destination except `except`, in the destination's format. Counts
+    /// the record as skipped if the format has no form for it, and as dropped if the queue has no
+    /// room.
     fn give(&self, record: &Record, ack: Option<Arc<Ack>>, promised: bool, except: Option<usize>) {
         type Form = (Format, Charset, Option<usize>);
         type Made = (Form, Option<Arc<[u8]>>);

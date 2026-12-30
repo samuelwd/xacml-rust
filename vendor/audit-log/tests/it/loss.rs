@@ -1,4 +1,4 @@
-//! What could be lost without anybody being told, and what could get in.
+//! Tests that every loss is reported, and that unwanted content is kept out.
 
 use std::fs;
 use std::path::Path;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::common::{Folder, Gate, LONG, builder, chained, event, log, numbers, records, wait};
 
-/// The sum of a detail in the records of a type.
+/// Returns the sum of a detail in the records of a type.
 fn told(records: &[Value], kind: &str, detail: &str) -> i64 {
     records
         .iter()
@@ -31,7 +31,8 @@ fn dropped_records_are_told_when_the_queue_is_full_to_the_end() {
     }
     let dropped = || log.status().destinations[0].dropped;
     wait("the drops", || dropped() >= 80);
-    // The queue is full when the log ends, and only then does the writer go on.
+    // The queue is full when the shutdown begins, and the writer only continues after
+    // that.
     let opener = gate.clone();
     let opener = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(500));
@@ -52,7 +53,8 @@ fn dropped_records_are_told_when_the_queue_is_full_to_the_end() {
 
 #[test]
 fn a_shutdown_counts_each_lost_record_once() {
-    // While the log's thread moves them on: each is an event or a record then.
+    // The shutdown happens while the log's thread makes records from the events, so each
+    // is either an event or a record.
     for round in 0..200 {
         let gate = Gate::default();
         gate.set(true, false);
@@ -79,7 +81,8 @@ fn a_shutdown_counts_repeated_events_that_no_record_tells_of() {
         }
         wait("the count", || log.status().waiting == 0);
         let left = log.shutdown(Duration::ZERO);
-        // The first, and the others or the record of them.
+        // These are the first event, and either the other events or the record that
+        // counts them.
         assert!((2..=5).contains(&left.records), "round {round}: {left:?}");
         gate.set(false, false);
     }
@@ -110,8 +113,8 @@ fn what_a_lost_record_had_to_tell_is_untold() {
     wait("the drops", || log.status().destinations[0].dropped >= 98);
     let left = log.shutdown(Duration::from_millis(200));
     gate.set(false, false);
-    // The events that waited, and the record that would have told of the others if it was
-    // made in time.
+    // These are the waiting events, the dropped events that no report counts, and the
+    // drop report if it was made in time.
     let sum = left.records + left.untold;
     assert!((100..=100 + 1).contains(&sum), "{left:?}");
     assert!(left.untold >= 98, "{left:?}");
@@ -137,7 +140,7 @@ fn the_newest_files_are_kept_after_a_clock_went_back() {
     assert_eq!(files.len(), 2);
     files.push(path);
     let kept: Vec<i64> = files.iter().flat_map(|file| numbers(file)).collect();
-    // The last ones, without a gap.
+    // The newest records are kept, without a gap.
     let first = kept[0];
     assert!(first < 100, "{first}");
     assert_eq!(kept, (first..200).collect::<Vec<_>>());
@@ -153,8 +156,8 @@ fn a_chain_goes_on_after_a_power_failure_right_after_a_rotation() {
     }
     log.shutdown(LONG);
     let lines = fs::read_to_string(&path).unwrap();
-    // The file is moved, the new one is empty, and the disk has an old state of `.head`,
-    // or none.
+    // The file was rotated and the new file is empty. `.head` has an old state on the
+    // disk, or is empty.
     let second = lines.lines().nth(1).unwrap();
     let hash = second.rsplit('"').nth(1).unwrap();
     let old = format!("{:020}:{hash}\n", 2);
@@ -192,13 +195,13 @@ fn a_file_that_somebody_empties_or_removes_is_told() {
                 .set_len(0)
                 .unwrap();
         }
-        // Nothing else has to come for it to be seen.
+        // The report is written without another event.
         let text = || fs::read_to_string(&path).unwrap_or_default();
         wait("the report", || text().ends_with('\n'));
         log.shutdown(LONG);
         let removed = told(&records(&path), "audit_log.file.recover", "removed_bytes");
         assert_eq!(removed, bytes as i64, "removed: {remove}");
-        // The chain itself can't tell: it begins later now.
+        // The chain doesn't show the loss, because it now begins later.
         assert_eq!(verify(&[&path], &[]).unwrap().unwrap().first, 4);
     }
 }
@@ -253,7 +256,7 @@ fn what_waits_is_bounded_in_bytes_too() {
             break;
         }
         if number % 50 == 0 {
-            // As many as the log's thread hasn't seen yet can come on top.
+            // The queue can also get the events that the log's thread hasn't seen yet.
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -298,7 +301,7 @@ fn what_is_left_out_for_its_number_is_in_cut() {
 
 #[test]
 fn a_record_is_no_longer_than_the_limit_whatever_is_in_it() {
-    // Six bytes each in JSON.
+    // Each of these characters takes six bytes in JSON.
     let long = || "\u{1}".repeat(4000);
     let gate = Gate::default();
     let mut service = audit_log::Service::new(long(), long())
@@ -463,7 +466,7 @@ mod decisions {
 
     #[test]
     fn a_log_whose_thread_ended_takes_nothing_more() {
-        // The log's thread drops the document, outside of any place that expects a panic.
+        // The log's thread drops the document at a point where it doesn't expect a panic.
         struct Bomb;
         impl Document for Bomb {
             fn to_json(&self) -> Value {

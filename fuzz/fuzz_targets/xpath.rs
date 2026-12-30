@@ -1,10 +1,11 @@
 //! Loads the input as an XPath expression, a zero byte, and the elements of a
-//! `<Content>`, and selects from it as XPath 1.0, as 2.0, and with no version
-//! declared.
+//! `<Content>`. Selects nodes with the expression as XPath 1.0, as XPath 2.0, and
+//! without a declared version.
 //!
-//! The target fails if the library panics or overflows the stack, if selecting
-//! takes too long for its steps, or if an expression that needs no version means
-//! something else in one of them. `fuzz/README.md` says how to run it.
+//! The target fails if the library panics or overflows the stack, if a decision
+//! takes too long for its number of steps and the size of the request, or if an
+//! expression that is accepted without a version selects other nodes in one of the
+//! versions. `fuzz/README.md` describes how to run it.
 
 #![no_main]
 
@@ -15,7 +16,7 @@ use std::time::Instant;
 use xacml_rust::{BudgetExceeded, Decision, Pdp, Response};
 
 const BUDGET: u64 = 200_000;
-/// How much slower than a release build this one is, with its checks.
+/// How many times slower this build is than a release build, because of its checks.
 const SLOWER: u128 = 40;
 
 const CATEGORY: &str = "urn:oasis:names:tc:xacml:3.0:attribute-category:resource";
@@ -23,7 +24,8 @@ const CATEGORY: &str = "urn:oasis:names:tc:xacml:3.0:attribute-category:resource
 fn escaped(text: &str) -> String {
     text.chars().fold(String::new(), |mut out, c| {
         match c {
-            // A line end in an attribute is a space unless it is a reference.
+            // A line end in an attribute is read as a space unless it's written as
+            // a character reference.
             '<' | '>' | '&' | '"' | '\t' | '\n' | '\r' => write!(out, "&#{};", u32::from(c)).expect("a string"),
             c => out.push(c),
         }
@@ -31,8 +33,8 @@ fn escaped(text: &str) -> String {
     })
 }
 
-/// A policy that names what the expression selects as advice, so that the
-/// answer shows it.
+/// Returns a policy that has the text of each selected node in its advice, so that
+/// the answer shows them.
 fn policy(expression: &str, version: &str) -> String {
     let expression = escaped(expression);
     let string = "http://www.w3.org/2001/XMLSchema#string";
@@ -48,8 +50,8 @@ fn policy(expression: &str, version: &str) -> String {
     )
 }
 
-/// A request with this content, and for one decision about each node that the
-/// expression selects, if there is one.
+/// Returns a request with this content. If there is an expression, the request is
+/// for one decision about each node that the expression selects.
 fn request(xml: &str, expression: Option<&str>, version: Option<&str>) -> String {
     let defaults = version.map_or(String::new(), |version| {
         format!("<RequestDefaults><XPathVersion>{version}</XPathVersion></RequestDefaults>")
@@ -75,7 +77,7 @@ fn decide(pdp: &Pdp, request: &str) -> Result<Response, BudgetExceeded> {
     let response = pdp.respond_to_xml(request);
     let steps = response.as_ref().map_or(BUDGET, |response| response.results.iter().map(|one| one.steps).sum());
     let most = 100_000_000 + SLOWER * 100 * (u128::from(steps) + request.len() as u128);
-    // Another process may have had the processor the first time.
+    // Another process may have used the processor the first time.
     if start.elapsed().as_nanos() > most {
         let start = Instant::now();
         drop(pdp.respond_to_xml(request));
