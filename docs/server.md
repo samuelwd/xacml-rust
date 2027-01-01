@@ -85,7 +85,6 @@ import urllib.request
 
 PDP = "http://127.0.0.1:8080/pdp"
 
-
 def is_permitted(team, action):
     body = {"Request": {
         "AccessSubject": [{"Attribute": [
@@ -102,7 +101,6 @@ def is_permitted(team, action):
         return False
     return (len(results) == 1 and results[0]["Decision"] == "Permit"
             and not results[0].get("Obligations"))
-
 
 print(is_permitted("payments", "read"))
 ```
@@ -442,26 +440,16 @@ The network threads don't evaluate policies, so slow decisions don't delay other
 
 ### Memory
 
-Plan memory for the [policies](security.md#your-responsibilities), and in addition:
+By default, the server has a thread for each CPU, at most 4. 2 GiB is enough for 2 CPUs, and leaves room for the policies. With 3 or more CPUs, use 3 GiB, or limit the container to 2 CPUs. [Sizes](deployment.md#sizes) has settings for 1 and 4 GiB.
+
+For other settings, plan memory for the [policies](security.md#your-responsibilities), and in addition:
 
 - `--connections` × (`document_bytes` + 128 KiB), if all clients send large requests at once
-- `--threads` × 200 MiB, to [parse and evaluate](security.md#your-responsibilities) requests with many small elements. The default `nodes` and `--budget` limit this. A higher `document_bytes` adds little: with 2 MiB instead of 1 MiB, the highest use rose from 2,333 to 2,404 MiB.
+- `--threads` × 200 MiB, to [parse and evaluate](security.md#your-responsibilities) requests with many small elements. The default `nodes` and `--budget` limit this. A higher `document_bytes` adds little.
 - `--connections` × `--response-bytes`, if clients read slowly
 - With an [audit log](#audit-log), 32 MiB for events and 32 MiB for each destination
 
-glibc keeps freed memory for each thread, so the server can take about 1.5 times this sum. Under attack, it took this much at most:
-
-| Threads | CPUs | Sum without an audit log | Highest use with `MALLOC_ARENA_MAX=2` | Highest use without it |
-|---|---|---|---|---|
-| 2 | 2 | 944 MiB | 669 MiB, with an audit log | 1,396 MiB, with an audit log |
-| 4 | 4 | 1,344 MiB | 958 MiB | 1,891 MiB |
-| 4 | 8 | 1,344 MiB | 902 MiB | 1,972 MiB |
-| 4 | 16 | 1,344 MiB | 857 MiB, with an audit log | 2,039 MiB |
-| 16 | 16 | 3,744 MiB | 1,638 MiB | 5,322 MiB |
-
-These are the highest figures of the container (`memory.peak`). In the runs with an audit log, its limit was 2 GiB. The others had none. 64 clients with 256 connections, and then one client with 64, sent requests that take much memory to read, evaluate, or answer: XML, JSON, and AuthZEN bodies of up to 1 MiB with many elements, attributes, or long values, for policies with XPath, regular expressions, and large bags. Some waited to read their responses, and some closed their connections early. The attack ran in rounds for 11 to 35 minutes, and the table has the highest of all runs. In the last round, the highest use rose by at most 5% with the variable, and by at most 11% without it.
-
-By default, the server has a thread for each CPU, at most 4. 2 GiB is enough for 2 CPUs, and leaves room for the policies. With 3 or more CPUs, use 3 GiB, or limit the container to 2 CPUs. [Sizes](deployment.md#sizes) has settings for 1 and 4 GiB.
+glibc keeps freed memory for each thread, so the server can take about 1.5 times this sum.
 
 Alternatively, set the environment variable `MALLOC_ARENA_MAX=2`. It lowers the highest use to about half, but can cost speed. At full load, compared with the server without it:
 

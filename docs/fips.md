@@ -37,9 +37,7 @@ If you must use validated cryptography:
 
 1. **Version:** Use the version that the certificate names. By default, a build with AWS-LC compiles a later version, which this certificate doesn't cover. [Link the certified version](#program) instead.
 2. **System:** Run the server on a system that the security policy lists. The [image](#image) contains Amazon Linux 2023, but uses the kernel and processor of its host.
-3. **Configuration:** Build, install, and configure the module as its security policy requires.
-4. **Other cryptography:** Check the other programs in your system, such as a proxy that ends TLS.
-5. **Assessor:** Ask your assessor about [two steps of TLS](#what-the-module-doesnt-report-as-approved), and about [RSA keys with a small exponent](#what-differs) if your certificates have them.
+3. **Assessor:** Ask your assessor about [two steps of TLS](#what-the-module-doesnt-report-as-approved), and about [RSA keys with a small exponent](#what-differs) if your certificates have them.
 
 ## Image
 

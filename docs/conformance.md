@@ -1,19 +1,18 @@
 # Conformance
 
 - [Results](#results)
-- [Run the suite](#run-the-suite)
 - [Known differences](#known-differences)
 - [Deprecated features](#deprecated-features)
 - [Cases written for this project](#cases-written-for-this-project)
 - [Multiple Decision Profile](#multiple-decision-profile)
 - [JSON Profile](#json-profile)
 - [XPath expressions](#xpath-expressions)
+- [Run the suite](#run-the-suite)
 - [Suite configuration](#suite-configuration)
-- [Comparison with AuthzForce Core](#comparison-with-authzforce-core)
 
 ## Results
 
-OASIS XACML 3.0 conformance suite `xacml3.0-ct-v.0.4`, 487 cases, run on December 25, 2026:
+OASIS XACML 3.0 conformance suite `xacml3.0-ct-v.0.4`, 487 cases:
 
 | Result | Cases |
 |---|---|
@@ -27,51 +26,6 @@ The comparison covers the decision, status code, obligations and advice with the
 The four rejected policies are in IIA004, which has an `AttributeDesignator` without an `AttributeId`, and in IIC003, IIC012, and IIC014, which have type errors.
 
 [Testing](testing.md#oasis-conformance-suite) lists the features that the suite doesn't test.
-
-## Run the suite
-
-Requires Rust, curl, and `sha256sum`. The suite is under the Apache License 2.0.
-
-1. Download the last commit of [Apache OpenAZ](https://github.com/apache/incubator-retired-openaz), a retired project that includes the suite, and check its SHA-256:
-
-   ```sh
-   curl -fLO https://github.com/apache/incubator-retired-openaz/archive/d85056d41daefd3adba4af57fc5ca908cd107a48.tar.gz
-   echo "7898428d304759fddc1305e3bb95a437540d7f85842194bc7df7dc1219a5c7c9  d85056d41daefd3adba4af57fc5ca908cd107a48.tar.gz" | sha256sum --check
-   ```
-
-1. Unpack it, and set `XACML_SUITE` to the suite's folder:
-
-   ```sh
-   tar -xzf d85056d41daefd3adba4af57fc5ca908cd107a48.tar.gz
-   export XACML_SUITE="$PWD/incubator-retired-openaz-d85056d41daefd3adba4af57fc5ca908cd107a48/openaz-xacml-test/src/test/resources/testsets/conformance/xacml3.0-ct-v.0.4"
-   ```
-
-1. From the root of this repository, check the suite's 1,707 files:
-
-   ```sh
-   sh scripts/suite.sh "$XACML_SUITE"
-   ```
-
-   The script prints `The conformance suite is complete and unchanged.`
-
-1. Run the conformance program:
-
-   ```sh
-   cargo run --release -p xacml-rust-conformance
-   ```
-
-   The program prints the counts and each difference. The last line is `It passed.`
-
-> **Note:** GitHub generates the archive on download, so its SHA-256 can change. `scripts/suite.sh` checks the files themselves, so it still works if that happens. It rejects Apache OpenAZ commits from before March 2016, which have different policy files.
-
-The program reads the [known differences](#known-differences) from this page. It fails if:
-
-- A case differs and isn't in the table.
-- A case in the table no longer differs, or differs in another way.
-- xacml-rust returns `Permit` where the suite doesn't.
-- The number of cases isn't exactly 487, plus 72 deprecated ones and 8 of this project.
-
-With `XACML_SUITE` set, `cargo test` runs the suite too, and `sh scripts/check.sh` checks its files and runs it. Without `XACML_SUITE`, `cargo test` skips the suite silently, and `scripts/check.sh` prints at the end that it wasn't run.
 
 ## Known differences
 
@@ -174,6 +128,51 @@ These expressions are valid, and other implementations can give another result f
 
 An error makes the result `Indeterminate` with `ProcessingError`.
 
+## Run the suite
+
+Requires Rust, curl, and `sha256sum`. The suite is under the Apache License 2.0.
+
+1. Download the last commit of [Apache OpenAZ](https://github.com/apache/incubator-retired-openaz), a retired project that includes the suite, and check its SHA-256:
+
+   ```sh
+   curl -fLO https://github.com/apache/incubator-retired-openaz/archive/d85056d41daefd3adba4af57fc5ca908cd107a48.tar.gz
+   echo "7898428d304759fddc1305e3bb95a437540d7f85842194bc7df7dc1219a5c7c9  d85056d41daefd3adba4af57fc5ca908cd107a48.tar.gz" | sha256sum --check
+   ```
+
+1. Unpack it, and set `XACML_SUITE` to the suite's folder:
+
+   ```sh
+   tar -xzf d85056d41daefd3adba4af57fc5ca908cd107a48.tar.gz
+   export XACML_SUITE="$PWD/incubator-retired-openaz-d85056d41daefd3adba4af57fc5ca908cd107a48/openaz-xacml-test/src/test/resources/testsets/conformance/xacml3.0-ct-v.0.4"
+   ```
+
+1. From the root of this repository, check the suite's 1,707 files:
+
+   ```sh
+   sh scripts/suite.sh "$XACML_SUITE"
+   ```
+
+   The script prints `The conformance suite is complete and unchanged.`
+
+1. Run the conformance program:
+
+   ```sh
+   cargo run --release -p xacml-rust-conformance
+   ```
+
+   The program prints the counts and each difference. The last line is `It passed.`
+
+> **Note:** GitHub generates the archive on download, so its SHA-256 can change. `scripts/suite.sh` checks the files themselves, so it still works if that happens. It rejects Apache OpenAZ commits from before March 2016, which have different policy files.
+
+The program reads the [known differences](#known-differences) from this page. It fails if:
+
+- A case differs and isn't in the table.
+- A case in the table no longer differs, or differs in another way.
+- xacml-rust returns `Permit` where the suite doesn't.
+- The number of cases isn't exactly 487, plus 72 deprecated ones and 8 of this project.
+
+With `XACML_SUITE` set, `cargo test` runs the suite too, and `sh scripts/check.sh` checks its files and runs it. Without `XACML_SUITE`, `cargo test` skips the suite silently, and `scripts/check.sh` prints at the end that it wasn't run.
+
 ## Suite configuration
 
 The conformance program sets up the PDP as the suite's instructions require:
@@ -185,29 +184,3 @@ The conformance program sets up the PDP as the suite's instructions require:
 | IIE001 to IIE003 | The referenced policies are added with `reference`. The cases also run with a `PolicyProvider` and a `PolicyFolder`, with the same result. |
 | IIE003 | `broken_references` is `Indeterminate`. With the default, `Refuse`, `build` rejects the policy. |
 | IIIC001 to IIIC003 | A `ResourceHierarchy` returns the resources. |
-
-`current_time` keeps its default, `CurrentTime::RequestOrSystem`, which follows section 10.2.5. `CurrentTime::System` doesn't, because it ignores `current-time`, `current-date`, and `current-dateTime` in the request.
-
-## Comparison with AuthzForce Core
-
-These two comparisons with [AuthzForce Core](https://github.com/authzforce/core) 21.1.0 check this project's reading of the specification.
-
-In the OASIS suite, AuthzForce Core matched 447 of the 487 cases. A different program made that comparison, so the number isn't directly comparable with the 473 above. The other 40:
-
-| Cases | Reason |
-|---|---|
-| 19 | It rejected the policy for its XPath version. |
-| 5 | The request has an attribute with values of two data types. |
-| 5 | It rejected the policy for an error that the suite expects during evaluation, or doesn't expect at all. |
-| 4 | It rejected the policy, as the suite allows. |
-| 3 | The request uses a Multiple Decision Profile scheme that it doesn't support. |
-| 3 | The case wasn't applicable to that comparison. |
-| 1 | The case needs an attribute provider, which wasn't configured. |
-
-In the 8 cases of this project, AuthzForce Core matches on XR-type-from-string, XR-regexp-match-types, XR-address-bags, and XR-string-join-and-compare. It recognizes the algorithms in XR-legacy-deny-overrides and XR-legacy-permit-overrides, but doesn't load them. It differs in the other two cases, where this project follows the text of the specification:
-
-| Check | Expected by this project | Reason |
-|---|---|---|
-| XR-string-from-type: `string-from-time` and `string-from-dateTime` for a value at `+01:00` or `+02:00` | The same instant in UTC, with `Z` | Section A.3.9 requires the canonical form of XML Schema part 2, which is in UTC (3.2.7.2 and 3.2.8.2). |
-| XR-string-from-type: `string-from-double` of `15` | `1.5E1` | Canonical form in section 3.2.5.2 of XML Schema part 2. |
-| XR-time-in-range: 12:00 at `+05:00`, between 09:00 and 17:00 without a time zone | In the range | In section A.3.8, the limits "SHALL use the time zone from the first argument". |

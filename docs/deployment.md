@@ -11,7 +11,6 @@ Docker, Docker Compose, and Kubernetes setups for [`xacml-rust-server`](server.m
 - [Updates and shutdown](#updates-and-shutdown)
 - [Manifests without Helm](#manifests-without-helm)
 - [Sidecar](#sidecar)
-- [Tests](#tests)
 
 ## Image
 
@@ -141,7 +140,7 @@ Settings for containers with 1, 2, and 4 GiB of memory. 2 GiB is the default of 
 | 2 GiB | 2 | Defaults | 2 | 256 | 1 MiB | 1,396 MiB |
 | 4 GiB | 4 | `threads=4`, `connections=512`, `queue=512`, `request-limits=document_bytes=2097152` | 4 | 512 | 2 MiB | 2,404 MiB |
 
-"Highest memory use" is for the attack in [Memory](server.md#memory) with an audit log, at these limits.
+"Highest memory use" was measured while 64 clients sent the requests that take the most memory, with an audit log.
 
 Each size has a file for Helm, and one for Docker and Compose:
 
@@ -154,7 +153,7 @@ docker run --env-file deploy/sizes/4g.env --memory 4g --cpus 4 ...
 
 `my-values.yaml` has the image, policies, and Secrets from step 3 of [Helm chart](#helm-chart).
 
-- **1 GiB:** for a sidecar, a test environment, or few clients. Keep `MALLOC_ARENA_MAX`: without it, the attack exceeded 1 GiB and the kernel stopped the server. It takes the same requests as 2 GiB, but evaluates one at a time: a request that takes [`budget`](server.md#settings) steps holds up all others until it ends.
+- **1 GiB:** for a sidecar, a test environment, or few clients. Keep `MALLOC_ARENA_MAX`: without it, such requests exceeded 1 GiB and the kernel stopped the server. It takes the same requests as 2 GiB, but evaluates one at a time: a request that takes [`budget`](server.md#settings) steps holds up all others until it ends.
 - **2 GiB:** for most uses. For more requests, add pods: with several, an update or a lost node doesn't stop decisions. One client with slow requests can use both threads. With 3 or more, it gets at most all but one while others wait.
 - **4 GiB:** for more than 256 connections, or requests of more than 1 MiB.
 - **If clients get status 503:** `xacml_http_responses_total{code="503"}` counts them. If the CPU is at its limit, add pods or CPUs, and set `threads` to the number of CPUs. If it isn't, one client has [its share of the queue](server.md#limits): raise `queue`. If connections are closed, raise `connections-per-address` for clients behind a proxy, and `connections`.
@@ -279,14 +278,3 @@ initContainers:
 - The application requests decisions from `http://127.0.0.1:8080/pdp`.
 - For a [Unix socket](server.md#unix-socket), apply the patch [`sidecar-socket.yaml`](../deploy/kubernetes/sidecar-socket.yaml). `fsGroup` and `--socket-mode 660` let the application connect as another user.
 - A service mesh can redirect connections to the loopback address. Exclude the port, or use a Unix socket.
-
-## Tests
-
-| Script | Tests | Needs |
-|---|---|---|
-| `sh deploy/test/image.sh xacml-rust-server` | Files and user of the image, decisions with and without TLS and with each [size](#sizes), 401 without a token, exit code | Docker, curl, OpenSSL |
-| `sh deploy/test/sbom.sh xacml-rust-server <file>` | Writes the SBOM of the image, and checks that it lists the crates and glibc | Docker |
-| `sh deploy/test/compose.sh` | The Compose example, a change of its policy, and the settings for 1 GiB | Docker Compose, curl |
-| `bash deploy/test/kubernetes.sh xacml-rust-server` | The chart, the manifests, and the sidecar on a new [kind](https://kind.sigs.k8s.io) cluster: decisions, changes of both ConfigMaps and the Secrets, an invalid policy, a deleted reference, each [size](#sizes), three rolling updates under load, access to the metrics, the audit log with a receiver that goes down and comes back, and a spool on a volume that is mounted again, in namespaces that enforce `restricted` | Docker, OpenSSL, and the tools that `sh deploy/test/tools.sh <folder>` downloads |
-
-CI runs them, the first two on x86_64 and arm64.

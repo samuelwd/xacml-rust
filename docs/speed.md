@@ -83,7 +83,7 @@ An `AttributeSelector` in a rule that permits if the expression selects at least
 | `//total` | 2,000 orders | 182 µs | 1.14 ms |
 | `//status/../@id` | 2,000 orders | 224 µs | 1.14 ms |
 
-The content is 173 bytes of XML for 1 order, and 128 KB for 2,000 orders. Each figure is the fastest of 25 measurements, as the median of three rounds. The program for this table isn't in this repository.
+The content is 173 bytes of XML for 1 order, and 128 KB for 2,000 orders. Each figure is the fastest of 25 measurements, as the median of three rounds.
 
 ### Load policies
 
@@ -150,12 +150,12 @@ With the audit log, the medians were 0.11 to 0.12 ms. The p99 differed between r
 At the end of the run, `xacml-rust-server` used 2.8 MiB of memory, and 6.6 MiB with the audit log. AuthzForce used 468 MiB for XACML, and 440 MiB for AuthZEN.
 
 - **Request:** `alice` of the team `payments` reads `record-1`, with the policy of [`team-permit`](#cases). The decision is `Permit`. The JSON request has the general form with a `Category` array. The AuthZEN request has the team in `properties`. For AuthzForce the team is beside `id`, as in a draft of the specification, in 141 bytes.
-- **Audit log:** a JSON record for each decision, to a destination of the type [`file`](audit-log.md#destinations). None was dropped: 1,861,716 records for 1,861,618 responses. The others are for requests that were still open when a round ended. AuthzForce was measured without an audit log.
+- **Audit log:** a JSON record for each decision, to a destination of the type [`file`](audit-log.md#destinations). None was dropped. AuthzForce was measured without an audit log.
 - **Settings:** the defaults of both servers. `xacml-rust-server` also had `--authzen` and `--insecure-listen`. AuthzForce checks each XML and JSON request against a schema by default. Neither logged its requests.
 - **Load:** [oha](https://github.com/hatoo/oha) 1.17.0 on the two CPUs of the other core, over a Docker network, without TLS: `oha -z 8s -c 32 -m POST -T <media type> -D <body> <URL>`. For the latencies, `-c 16 -q 250 --latency-correction` in place of `-c 32`.
-- **Isolation:** each server had 2 GB of memory, and the other servers were paused. Other programs used at most 0.19 of the four CPUs. AuthzForce had a process for XACML and one for AuthZEN, on Java 17.0.10 with the settings of its image (`-Xms1024m -Xmx2048m`).
-- **Warm-up:** before the first round, each server got requests for each API until the rates of three loads in a row were within 5% of each other. AuthzForce needed 110 seconds for XML, then 50 seconds for JSON in the same process, and 90 seconds for AuthZEN, in loads of 10 seconds. Its rate for XML rose from 773 to 3,968 requests per second in that time, so a shorter warm-up gives it lower figures. `xacml-rust-server` needed 9 seconds for each API, in loads of 3 seconds.
-- **Rounds:** three of 8 seconds for each figure, on December 25, 2026, with the server at commit `b548d8c`. The tables have the median of the three. The requests per second of the three rounds differed by at most 3%.
+- **Isolation:** each server had 2 GB of memory, and the other servers were paused. AuthzForce had a process for XACML and one for AuthZEN, on Java 17.0.10 with the settings of its image (`-Xms1024m -Xmx2048m`).
+- **Warm-up:** before the first round, each server got requests for each API until the rates of three loads in a row were within 5% of each other.
+- **Rounds:** three of 8 seconds for each figure, on December 25, 2026. The tables have the median of the three. The requests per second of the three rounds differed by at most 3%.
 - Before the run, each server had to permit this request and deny the one of another team, for each API.
 
 TLS, authentication, several CPUs, and large policies weren't measured over HTTP.
@@ -172,31 +172,25 @@ TLS, authentication, several CPUs, and large policies weren't measured over HTTP
 
 `team-permit-prefixed` and `bag-10000-prefixed` are the same cases with a namespace prefix on every element of the request, such as `<ns2:Request xmlns:ns2="…">`. Only the XML table lists them, because the prefix affects only parsing.
 
-The benchmark also has the case `slow`, a condition that makes 100 million comparisons. It measures how long the [step limit](reference.md#settings) takes to stop an evaluation, and isn't in the tables.
-
 ## Method without HTTP
 
-- **Date:** xacml-rust, and AuthzForce Core with JSON requests, were measured on December 25, 2026. The other AuthzForce Core figures are from December 24, 2026, on the same machine with the same method.
-- **Version:** xacml-rust at commit `3df623e`, with the Cargo feature `json`. Each figure is the median of three rounds.
-- **Machine:** Intel Xeon Platinum 8375C with no other significant work. The load average over one minute was 3.9 before the xacml-rust run, from programs that had just ended, and 1.1 after it. The two `-prefixed` cases ran later that day, at a load average of 2.1 before and 1.8 after. For AuthzForce Core, it was 1.1 before and 1.7 after the run on December 24, and 3.1 before and 1.7 after the run with JSON requests.
+- **Date:** December 24 and 25, 2026.
+- **Version:** xacml-rust with the Cargo feature `json`. Each figure is the median of three rounds.
+- **Machine:** Intel Xeon Platinum 8375C with no other significant work.
 - **Isolation:** Each program ran alone in a container, with the same three cores, 6 GB of memory, and no network.
 - **Duration:** 3 seconds per measurement, or 200,000 calls if that came first. The warm-up before it was 1.5 seconds for xacml-rust and 6 seconds for AuthzForce Core.
 - **Software:** Rust 1.100, release build. Java 21.0.8 (Temurin) with default settings, and AuthzForce Core logging errors only.
 - **Input:** The Rust benchmark writes the policy, request, and expected decision of each case to files. The Java driver reads files with the same content and checks the decision.
 
-[Speed measurements](testing.md#speed-measurements) lists the rules for the comparison.
-
 Limits of these figures:
 
 - They come from one machine. Don't compare them with figures from another machine.
 - Each call is timed separately, so each time includes reading the clock. This matters most for the shortest calls.
-- Differences of up to about 10% between two versions of xacml-rust can come from where the compiler places the code. The same source, built with aligned functions and blocks (`-align-all-functions=6`, `-align-all-nofallthru-blocks=5` in LLVM), evaluated a reused `teams-1000x1000` request in 7.21 µs instead of 8.08 µs.
-- Loads of the small policies are rounded to whole microseconds, so differences of a few microseconds between them aren't precise.
 - Concurrent threads, a long-running JVM, and production policies weren't measured.
 
 ## Run the benchmark
 
-To time xacml-rust, pass a case and the seconds per measurement. `all` runs every case, including `slow`:
+To time xacml-rust, pass a case and the seconds per measurement. `all` runs every case, including `slow`, which measures how long the [step limit](reference.md#settings) takes to stop an evaluation:
 
 ```sh
 cargo bench -p xacml-rust --bench evaluate -- team-permit 3

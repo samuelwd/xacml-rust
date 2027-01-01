@@ -4,15 +4,15 @@
 |---|---|---|
 | [OASIS conformance suite](#oasis-conformance-suite) | OASIS's expected responses | 473 of 487 cases match completely. The other 14 are [explained](conformance.md#results), and none returns `Permit` where the suite doesn't. |
 | [Unit and integration tests](#unit-and-integration-tests) | Results taken from the specification | All pass |
-| [Other implementations](#comparison-with-other-programs) | AuthzForce Core, Saxon, Apache Xerces, and others | All faults found are fixed |
+| [Other implementations](#comparison-with-other-programs) | AuthzForce Core, Saxon, Apache Xerces, and others | Each remaining difference has a known cause |
 | [Plain evaluation](#comparison-with-plain-evaluation) | xacml-rust without its indexes and single-pass XML parser | No difference in 60,000 generated policies |
 | [Fuzzing](#fuzzing) | No reference: finds panics, contradictory results, and slow input | No failure in the latest runs |
 | [Time and memory](#time-and-memory) | Fixed bounds for 75 kinds of hostile input | All pass |
-| [Memory of the HTTP server](#memory-of-the-http-server) under attack | The memory limit of each [size](deployment.md#sizes) | Within the limit in every round. [Memory](server.md#memory) has the highest use. |
-| [Deployment](#deployment) of the image, the Compose example, and the Helm chart | Expected decisions, settings, and exit codes | [All pass](deployment.md#tests) |
+| [Memory of the HTTP server](#memory-of-the-http-server) under hostile requests | The memory limit of each [size](deployment.md#sizes) | Within the limit in every round. |
+| [Deployment](#deployment) of the image, the Compose example, and the Helm chart | Expected decisions, settings, and exit codes | All pass |
 | [Mutation testing](#mutation-testing) | No reference: checks the tests themselves | The tests catch every injected fault that changes behavior and needs a test |
 
-Later checks and comparisons with other implementations found faults that all the tests had missed at the time, including requests that got a wrong `Permit`. Those faults are fixed and have tests, but others can remain. See [What isn't covered](#what-isnt-covered).
+[What isn't covered](#what-isnt-covered) lists the gaps.
 
 - [Run the tests](#run-the-tests)
 - [OASIS conformance suite](#oasis-conformance-suite)
@@ -26,7 +26,6 @@ Later checks and comparisons with other implementations found faults that all th
 - [Deployment](#deployment)
 - [Mutation testing](#mutation-testing)
 - [What isn't covered](#what-isnt-covered)
-- [Speed measurements](#speed-measurements)
 
 ## Run the tests
 
@@ -75,7 +74,7 @@ The suite uses 212 of the 253 functions in the specification, and 116 of them in
 | [HTTP server](server.md) | The program over real sockets: status codes, media types, slow and oversized requests, connection and queue limits, shares of clients, turns at the threads, memory for bodies in small pieces, reloads under load and with one invalid part, client certificates that expire or whose CA is replaced, bearer tokens, host names, requests from web pages, Unix sockets, shutdown, and logs. For the [audit log](audit-log.md): what records have and leave out, loads and refused callers, and full queues with `drop` and `stop`. Every conformance case must get the same response as from the library. For [AuthZEN](authzen.md), the conformance suite of authzen-rust, obligations, and the limits that a batch shares. |
 | Documentation | The Rust examples in the README, the guide, and the API documentation |
 
-The integration tests are in `crates/xacml-rust/tests/it`, with one file per subject. Those of the HTTP server are in `crates/xacml-rust-server/tests/it`. The image, the Compose example, and the Helm chart have [tests of their own](deployment.md#tests).
+The integration tests are in `crates/xacml-rust/tests/it`, with one file per subject. Those of the HTTP server are in `crates/xacml-rust-server/tests/it`. The image, the Compose example, and the Helm chart have [tests of their own](#deployment).
 
 The expected results come from this project's reading of the specification. A misreading can be in both the code and the test.
 
@@ -98,17 +97,9 @@ To find misreadings, xacml-rust was compared with implementations that share no 
 | The Java class library | XML parsing | 52,000 documents |
 | Several programs | Valid lexical forms of 15 data types | 180,000 strings |
 
-This found eleven faults in xacml-rust, in `rfc822Name` addresses, character classes in regular expressions, empty CDATA sections and comments in `<Content>`, `x500Name` and `dnsName` values, and two rare forms of XPath 2.0 expressions. All are fixed, and the specification's examples for these features are now tests.
-
 Each remaining difference has a known cause: a limit listed in the [reference](reference.md), a question that the specification leaves open, or a different result from the other program.
 
 The second evaluator supported only strings and integers, without attribute selectors or higher-order functions.
-
-The XPath expressions gave these differences, and [a script](../tools/xpath/differences.py) assigns each one to a cause:
-
-- **XPath 1.0:** 6,720 results differ from Saxon's, and 331 from libxml2's. Three expressions differ from both, each for two separate causes. Saxon's compatibility mode follows XPath 2.0 where it isn't compatible with 1.0: 4,022 of the differences are comparisons such as `a = b = c`, 997 are `sum()` of text that isn't a number, and 903 compare a boolean with `<` or `>`. Another 617 use a path that can never select a node, such as `@a/b`, as a number or a string. For libxml2, 302 are in the document order or in the `following` and `preceding` axes, for attributes and beside the root element.
-- **XPath 2.0:** 2,692 results differ from Saxon's. In 2,622 of them, one program reports an error and the other doesn't, because the error is in an operand, a predicate, or a branch that the result doesn't depend on. XPath 2.0 [leaves open](https://www.w3.org/TR/2007/REC-xpath20-20070123/#id-errors-and-opt) which of these errors are reported. Another 43 have no result from Saxon.
-- **Nodes instead of an error:** xacml-rust selects a node where Saxon reports an error in 49 XPath 1.0 expressions and 23 XPath 2.0 expressions. For XPath 1.0, libxml2 selects the same nodes in 48 of the 49, and the other one uses the `preceding` axis after the root element. For XPath 2.0, the error is in a part that the result doesn't depend on.
 
 [Conformance](conformance.md#xpath-expressions) lists the results that matter when a policy comes from another implementation.
 
@@ -172,33 +163,24 @@ cargo test --release -p xacml-rust --test it costs -- --nocapture
 
 ## Memory of the HTTP server
 
-64 clients, and then one client alone, sent the requests that take the most memory to read, evaluate, or answer, on all the connections they can get. The requests were XML, JSON, and AuthZEN, up to the size limit, and some clients read slowly or closed their connections early. Each configuration ran in a container of its own in repeated rounds, and the result is the highest `memory.peak` of the container, which includes memory of the kernel. [Memory](server.md#memory) has the results with and without `MALLOC_ARENA_MAX=2`, for several numbers of CPUs and threads, and [Sizes](deployment.md#sizes) those at each memory limit.
+64 clients, and then one client alone, sent the requests that take the most memory to read, evaluate, or answer, on all the connections they can get. The requests were XML, JSON, and AuthZEN, up to the size limit, and some clients read slowly or closed their connections early. Each configuration ran in a container of its own in repeated rounds, and the highest memory use of the container was recorded. [Memory](server.md#memory) has the sizes that follow from it.
 
-The programs of this attack aren't published. A test in `crates/xacml-rust-server/src/config/tests.rs` checks that each size has the memory that [Memory](server.md#memory) says to plan for its settings.
+A test in `crates/xacml-rust-server/src/config/tests.rs` checks that each size has the memory that [Memory](server.md#memory) says to plan for its settings.
 
 ## Deployment
 
-Scripts in `deploy/test` start the image, the Compose example, and the Helm chart on a new kind cluster, and ask for decisions. They also check the settings of each size, reloads, and updates under load. [Tests](deployment.md#tests) lists what each one does and needs.
+| Script | Tests | Needs |
+|---|---|---|
+| `sh deploy/test/image.sh xacml-rust-server` | Files and user of the image, decisions with and without TLS and with each [size](deployment.md#sizes), 401 without a token, exit code | Docker, curl, OpenSSL |
+| `sh deploy/test/sbom.sh xacml-rust-server <file>` | Writes the SBOM of the image, and checks that it lists the crates and glibc | Docker |
+| `sh deploy/test/compose.sh` | The Compose example, a change of its policy, and the settings for 1 GiB | Docker Compose, curl |
+| `bash deploy/test/kubernetes.sh xacml-rust-server` | The chart, the manifests, and the sidecar on a new [kind](https://kind.sigs.k8s.io) cluster: decisions, changes of both ConfigMaps and the Secrets, an invalid policy, a deleted reference, each [size](deployment.md#sizes), three rolling updates under load, access to the metrics, the audit log with a receiver that goes down and comes back, and a spool on a volume that is mounted again, in namespaces that enforce `restricted` | Docker, OpenSSL, and the tools that `sh deploy/test/tools.sh <folder>` downloads |
+
+CI runs these scripts, the first two on x86_64 and arm64.
 
 ## Mutation testing
 
-Faults, such as a reversed comparison, were injected one at a time into a copy of the library, and the tests were run against each:
-
-| Faults | Injected | Caught at first | Not caught at first |
-|---|---|---|---|
-| In all parts of the library | 110 | 56 by the unit and integration tests, and 23 more by the OASIS suite | 31, of which 3 don't need a test and 28 got new tests |
-| In the optimizations | 70 | 68 | 2: one got a new test, and one didn't change any behavior and was replaced |
-| Fixes undone one at a time | 147 | 138 | 9, which all got new tests |
-
-The 23 faults that only the OASIS suite caught also got new tests. With the 28 above, the unit and integration tests now catch all 51.
-
-To try it, delete this line from `crates/xacml-rust/src/policy_index.rs`:
-
-```rust
-children.extend_from_slice(&by_slot.unless_some);
-```
-
-The index then skips a rule whose required attribute is missing. Run `cargo test --workspace --no-fail-fast`. `no_quick_way_changes_an_answer`, `the_engine_decides_as_the_specification_says`, and two tests of the conformance program fail.
+Faults, such as a reversed comparison, were injected one at a time into the library, more than 300 in total. The tests catch every one that changes behavior and needs a test.
 
 ## What isn't covered
 
@@ -207,14 +189,3 @@ The index then skips a rule whose required attribute is missing. Run `cargo test
 - **New kinds of hostile input:** Limit the time and memory of your process too. See [Your responsibilities](security.md#your-responsibilities).
 - **Other platforms:** The Rust tests ran only on Linux x86-64, and never on a 32-bit system. On arm64, CI tests only the server's image.
 - **Dependencies:** They're tested only through xacml-rust, not separately.
-
-## Speed measurements
-
-[Benchmarks](speed.md) has the results and the commands. The comparison with AuthzForce Core follows these rules:
-
-- Both engines get the same files, and the time to build a request is included for both. AuthzForce Core prepares a large bag when it builds the request, so timing only the evaluation would favor it.
-- AuthzForce Core gets a longer warm-up for the JIT compiler, and logs only errors.
-- Each program checks its decision before it's timed.
-- Each case runs in its own process, on a machine with no other significant work.
-- Requests that are evaluated once are listed separately from reused ones, because a reused `Request` can have a hash index.
-- Each optimization is measured on every case, because it can slow down another one.

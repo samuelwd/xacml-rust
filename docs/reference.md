@@ -310,6 +310,8 @@ All 17 data types of [section 10.2.7](https://docs.oasis-open.org/xacml/3.0/xacm
 
 - A `date` or `dateTime` without a time zone is compared as UTC.
 - Ordering two `time` values is `Indeterminate` if only one has a time zone.
+- `time-in-range` applies the time zone of its first argument to limits without one.
+- `string-from-time` and `string-from-dateTime` return the value in UTC, with `Z`.
 - The [deprecated identifiers](https://docs.oasis-open.org/xacml/3.0/xacml-3.0-core-spec-os-en.html#_Toc325047257) of `dayTimeDuration` and `yearMonthDuration` are accepted. Responses use the current ones.
 
 ### `anyURI`
