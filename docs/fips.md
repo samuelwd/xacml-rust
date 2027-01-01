@@ -14,8 +14,6 @@ With the Cargo feature `fips-aws-lc`, the server uses the FIPS 140-3 validated m
 
 ## Compliance
 
-FIPS 140-3 certificates are for cryptographic modules, not for the programs that use them. The Cryptographic Module Validation Program (CMVP) of NIST and the Canadian Centre for Cyber Security issues them, after an accredited laboratory has tested the module. **`xacml-rust-server` has no certificate, and using it doesn't make your program or system compliant.**
-
 This module does the cryptography in FIPS mode:
 
 | | AWS-LC |
@@ -27,7 +25,7 @@ This module does the cryptography in FIPS mode:
 | Tested systems | Amazon Linux 2023, on Intel Xeon, AMD EPYC, and Graviton4 processors |
 | Security policy | [140sp5596](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5596.pdf) |
 
-The Rust libraries between the server and the module have no certificate:
+The Rust libraries between the server and the module aren't covered by its certificate:
 
 | Library | Purpose |
 |---|---|

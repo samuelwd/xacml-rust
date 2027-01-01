@@ -94,7 +94,7 @@ Over HTTP, [`xacml-rust-server`](https://github.com/samuelwd/xacml-rust/blob/mai
 
 The xacml-rust library contains no cryptography, so it doesn't need a FIPS mode.
 
-`xacml-rust-server` uses cryptography for TLS, tokens, and the audit log. **The server has no FIPS certificate, and using it doesn't make your system compliant.** FIPS 140-3 certificates are for cryptographic modules. In FIPS mode, the server uses this one for all of its cryptography:
+`xacml-rust-server` uses cryptography for TLS, tokens, and the audit log. In FIPS mode, it does all of this in a FIPS 140-3 validated module:
 
 | Module | Feature | FIPS 140-3 validation | Tested systems |
 |---|---|---|---|
